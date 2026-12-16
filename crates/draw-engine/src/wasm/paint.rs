@@ -486,13 +486,14 @@ thread_local! {
     /// stores its ink for a light sheet is [`INK`]'s business, not this cell's: an export
     /// clears this one when it is done, and the screen's answer must outlive an export.
     ///
-    /// **A raw `strokeStyle` written past [`set_stroke`] is not an oversight**: a sticky
-    /// note's shadow and its edge shadow are written directly, and the oracle leaves both
-    /// unfiltered too — `createPath(commands, "#000", STICKY_NOTE_SHADOW_OPACITY)` and
-    /// `edgeShadow.setAttribute("stroke", "#000")`
-    /// (`staticSvgScene.ts@1118751f:199-203, 222-224`), with only the note's paper and its
-    /// date going through the filter (`:205-212, 247-254`). A shadow of the same darkness
-    /// on a dark sheet is a shadow.
+    /// **A sticky note's two shadows are not the same.** The edge shadow is written raw,
+    /// past [`set_stroke`], and the oracle leaves it unfiltered too
+    /// (`edgeShadow.setAttribute("stroke", "#000")`, `staticSvgScene.ts@1118751f:222-224`).
+    /// The drop shadow goes through [`set_fill`], so a dark export filters it into a light
+    /// glow, where the oracle (`createPath(commands, "#000", STICKY_NOTE_SHADOW_OPACITY)`,
+    /// `:199-203`) and this engine's own SVG writer leave it black:
+    /// <https://github.com/Univers42/draw-engine/issues/12>. Neither shadow is ink, so a
+    /// theme that stores its ink for a light sheet filters neither.
     static DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 
     /// What each element colour is drawn in under the theme of the picture being painted
@@ -510,9 +511,18 @@ pub(crate) fn dark_export(dark: bool) {
     DARK.with(|cell| cell.set(dark));
 }
 
-/// Draws element colours as `theme` draws ink, until the next picture says otherwise.
-pub(crate) fn follow_ink(theme: &crate::render::DrawTheme) {
-    INK.with(|ink| ink.borrow_mut().follow(theme));
+/// Draws element colours as `theme` draws ink on its `sheet`, until the next picture says
+/// otherwise. A picture with no sheet under it holds the stored colours, as
+/// [`crate::export::ExportPalette`] writes them for the same reason.
+fn follow_ink(theme: &crate::render::DrawTheme, sheet: bool) {
+    INK.with(|ink| {
+        let mut ink = ink.borrow_mut();
+        if sheet {
+            ink.follow(theme);
+        } else {
+            ink.stored();
+        }
+    });
 }
 
 /// The colour to actually put on the context, as this render's palette paints it.
@@ -1159,7 +1169,7 @@ pub(crate) fn paint_static(
     let dpr = view.dpr;
     // Here as well as at the top of a frame: an export paints through this function
     // without a frame, and may come before the first frame after `setTheme`.
-    follow_ink(&view.theme);
+    follow_ink(&view.theme, background);
     // A fresh context has none of the state the cache believes it set.
     STATE.with(|s| s.borrow_mut().reset());
     FONT.with(|f| *f.borrow_mut() = None);
@@ -1219,7 +1229,7 @@ impl Painter for CanvasPainter<'_> {
     fn paint(&mut self, view: &PaintView) {
         use crate::render::scroll::{plan_layer, LayerPlan};
 
-        follow_ink(&view.theme);
+        follow_ink(&view.theme, true);
         let ctx = self.ctx;
         let dpr = view.dpr;
         let device = (

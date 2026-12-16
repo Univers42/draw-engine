@@ -281,7 +281,10 @@ fn one_box() -> Vec<DrawElement> {
 fn a_picture_with_its_sheet_is_drawn_as_the_screen_shows_it() {
     let stored = picture(dark_theme(), one_box(), bare());
     assert!(stored.contains("stroke=\"#1e1e1e\""), "{stored}");
-    assert!(stored.contains(&format!("fill=\"{HOST_SHEET}\"")), "{stored}");
+    assert!(
+        stored.contains(&format!("fill=\"{HOST_SHEET}\"")),
+        "{stored}"
+    );
 
     let shown = picture(dark_ink(), one_box(), bare());
     assert!(
