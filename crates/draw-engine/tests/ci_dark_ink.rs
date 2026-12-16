@@ -243,3 +243,157 @@ fn the_editor_types_in_the_colour_the_canvas_draws() {
         "what is stored is still the colour for a light sheet"
     );
 }
+
+/// A sheet no theme of the engine's has, so a paper found in a picture is this theme's.
+const HOST_SHEET: &str = "#101418";
+
+/// `theme` over [`HOST_SHEET`].
+fn on_host_sheet(theme: DrawTheme) -> DrawTheme {
+    DrawTheme {
+        background: HOST_SHEET.into(),
+        ..theme
+    }
+}
+
+/// The SVG `theme` exports of `elements`, with no scene embedded unless `options` asks.
+fn picture(theme: DrawTheme, elements: Vec<DrawElement>, options: ExportOptions) -> String {
+    let mut engine = engine_with_scene(elements);
+    engine.set_theme(on_host_sheet(theme));
+    let scope = engine.export_scope(false, &options);
+    engine
+        .export_svg_of(&scope, &options)
+        .expect("a scene with an element exports")
+}
+
+/// The export options of a picture that carries no scene: what is in the text is drawn.
+fn bare() -> ExportOptions {
+    ExportOptions {
+        embed_scene: false,
+        ..Default::default()
+    }
+}
+
+fn one_box() -> Vec<DrawElement> {
+    vec![filled(box_at(40.0, 40.0, 120.0, 80.0))]
+}
+
+#[test]
+fn a_picture_with_its_sheet_is_drawn_as_the_screen_shows_it() {
+    let stored = picture(dark_theme(), one_box(), bare());
+    assert!(stored.contains("stroke=\"#1e1e1e\""), "{stored}");
+    assert!(stored.contains(&format!("fill=\"{HOST_SHEET}\"")), "{stored}");
+
+    let shown = picture(dark_ink(), one_box(), bare());
+    assert!(
+        shown.contains("stroke=\"#d3d3d3\""),
+        "the stroke as the dark sheet shows it: {shown}"
+    );
+    assert!(
+        shown.contains(&dark_mode_filter("#ffec99")),
+        "and the fill: {shown}"
+    );
+    assert!(!shown.contains("#1e1e1e"), "no stored ink is left: {shown}");
+    assert!(
+        shown.contains(&format!("fill=\"{HOST_SHEET}\"")),
+        "the sheet is the theme's own and is not filtered: {shown}"
+    );
+}
+
+#[test]
+fn the_dark_switch_of_an_export_decides_nothing_under_dark_ink() {
+    let dark = ExportOptions {
+        dark_mode: true,
+        ..bare()
+    };
+    // Without the flag the switch is the whole difference, as it always was.
+    assert_ne!(
+        picture(dark_theme(), one_box(), bare()),
+        picture(dark_theme(), one_box(), dark)
+    );
+    // With it the picture is already the dark one: filtering it again would turn the
+    // sheet light and the ink back to dark.
+    assert_eq!(
+        picture(dark_ink(), one_box(), bare()),
+        picture(dark_ink(), one_box(), dark)
+    );
+}
+
+/// Caveat: a picture with no sheet has no dark sheet to be read on, and is pasted on
+/// someone else's — most often a light one. It holds the stored colours, which are the
+/// ones for a light sheet. On a dark document it reads as badly as it always did.
+#[test]
+fn a_picture_without_a_sheet_holds_the_stored_colours() {
+    let transparent = ExportOptions {
+        background: false,
+        ..bare()
+    };
+    let shown = picture(dark_ink(), one_box(), transparent);
+    assert!(shown.contains("stroke=\"#1e1e1e\""), "{shown}");
+    assert!(!shown.contains("#d3d3d3"), "{shown}");
+    assert!(!shown.contains(HOST_SHEET), "{shown}");
+}
+
+#[test]
+fn a_kept_colour_is_exported_as_stored() {
+    let elements = vec![tinted(box_at(40.0, 40.0, 120.0, 80.0), "#f8f9fa")];
+    let kept = picture(dark_ink_keeping(&["#f8f9fa"]), elements.clone(), bare());
+    assert!(kept.contains("stroke=\"#f8f9fa\""), "{kept}");
+    let filtered = picture(dark_ink(), elements, bare());
+    assert!(!filtered.contains("#f8f9fa"), "{filtered}");
+}
+
+#[test]
+fn a_hollow_arrowhead_is_punched_with_the_sheet_and_a_solid_one_takes_the_ink() {
+    let mut hollow = connector(40.0, 40.0, 240.0, 40.0, DrawElementType::Arrow);
+    hollow.end_arrowhead = Some(Arrowhead::CircleOutline);
+    let shown = picture(dark_ink(), vec![hollow.clone()], bare());
+    assert!(
+        shown.contains(&format!("fill=\"{HOST_SHEET}\" stroke=\"#d3d3d3\"")),
+        "the hole is the sheet's colour, its rim the ink's: {shown}"
+    );
+
+    let mut solid = hollow;
+    solid.end_arrowhead = Some(Arrowhead::Circle);
+    let shown = picture(dark_ink(), vec![solid], bare());
+    assert!(
+        shown.contains("fill=\"#d3d3d3\" stroke=\"#d3d3d3\""),
+        "{shown}"
+    );
+}
+
+#[test]
+fn the_scene_inside_a_picture_and_on_the_clipboard_is_the_stored_one() {
+    let mut engine = engine_with_scene(one_box());
+    engine.set_theme(on_host_sheet(dark_ink()));
+    let options = ExportOptions::default();
+    assert!(options.embed_scene, "a file carries its scene by default");
+    let scope = engine.export_scope(false, &options);
+    let svg = engine.export_svg_of(&scope, &options).expect("a picture");
+    let json = match restore(svg.as_bytes()) {
+        Restore::Payload(json) => json,
+        Restore::Refused(why) => panic!("our own export should restore, got {why:?}"),
+    };
+    let restored = elements_from_json(&json).expect("our own schema");
+    assert_eq!(restored[0].stroke_color, "#1e1e1e");
+    assert_eq!(restored[0].background_color, "#ffec99");
+
+    let id = restored[0].id.clone();
+    engine.select(vec![id]);
+    let copied = engine.copy_selection().expect("a selection copies");
+    assert!(copied.contains("#1e1e1e"), "{copied}");
+    assert!(!copied.contains("#d3d3d3"), "{copied}");
+}
+
+#[test]
+fn a_keep_list_is_read_up_to_its_limit() {
+    use draw_engine::render::ink::KEEP_LIMIT;
+    let mut kept: Vec<String> = (0..KEEP_LIMIT).map(|n| format!("#{n:06x}")).collect();
+    kept.push("#abcdef".into());
+    let theme = DrawTheme {
+        dark_ink_keep: kept,
+        ..dark_ink()
+    };
+    let last_read = format!("#{:06x}", KEEP_LIMIT - 1);
+    assert_eq!(theme.ink(&last_read), last_read.as_str());
+    assert_eq!(theme.ink("#abcdef"), dark_mode_filter("#abcdef"));
+}
