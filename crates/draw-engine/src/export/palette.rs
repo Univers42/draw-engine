@@ -38,8 +38,17 @@ pub struct ExportPalette<'a> {
     /// The oracle's `exportBackground`: whether there is paper at all.
     background: bool,
     /// The oracle's `exportWithDarkMode`, whose default is **false**
-    /// (`appState.ts@1118751f:72`).
+    /// (`appState.ts@1118751f:72`). Never set for a theme that stores its ink for a light
+    /// sheet ([`DrawTheme::dark_ink`]): that picture is already the dark one, and the
+    /// filter over it again would turn its sheet light and its ink back to dark.
     dark: bool,
+    /// Whether element colours are drawn as the theme draws ink ([`DrawTheme::ink`]): the
+    /// theme asked, and the picture has the theme's sheet under it.
+    ///
+    /// Caveat: a picture with no sheet is pasted on someone else's, most often a light
+    /// one, so it holds the stored colours — the ones for a light sheet. On a dark
+    /// document it reads as badly as a light-theme export always did there.
+    ink: bool,
 }
 
 impl<'a> ExportPalette<'a> {
@@ -48,7 +57,8 @@ impl<'a> ExportPalette<'a> {
         Self {
             theme,
             background: options.background,
-            dark: options.dark_mode,
+            dark: options.dark_mode && !theme.dark_ink,
+            ink: theme.dark_ink && options.background,
         }
     }
 
@@ -60,7 +70,17 @@ impl<'a> ExportPalette<'a> {
     /// readers and as nothing in others.
     pub fn paper(&self) -> Option<String> {
         self.paper_color()
-            .map(|paper| self.color(paper).into_owned())
+            .map(|paper| self.sheet(paper).into_owned())
+    }
+
+    /// A colour that is the theme's own — its sheet — as this export paints it: through
+    /// the dark filter when the export asked for the dark picture, and never as ink.
+    fn sheet<'c>(&self, color: &'c str) -> Cow<'c, str> {
+        if self.dark {
+            Cow::Owned(dark_mode_filter(color))
+        } else {
+            Cow::Borrowed(color)
+        }
     }
 
     /// The theme's own background colour, whether or not it ends up on the page.
@@ -77,16 +97,17 @@ impl<'a> ExportPalette<'a> {
         }
     }
 
-    /// One colour as this export paints it: the oracle's
-    /// `applyDarkModeFilter(color, theme === THEME.DARK)`.
+    /// One element colour as this export paints it: the oracle's
+    /// `applyDarkModeFilter(color, theme === THEME.DARK)`, or what the theme draws its ink
+    /// in when it stores it for a light sheet.
     ///
     /// Borrowed and unchanged with the filter off, which is what keeps the on-screen canvas
     /// from paying for a string it will not use.
     pub fn color<'c>(&self, color: &'c str) -> Cow<'c, str> {
-        if self.dark {
-            Cow::Owned(dark_mode_filter(color))
+        if self.ink {
+            self.theme.ink(color)
         } else {
-            Cow::Borrowed(color)
+            self.sheet(color)
         }
     }
 
@@ -111,7 +132,7 @@ impl<'a> ExportPalette<'a> {
     /// choice is still that function's.
     pub fn arrowhead_fill(&self, role: FillRole, stroke: &str) -> String {
         let stroke = self.color(stroke).into_owned();
-        let paper = self.color(self.paper_color().unwrap_or("")).into_owned();
+        let paper = self.sheet(self.paper_color().unwrap_or("")).into_owned();
         arrowhead_fill_color(role, &stroke, &paper).to_string()
     }
 }

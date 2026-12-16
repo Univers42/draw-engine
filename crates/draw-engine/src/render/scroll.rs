@@ -62,6 +62,14 @@ pub fn chrome_digest(view: &PaintView) -> u64 {
     };
     eat(view.theme.background.as_bytes());
     eat(view.theme.grid.as_bytes());
+    // What an element's colour is drawn in is the theme's decision, and the elements are
+    // in the layer. Each kept colour is closed with a byte no colour holds, so two lists
+    // cannot run together into the same bytes.
+    eat(&[u8::from(view.theme.dark_ink)]);
+    for kept in &view.theme.dark_ink_keep {
+        eat(kept.as_bytes());
+        eat(&[0xff]);
+    }
     eat(&[u8::from(view.grid.enabled)]);
     eat(&view.grid.size.to_bits().to_le_bytes());
     eat(&(view.grid.step as u64).to_le_bytes());

@@ -1,0 +1,115 @@
+//! The colour a stored element colour is drawn in.
+//!
+//! [`ink_under`] is the one decision. [`DrawTheme::ink`] asks it for a theme, and
+//! [`InkMemo`] asks it once per distinct colour instead of once per element per frame,
+//! for the painter — so the canvas, an export and the text editor cannot disagree.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+use crate::render::DrawTheme;
+
+/// How many kept colours are read. A longer list is cut here, not refused.
+pub const KEEP_LIMIT: usize = 64;
+
+/// What `color` is drawn in: itself, or — when the theme `asked` and does not `keep` it —
+/// itself through [`crate::export::dark_mode_filter`].
+///
+/// Caveat: a kept colour is matched as a whole string, ASCII case aside, so `rgb(248, 249,
+/// 250)` is not the kept `#f8f9fa` and is filtered. A colour someone picked on purpose that
+/// happens to be kept is drawn as stored too: the list cannot tell a choice from a legacy.
+/// A colour the filter cannot read (a CSS name) is drawn as stored.
+pub fn ink_under<'a>(asked: bool, keep: &[String], color: &'a str) -> Cow<'a, str> {
+    let stored = !asked
+        || keep
+            .iter()
+            .take(KEEP_LIMIT)
+            .any(|kept| kept.eq_ignore_ascii_case(color));
+    if stored {
+        Cow::Borrowed(color)
+    } else {
+        Cow::Owned(crate::export::dark_mode_filter(color))
+    }
+}
+
+/// How many distinct stored colours are remembered before the memo starts over.
+pub const MEMO_LIMIT: usize = 1024;
+
+/// What each stored colour is drawn in under the theme last followed.
+///
+/// Caveat: bounded by starting over, not by evicting the oldest. A scene with more than
+/// [`MEMO_LIMIT`] distinct colours works every one of them out again each time the limit
+/// is reached, so such a scene pays the filter more than once per colour. The answers
+/// stay right; only the saving is lost.
+#[derive(Debug, Default)]
+pub struct InkMemo {
+    asked: bool,
+    keep: Vec<String>,
+    index: HashMap<String, usize>,
+    drawn: Vec<String>,
+    computed: u64,
+}
+
+impl InkMemo {
+    /// Answers for `theme` from now on, forgetting what another theme's answers were.
+    pub fn follow(&mut self, theme: &DrawTheme) {
+        if self.asked == theme.dark_ink && self.keep == theme.dark_ink_keep {
+            return;
+        }
+        self.asked = theme.dark_ink;
+        self.keep.clone_from(&theme.dark_ink_keep);
+        self.forget();
+    }
+
+    /// Answers every colour with itself from now on.
+    pub fn stored(&mut self) {
+        if self.asked {
+            self.asked = false;
+            self.forget();
+        }
+    }
+
+    fn forget(&mut self) {
+        self.index.clear();
+        self.drawn.clear();
+    }
+
+    /// The colour `color` is drawn in.
+    pub fn drawn<'a>(&'a mut self, color: &'a str) -> &'a str {
+        if !self.asked {
+            return color;
+        }
+        let at = match self.index.get(color) {
+            Some(at) => *at,
+            None => self.work_out(color),
+        };
+        &self.drawn[at]
+    }
+
+    fn work_out(&mut self, color: &str) -> usize {
+        if self.drawn.len() >= MEMO_LIMIT {
+            self.forget();
+        }
+        self.drawn
+            .push(ink_under(true, &self.keep, color).into_owned());
+        self.computed += 1;
+        let at = self.drawn.len() - 1;
+        self.index.insert(color.to_string(), at);
+        at
+    }
+
+    /// How many colours are remembered.
+    pub fn len(&self) -> usize {
+        self.drawn.len()
+    }
+
+    /// Whether nothing is remembered.
+    pub fn is_empty(&self) -> bool {
+        self.drawn.is_empty()
+    }
+
+    /// How many times a colour was worked out rather than remembered.
+    pub fn computed(&self) -> u64 {
+        self.computed
+    }
+}

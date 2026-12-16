@@ -71,7 +71,8 @@ pub struct TextEditLayout {
     pub angle: f64,
     /// The camera scale.
     pub zoom: f64,
-    /// As the painter fills the glyphs: the stroke colour, untouched by the theme.
+    /// As the painter fills the glyphs: the stroke colour as the theme draws it
+    /// ([`crate::render::DrawTheme::ink`]), which is the stored one unless the theme asks.
     pub color: String,
     /// `0..=1`.
     pub opacity: f64,
@@ -234,7 +235,7 @@ impl DrawEngine {
             vertical_align: crate::scene::resolved_vertical_align(element),
             angle: element.angle,
             zoom: self.camera.scale,
-            color: element.stroke_color.clone(),
+            color: self.theme.ink(&element.stroke_color).into_owned(),
             opacity: element.opacity / 100.0,
             wrap: layout::wrap_width(element, self.container_of(element)).is_some(),
             container_id: element.container_id.clone(),

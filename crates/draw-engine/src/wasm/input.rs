@@ -107,6 +107,13 @@ impl WasmEngine {
         }
     }
 
+    /// The colour the canvas draws a stored element colour in under the current theme
+    /// ([`crate::render::DrawTheme::ink`]), for what the host shows beside the canvas.
+    #[wasm_bindgen(js_name = inkOnScreen)]
+    pub fn ink_on_screen(&self, color: &str) -> String {
+        self.cell.borrow().engine.theme().ink(color).into_owned()
+    }
+
     #[wasm_bindgen(js_name = setSceneJson)]
     pub fn set_scene_json(&self, json: &str) {
         if let Some(elements) = crate::elements_from_json(json) {
@@ -479,7 +486,9 @@ impl WasmEngine {
         super::forget_measure_font();
         {
             let mut state = self.cell.borrow_mut();
-            super::paint::forget_font(&state.ctx);
+            if let Some(surface) = state.surface.as_ref() {
+                super::paint::forget_font(&surface.ctx);
+            }
             state.engine.fonts_loaded();
         }
         self.flush();
@@ -609,8 +618,8 @@ impl WasmEngine {
                 path_cache_hits: path_hits,
                 path_cache_misses: path_misses,
                 path_cache_len: crate::wasm::paint::path_cache_len(),
-                canvas_width: cell.canvas.width(),
-                canvas_height: cell.canvas.height(),
+                canvas_width: cell.surface.as_ref().map_or(0, |s| s.canvas.width()),
+                canvas_height: cell.surface.as_ref().map_or(0, |s| s.canvas.height()),
                 dirty: cell.engine.needs_frame(),
             },
         };
