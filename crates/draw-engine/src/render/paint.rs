@@ -24,6 +24,33 @@ pub struct DrawTheme {
     /// one piece that has to change when the background does.
     #[serde(default = "default_frame_name_color", alias = "frameName")]
     pub frame_name: String,
+    /// Whether an element's colour is stored for a light sheet and drawn through the
+    /// dark-mode filter, because this theme's sheet is dark.
+    ///
+    /// The oracle's model: `applyDarkModeFilter(element.strokeColor, theme === THEME.DARK)`
+    /// (`renderElement.ts@1118751f:447-450`), so one stored colour reads on both sheets.
+    /// Off unless a host asks, and the engine's own two themes do not: there a stroke is
+    /// stored in the ink of the theme it was drawn under and painted as stored.
+    ///
+    /// Theme colours — the sheet, the grid, the accent, the frame names — are this
+    /// theme's own and are never filtered.
+    // The host writes camelCase, as it does for the colours above.
+    #[serde(default, alias = "darkInk")]
+    pub dark_ink: bool,
+    /// Stored colours that `dark_ink` draws as they are.
+    ///
+    /// A host that used to store light ink under a dark theme lists it here, so what was
+    /// drawn before `dark_ink` is not turned dark on the dark sheet it was drawn for.
+    /// Compared whole, ASCII case aside.
+    #[serde(default, alias = "darkInkKeep")]
+    pub dark_ink_keep: Vec<String>,
+}
+
+impl DrawTheme {
+    /// The colour an element's stored `color` is drawn in under this theme.
+    pub fn ink<'a>(&self, color: &'a str) -> std::borrow::Cow<'a, str> {
+        std::borrow::Cow::Borrowed(color)
+    }
 }
 
 /// Excalidraw's `FRAME_STYLE.nameColorLightTheme`.
@@ -54,6 +81,8 @@ pub fn light_theme() -> DrawTheme {
         binding_highlight: default_binding_highlight(),
         binding_midpoint: default_binding_midpoint(),
         frame_name: crate::scene::FRAME_NAME_COLOR_LIGHT.into(),
+        dark_ink: false,
+        dark_ink_keep: Vec::new(),
     }
 }
 
@@ -65,6 +94,8 @@ pub fn dark_theme() -> DrawTheme {
         binding_highlight: "rgb(104, 182, 240)".into(),
         binding_midpoint: "rgba(237, 237, 237, 0.8)".into(),
         frame_name: crate::scene::FRAME_NAME_COLOR_DARK.into(),
+        dark_ink: false,
+        dark_ink_keep: Vec::new(),
     }
 }
 
