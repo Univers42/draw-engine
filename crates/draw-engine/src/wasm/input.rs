@@ -107,6 +107,13 @@ impl WasmEngine {
         }
     }
 
+    /// The colour the canvas draws a stored element colour in under the current theme
+    /// ([`crate::render::DrawTheme::ink`]), for what the host shows beside the canvas.
+    #[wasm_bindgen(js_name = inkOnScreen)]
+    pub fn ink_on_screen(&self, color: &str) -> String {
+        self.cell.borrow().engine.theme().ink(color).into_owned()
+    }
+
     #[wasm_bindgen(js_name = setSceneJson)]
     pub fn set_scene_json(&self, json: &str) {
         if let Some(elements) = crate::elements_from_json(json) {

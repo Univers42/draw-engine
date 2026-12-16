@@ -41,15 +41,17 @@ pub struct DrawTheme {
     ///
     /// A host that used to store light ink under a dark theme lists it here, so what was
     /// drawn before `dark_ink` is not turned dark on the dark sheet it was drawn for.
-    /// Compared whole, ASCII case aside.
+    /// Compared whole, ASCII case aside; only the first
+    /// [`crate::render::ink::KEEP_LIMIT`] are read.
     #[serde(default, alias = "darkInkKeep")]
     pub dark_ink_keep: Vec<String>,
 }
 
 impl DrawTheme {
-    /// The colour an element's stored `color` is drawn in under this theme.
+    /// The colour an element's stored `color` is drawn in under this theme
+    /// ([`crate::render::ink::ink_under`]).
     pub fn ink<'a>(&self, color: &'a str) -> std::borrow::Cow<'a, str> {
-        std::borrow::Cow::Borrowed(color)
+        crate::render::ink::ink_under(self.dark_ink, &self.dark_ink_keep, color)
     }
 }
 
