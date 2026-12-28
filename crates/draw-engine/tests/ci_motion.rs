@@ -1946,7 +1946,7 @@ fn a_thing_takes_its_motion_up_and_does_not_snap_into_it() {
     ];
     for kind in MOTION_KINDS {
         for (what, element) in &things {
-            let scene = vec![
+            let scene = [
                 scene_frame(),
                 moving(inside(element.clone(), "a"), &[Motion::new(kind)]),
             ];
@@ -2056,7 +2056,7 @@ fn a_motion_is_taken_up_along_a_smooth_step() {
 #[test]
 fn a_bending_stroke_keeps_its_length_while_it_takes_the_bend_up() {
     let arm = limb(100.0, 200.0, 80.0, 12);
-    let scene = vec![
+    let scene = [
         scene_frame(),
         moving(
             inside(arm, "arm"),

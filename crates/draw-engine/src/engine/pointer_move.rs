@@ -296,9 +296,9 @@ impl DrawEngine {
             Interaction::Lasso { mut path, base } => {
                 // Sub-pixel moves add nothing the simplifier would keep, and a
                 // high-polling pointer emits a great many of them.
-                let keep = path
-                    .last()
-                    .is_none_or(|last| (last.x - world.x).hypot(last.y - world.y) >= 0.5);
+                let keep = path.last().is_none_or(|last| {
+                    (last.x - world.x).hypot(last.y - world.y) >= 0.5 * self.unit()
+                });
                 if keep {
                     path.push(world);
                 }
@@ -321,8 +321,9 @@ impl DrawEngine {
                 // capture before deciding where to release. Keep the original selection as
                 // the additive base, so Shift-drag remains stable while the caught set changes.
                 let rect = crate::selection::marquee_rect(start.x, start.y, world.x, world.y);
-                let dragged = (rect.max_x - rect.min_x).abs() > MARQUEE_MIN_DRAG
-                    || (rect.max_y - rect.min_y).abs() > MARQUEE_MIN_DRAG;
+                let least = MARQUEE_MIN_DRAG * self.unit();
+                let dragged = (rect.max_x - rect.min_x).abs() > least
+                    || (rect.max_y - rect.min_y).abs() > least;
                 let mut ids = base.clone();
                 if dragged {
                     ids.extend(elements_in_marquee_among(
@@ -888,7 +889,10 @@ impl DrawEngine {
     /// [`Interaction::Resize`] for why each is held rather than read again.
     pub(super) fn resize_start(&self, single: &DrawElement) -> ResizeStart {
         ResizeStart {
-            ratio: (single.height.abs() > 0.01).then(|| (single.width / single.height).abs()),
+            // A height worth a ratio: a hundredth of the element's own unit, which for a
+            // shape made far in is far under a hundredth of the world's.
+            ratio: (single.height.abs() > 0.01 * single.unit())
+                .then(|| (single.width / single.height).abs()),
             origin: crate::selection::Geometry {
                 x: single.x,
                 y: single.y,
@@ -1067,7 +1071,9 @@ impl DrawEngine {
             Some(label) if !lock => {
                 self.with_measure(|measure| crate::text::layout::min_container_size(label, measure))
             }
-            _ => (1.0, 1.0),
+            // One unit, of its own: an element made at depth is far under one of the
+            // world's to begin with (`DrawElement::unit`).
+            _ => (element.unit(), element.unit()),
         };
         let geom = resize_element_within(
             &from,
@@ -1208,7 +1214,11 @@ impl DrawEngine {
         origin: &crate::selection::Geometry,
         sticky: &crate::scene::sticky::StickyOrigin,
     ) {
-        use crate::scene::sticky::{sticky_min_size, sticky_resize_intent, STICKY_NOTE_MIN_SIZE};
+        use crate::scene::sticky::{
+            sticky_min_size_at, sticky_resize_intent, STICKY_NOTE_MIN_SIZE,
+        };
+        // The note's own unit: its floor and its one line are the 100% note's, scaled.
+        let unit = note.unit();
         let corner = matches!(
             handle,
             HandleKind::Ne | HandleKind::Nw | HandleKind::Se | HandleKind::Sw
@@ -1225,19 +1235,18 @@ impl DrawEngine {
         // label's (`resizeElements.ts@1118751f:770-778`), which a proportional move has
         // already scaled — so each move of an inward drag lowered the floor for the next,
         // and the note stopped where the pointer's step count left it.
-        // The floor is the 100% note's, at this note's scale (`size_scale`).
-        let scale = crate::text::layout::unit_of(&note);
+        // The floor is the 100% note's, at this note's scale — once: `sticky_min_size_at`
+        // takes the ceiling as it is stored and answers in the note's own units.
         let (min_width, min_height) = match &label {
-            Some(label) => sticky_min_size(
+            Some(label) => sticky_min_size_at(
                 sticky
                     .ceiling
-                    .unwrap_or_else(|| crate::scene::sticky::label_ceiling(label, Some(&note)))
-                    / scale,
+                    .unwrap_or_else(|| crate::scene::sticky::label_ceiling(label, Some(&note))),
                 crate::scene::resolved_line_height(label),
+                unit,
             ),
-            None => (STICKY_NOTE_MIN_SIZE, STICKY_NOTE_MIN_SIZE),
+            None => (STICKY_NOTE_MIN_SIZE * unit, STICKY_NOTE_MIN_SIZE * unit),
         };
-        let (min_width, min_height) = (min_width * scale, min_height * scale);
         let (origin_width, origin_height) = (origin.width.abs(), origin.height.abs());
         let aspect = (proportional && origin_width > 0.0 && origin_height > 0.0)
             .then_some(origin_width / origin_height);

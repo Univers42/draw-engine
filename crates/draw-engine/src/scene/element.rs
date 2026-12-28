@@ -576,6 +576,55 @@ impl DrawElement {
         self.locked.unwrap_or(false)
     }
 
+    /// The length, in world units, that stands in this element for one unit of the
+    /// element it is at 100%: its `size_scale`, or 1 with none.
+    ///
+    /// An element made at a zoom other than 100% **is** the 100% element that many times
+    /// over (`docs/reference/dynamic-size.md`, [`crate::camera::depth_unit`]), so every
+    /// constant the oracle states in world units *about an element* — the padding round a
+    /// label, the gap an arrow keeps from its shape, the smallest a font may be — is that
+    /// many of these for it. One without a scale is the oracle's own, and gets 1.
+    pub fn unit(&self) -> f64 {
+        self.size_scale
+            .filter(|scale| scale.is_finite() && *scale > 0.0)
+            .unwrap_or(1.0)
+    }
+
+    /// This element with every length in it `by` times over, about the origin: where it
+    /// is, how big, its points, its outline's width, its font, its corners and what a note
+    /// remembers of its size. Its scale, if it has one, is multiplied with them — it is a
+    /// length too, the length of its unit.
+    ///
+    /// What a rule written for an element at 100% is run on, for one that is not: scaled
+    /// by one over its [`Self::unit`], it is the element the oracle would have been
+    /// handed, and the answer is scaled back.
+    pub fn scaled(&self, by: f64) -> DrawElement {
+        let mut next = self.clone();
+        next.x *= by;
+        next.y *= by;
+        next.width *= by;
+        next.height *= by;
+        next.stroke_width *= by;
+        next.font_size = self.font_size.map(|size| size * by);
+        next.base_font_size = self.base_font_size.map(|size| size * by);
+        next.base_height = self.base_height.map(|height| height * by);
+        next.corner_radius = self.corner_radius.map(|radius| radius * by);
+        next.size_scale = self.size_scale.map(|scale| scale * by);
+        if let Some(points) = next.points.as_mut() {
+            for point in points.iter_mut() {
+                point[0] *= by;
+                point[1] *= by;
+            }
+        }
+        if let Some(segments) = next.fixed_segments.as_mut() {
+            for segment in segments.iter_mut() {
+                segment.start = [segment.start[0] * by, segment.start[1] * by];
+                segment.end = [segment.end[0] * by, segment.end[1] * by];
+            }
+        }
+        next
+    }
+
     /// See [`Self::polygon`].
     pub fn is_polygon(&self) -> bool {
         self.polygon.unwrap_or(false)
@@ -885,5 +934,24 @@ pub fn normalize_polygon(element: &mut DrawElement) {
         && !crate::scene::geometry::is_valid_polygon(element.points.as_deref().unwrap_or(&[]))
     {
         element.polygon = Some(false);
+    }
+}
+
+/// The zoom at which `elements` are at their own 100%: 1 for anything the oracle could
+/// have made, and for what was made at depth, one over the largest of their units — the
+/// zoom at which the biggest-made thing among them is as it was drawn
+/// ([`DrawElement::unit`]). What a fit that comes "in, up to 100%" stops at
+/// ([`crate::zoom_to_fit_bounds_at`]), and the scale a picture of them is taken at when
+/// it is past the oracle's (`export::png`).
+pub fn natural_zoom<'a>(elements: impl IntoIterator<Item = &'a DrawElement>) -> f64 {
+    let largest = elements
+        .into_iter()
+        .filter(|element| !element.is_deleted)
+        .map(DrawElement::unit)
+        .fold(0.0, f64::max);
+    if largest > 0.0 {
+        1.0 / largest
+    } else {
+        1.0
     }
 }

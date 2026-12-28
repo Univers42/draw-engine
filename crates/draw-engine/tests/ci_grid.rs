@@ -60,7 +60,7 @@ fn a_visible_grid_need_not_snap() {
 /// drawing, so it falls back rather than reaching either.
 #[test]
 fn a_nonsense_size_falls_back() {
-    for size in [0.0, -20.0, f64::NAN, 0.4] {
+    for size in [0.0, -20.0, f64::NAN, f64::INFINITY] {
         let grid = GridSettings {
             enabled: true,
             size,
@@ -71,6 +71,18 @@ fn a_nonsense_size_falls_back() {
         let (x, y) = grid.snap_point(31.0, 9.0);
         assert!(x.is_finite() && y.is_finite());
     }
+    // Under a unit is a size like any other: it is what the grid is at depth, where the
+    // engine takes it a decade finer for each decade past 3000% (`DrawEngine::grid_here`).
+    let fine = GridSettings {
+        enabled: true,
+        size: 0.002,
+        step: 5,
+        snap: true,
+    };
+    assert_eq!(fine.effective_size(), 0.002);
+    let (x, y) = fine.snap_point(0.0031, -0.0009);
+    assert_close(x, 0.004);
+    assert_close(y, 0.0);
 }
 
 /// The size is in world units, so the grid belongs to the drawing rather than to how far

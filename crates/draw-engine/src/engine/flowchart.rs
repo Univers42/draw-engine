@@ -236,16 +236,21 @@ fn place_cluster(
     } else {
         parent.width
     };
-    let primary_gap = if horizontal {
-        HORIZONTAL_OFFSET
-    } else {
-        VERTICAL_OFFSET
-    };
-    let cross_gap = if horizontal {
-        VERTICAL_OFFSET
-    } else {
-        HORIZONTAL_OFFSET
-    };
+    // The oracle's gaps, in the units of the node they are measured from: a node made
+    // at another zoom is the 100% node that many times over (`DrawElement::unit`).
+    let unit = parent.unit();
+    let primary_gap = unit
+        * if horizontal {
+            HORIZONTAL_OFFSET
+        } else {
+            VERTICAL_OFFSET
+        };
+    let cross_gap = unit
+        * if horizontal {
+            VERTICAL_OFFSET
+        } else {
+            HORIZONTAL_OFFSET
+        };
 
     let parent_primary_start = if horizontal { parent.x } else { parent.y };
     let parent_cross_center = if horizontal {
@@ -400,7 +405,7 @@ fn binding_arrow(
         opacity: source.opacity,
         roundness: None,
     };
-    let pad = ARROW_PADDING;
+    let pad = ARROW_PADDING * source.unit();
     let (s, t) = (source, target);
     let at = |x, y| Point { x, y };
     let start = match direction {
@@ -746,12 +751,12 @@ impl DrawEngine {
                 self.set_pending_flowchart(start, direction, count, shape, cross_start);
             }
         }
-        let bounds = self
-            .flowchart_creator
-            .as_ref()
-            .and_then(|creator| scene_outline_bounds(&creator.pending));
-        if let Some(bounds) = bounds {
-            self.reveal_if_hidden(bounds);
+        let shown = self.flowchart_creator.as_ref().and_then(|creator| {
+            scene_outline_bounds(&creator.pending)
+                .map(|bounds| (bounds, crate::scene::natural_zoom(creator.pending.iter())))
+        });
+        if let Some((bounds, natural)) = shown {
+            self.reveal_if_hidden(bounds, natural);
         }
     }
 
@@ -906,12 +911,12 @@ impl DrawEngine {
         // The cluster's frame was decided by overlap when it was built, not by where each
         // piece landed: a node straddling the frame's edge still joins it.
         self.push_history_keeping_frames(&created);
-        if let Some(bounds) = self
+        if let Some((bounds, natural)) = self
             .scene
             .get(&first_node_id)
-            .and_then(|node| scene_outline_bounds([node]))
+            .and_then(|node| scene_outline_bounds([node]).map(|bounds| (bounds, 1.0 / node.unit())))
         {
-            self.reveal_if_hidden(bounds);
+            self.reveal_if_hidden(bounds, natural);
         }
         self.request_draw();
     }
@@ -951,9 +956,10 @@ impl DrawEngine {
             .explore(element, &self.scene, direction)?;
         let node = self.scene.get(&id).filter(|el| !el.is_deleted)?;
         let bounds = scene_outline_bounds([node]);
+        let natural = 1.0 / node.unit();
         self.set_selection(vec![id.clone()]);
         if let Some(bounds) = bounds {
-            self.reveal_if_hidden(bounds);
+            self.reveal_if_hidden(bounds, natural);
         }
         self.request_draw();
         Some(id)

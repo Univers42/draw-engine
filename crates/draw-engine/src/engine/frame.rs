@@ -632,7 +632,7 @@ impl DrawEngine {
             scene: &self.scene,
             camera: self.camera,
             theme: self.theme.clone(),
-            grid: self.grid,
+            grid: self.grid_here(),
             width: self.width,
             height: self.height,
             dpr,

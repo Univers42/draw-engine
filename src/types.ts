@@ -16,7 +16,7 @@ export interface WorldBounds {
 /** The identity camera, `0, 0, 1` — a translation of nothing at 1:1. */
 export const IDENTITY: Camera = { x: 0, y: 0, scale: 1 };
 // `MIN_ZOOM`/`MAX_ZOOM` used to sit here as the literals 0.1 and 30, which is the Rust's
-// pair (`camera.rs:5-6`) written out a second time and nothing compared the two. They are
+// pair (`camera.rs`, `MIN_ZOOM`/`MAX_ZOOM`) written out a second time and nothing compared the two. They are
 // the engine's to answer now — `minZoom()`/`maxZoom()` in `./cameraMath`.
 
 export type DrawElementType =
@@ -355,9 +355,10 @@ export interface DrawElement extends DrawElementStyle {
    */
   figure?: FigureParams;
   /**
-   * Dynamic size: `1/zoom` for an element made zoomed out, in `[0.1, 10]`. Its
-   * `strokeWidth` and `fontSize` are stored already multiplied, and it is drawn as the
-   * element it stands for at 100%, scaled. Absent on everything else.
+   * The scale an element was made at: `1/zoom` with Dynamic size on, and past the
+   * oracle's zoom range with it off as well. Its `strokeWidth` and `fontSize` are stored
+   * already multiplied, and it is drawn as the element it stands for at 100%, scaled.
+   * Absent on an element made at 100%.
    */
   sizeScale?: number;
   /**
@@ -618,6 +619,15 @@ export interface DrawTheme {
   bindingHighlight?: string;
   /** A side midpoint an arrow end is near but would not snap to yet. Optional as above. */
   bindingMidpoint?: string;
+  /**
+   * Element colours are stored for a light sheet, and this theme's sheet is dark: the
+   * canvas draws each one through the dark-mode filter (Excalidraw's own model), so a
+   * stroke drawn on the light sheet still reads here. The theme's own colours (sheet,
+   * grid, accent) are never filtered. Off unless set: a colour is then drawn as stored.
+   */
+  darkInk?: boolean;
+  /** Stored colours `darkInk` draws as they are: whole strings, ASCII case aside. */
+  darkInkKeep?: string[];
 }
 
 // The accent is Excalidraw's primary, and the same one the chrome uses. The engine

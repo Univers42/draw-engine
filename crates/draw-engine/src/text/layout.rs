@@ -69,16 +69,39 @@ pub fn unit_of(element: &DrawElement) -> f64 {
 }
 
 /// `element` as it stands at 100%: every place and length a layout reads, divided by `s`.
+///
+/// Its sizes are divided and then set on a grid a billionth of a unit fine. A division
+/// leaves a hair: a box 200 wide at 100% is 199.99999999999997 once it has been 6.67 wide
+/// at 3000%, and a line that fitted it exactly at 100% no longer fitted, and wrapped a
+/// word early (`tests/ci_depth.rs` › `a_label_is_laid_out_the_same`). A layout asks "does
+/// it fit" of numbers that are whole at 100% far more often than chance would have it.
 fn to_unit(element: &DrawElement, s: f64) -> DrawElement {
+    /// 2^30: under a billionth of a unit, and exact for anything that is a whole number,
+    /// a half or a quarter at 100%.
+    const GRID: f64 = 1_073_741_824.0;
+    /// A few bits of a division's rounding, as a part of the size.
+    const NEAR: f64 = 1e-12;
+    let size = |length: f64| {
+        let at_100 = length / s;
+        let on_grid = (at_100 * GRID).round() / GRID;
+        // Only what the division left a rounding error off the grid: a size that is
+        // nowhere near it — a text of 20 in a container made ten decades out — is its
+        // own size, and snapped would be a different one.
+        if on_grid.is_finite() && (on_grid - at_100).abs() <= at_100.abs() * NEAR {
+            on_grid
+        } else {
+            at_100
+        }
+    };
     let mut unit = element.clone();
     unit.size_scale = None;
     unit.x /= s;
     unit.y /= s;
-    unit.width /= s;
-    unit.height /= s;
-    unit.font_size = unit.font_size.map(|size| size / s);
-    unit.base_font_size = unit.base_font_size.map(|size| size / s);
-    unit.base_height = unit.base_height.map(|height| height / s);
+    unit.width = size(unit.width);
+    unit.height = size(unit.height);
+    unit.font_size = unit.font_size.map(size);
+    unit.base_font_size = unit.base_font_size.map(size);
+    unit.base_height = unit.base_height.map(size);
     if let Some(points) = unit.points.as_mut() {
         for point in points.iter_mut() {
             point[0] /= s;
@@ -1153,5 +1176,28 @@ fn unit_sticky_layout(
     StickyLaid {
         container,
         text: Some(text),
+    }
+}
+
+#[cfg(test)]
+mod unit_space {
+    use super::*;
+
+    /// Found in review. The grid `to_unit` snaps to is for what is a whole number at
+    /// 100%. A text of 20 bound into a container made ten decades out is two billionths
+    /// there: nowhere near the grid, and snapped to it was seven parts in a hundred off.
+    #[test]
+    fn a_size_far_from_the_grid_is_left_as_it_divides() {
+        let mut text = crate::scene::element::create_element_default(
+            crate::scene::DrawElementType::Text,
+            crate::scene::element::Geometry::default(),
+        );
+        text.font_size = Some(20.0);
+        text.width = 300.0;
+        let small = to_unit(&text, 1e10);
+        assert_eq!(small.font_size, Some(20.0 / 1e10));
+        // And what the grid is for still lands on it: 36 at 3000% is 1080 at 100%.
+        text.font_size = Some(36.0 / 30.0);
+        assert_eq!(to_unit(&text, 1.0 / 30.0).font_size, Some(36.0));
     }
 }

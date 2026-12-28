@@ -145,7 +145,8 @@ fn zoom_sequence_in_then_out_preserves_world_position() {
 #[test]
 fn zoom_upper_clamping_limit() {
     let mut camera = IDENTITY;
-    for _ in 0..20 {
+    // Tripled until it stops: ten decades is twenty-one triplings, and forty is past it.
+    for _ in 0..40 {
         camera = zoom_at(camera, 100.0, 100.0, 3.0);
     }
     assert!(camera.scale <= MAX_ZOOM + EPS);
@@ -274,7 +275,9 @@ fn ported_fit_bounds_clamps_to_the_engines_own_zoom_limits() {
         1000.0,
         0.0,
     );
-    assert_close(tiny.scale, MAX_ZOOM);
+    // A unit across in a thousand pixels is 100,000%: past the oracle's limit, which is
+    // no longer where a fit stops, and well inside the engine's own.
+    assert_close(tiny.scale, 1000.0);
     let huge = fit_bounds(
         WorldBounds {
             min_x: 0.0,
@@ -286,7 +289,33 @@ fn ported_fit_bounds_clamps_to_the_engines_own_zoom_limits() {
         100.0,
         0.0,
     );
-    assert_close(huge.scale, MIN_ZOOM);
+    assert_close(huge.scale, 1e-4);
+
+    let speck = fit_bounds(
+        WorldBounds {
+            min_x: 0.0,
+            min_y: 0.0,
+            max_x: 1e-9,
+            max_y: 1e-9,
+        },
+        1000.0,
+        1000.0,
+        0.0,
+    );
+    assert_close(speck.scale, MAX_ZOOM);
+    let cosmos = fit_bounds(
+        WorldBounds {
+            min_x: 0.0,
+            min_y: 0.0,
+            max_x: 1e15,
+            max_y: 1e15,
+        },
+        100.0,
+        100.0,
+        0.0,
+    );
+    // Exactly: the limit is smaller than `assert_close` can tell from nothing.
+    assert_eq!(cosmos.scale, MIN_ZOOM);
 }
 
 /// A zero scale is the degenerate input the two functions differ on, and the
