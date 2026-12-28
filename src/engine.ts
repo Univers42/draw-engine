@@ -25,6 +25,7 @@ import type {
   DrawPeer,
   DrawTheme,
   DrawTool,
+  EraserMode,
   FigureParams,
   FlipAxis,
   FlowchartDirection,
@@ -919,6 +920,19 @@ export class DrawEngine {
   /** How wide the eraser is: a diameter in screen pixels. The ring at the pointer is this wide. */
   eraserSize(): number {
     return this.inner.eraserSize();
+  }
+
+  /**
+   * Sets what a sweep of the eraser does, and returns the mode the engine kept: `object`
+   * takes every element it touches, whole; `cut` takes only what is under the ring and
+   * leaves the rest as pieces. A sweep in progress finishes in the mode it began in.
+   */
+  setEraserMode(mode: EraserMode): EraserMode {
+    return this.inner.setEraserMode(mode) as EraserMode;
+  }
+
+  eraserMode(): EraserMode {
+    return this.inner.eraserMode() as EraserMode;
   }
 
   /** Ctrl/Cmd, as held for the pointer event about to be reported: an arrow binds to nothing while it is down. */

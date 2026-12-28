@@ -478,21 +478,40 @@ impl DrawEngine {
         // What peers are doing right now, painted in place of what is committed: a shape
         // moves on every screen while it is being moved. See `peers.rs`.
         let previews = self.previews();
-        let mut elements: Vec<&DrawElement> = self
-            .scene
-            .iter_ordered()
-            .map(|element| {
-                previews
-                    .get(element.id.as_str())
-                    .copied()
-                    .unwrap_or(element)
-            })
-            .filter(|element| {
-                !element.is_deleted
-                    && editing != Some(element.id.as_str())
-                    && crate::render::bounds::intersects_viewport(element, &visible)
-            })
-            .collect();
+        let cutting = !self.cutting.is_empty();
+        let mut elements: Vec<&DrawElement> = Vec::new();
+        for element in self.scene.iter_ordered() {
+            if cutting {
+                // What the eraser is cutting is painted as the pieces left of it, in its
+                // place in the stack: the document is not touched until the release, and
+                // this is the only place the cut shows before then (`cut.rs`). A label
+                // goes with an arrow the sweep has taken whole.
+                if let Some(pieces) = self.cutting.preview_of(&element.id) {
+                    elements.extend(pieces.iter().filter(|piece| {
+                        crate::render::bounds::intersects_viewport(piece, &visible)
+                    }));
+                    continue;
+                }
+                let container_gone = element
+                    .container_id
+                    .as_deref()
+                    .and_then(|container| self.cutting.preview_of(container))
+                    .is_some_and(<[DrawElement]>::is_empty);
+                if container_gone {
+                    continue;
+                }
+            }
+            let element = previews
+                .get(element.id.as_str())
+                .copied()
+                .unwrap_or(element);
+            if !element.is_deleted
+                && editing != Some(element.id.as_str())
+                && crate::render::bounds::intersects_viewport(element, &visible)
+            {
+                elements.push(element);
+            }
+        }
         // What a peer is drawing that is not in the scene yet goes on top, where it will be.
         for peer in self.peers() {
             for element in &peer.preview {

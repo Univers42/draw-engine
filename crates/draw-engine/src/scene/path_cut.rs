@@ -1,0 +1,509 @@
+//! Taking a piece out of a path: what is left of a stroke when a round eraser is swept
+//! across it.
+//!
+//! Pure geometry, in world space, and no element in sight. A [`PathPiece`] is a run of
+//! points and how it is drawn through them; a [`Capsule`] is one segment of a sweep with
+//! the eraser's reach around it. [`cut_path`] answers with the pieces that survive.
+//!
+//! It is split in two on purpose. [`kept_ranges`] says *where* along the path the
+//! survivors are, and [`split_ranges`] builds pieces from ranges — so a tool that already
+//! knows where to cut (a knife at the places it crossed, a trim between two crossings)
+//! uses the second half without the first.
+
+use crate::camera::Point;
+use crate::math::{bezier_point, catmull_rom_cubics, CURVE_TIGHTNESS};
+use crate::scene::geometry::distance_to_segment;
+
+/// How many straight chords stand in for each span of a curved path.
+///
+/// The same sixteen the hit test cuts a curve into (`CURVE_HIT_PIECES` in `geometry.rs`),
+/// so a path is cut exactly where it can be clicked.
+///
+/// ponytail: a curve is located on its chords, not on the curve. A chord strays from the
+/// curve by well under a pixel for anything a person drew, so the cut lands that far from
+/// where the ring crossed the ink.
+pub const CHORDS_PER_SPAN: usize = 16;
+
+/// Two positions along a path closer than this are the same position.
+const SAME_PLACE: f64 = 1e-9;
+
+/// One segment of a sweep, and everything within `radius` of it: a stadium.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Capsule {
+    pub a: Point,
+    pub b: Point,
+    pub radius: f64,
+}
+
+impl Capsule {
+    /// `[min_x, min_y, max_x, max_y]`.
+    pub fn bounds(&self) -> [f64; 4] {
+        [
+            self.a.x.min(self.b.x) - self.radius,
+            self.a.y.min(self.b.y) - self.radius,
+            self.a.x.max(self.b.x) + self.radius,
+            self.a.y.max(self.b.y) + self.radius,
+        ]
+    }
+
+    pub fn contains(&self, p: Point) -> bool {
+        distance_to_segment(p.x, p.y, self.a.x, self.a.y, self.b.x, self.b.y) <= self.radius
+    }
+
+    /// The part of the segment `p`→`q` that is inside, as a pair of parameters along it
+    /// (0 at `p`, 1 at `q`), or `None` when none of it is.
+    ///
+    /// Exact, and one interval at most: a capsule is convex, so a line enters it once and
+    /// leaves it once. It is the union of two discs and the rectangle between them, and
+    /// the interval is the hull of what the segment spends in each.
+    pub fn clip_segment(&self, p: Point, q: Point) -> Option<(f64, f64)> {
+        let (dx, dy) = (q.x - p.x, q.y - p.y);
+        if dx * dx + dy * dy <= f64::EPSILON {
+            return self.contains(p).then_some((0.0, 1.0));
+        }
+        let mut hull: Option<(f64, f64)> = None;
+        let mut take = |part: Option<(f64, f64)>| {
+            if let Some((from, to)) = part {
+                hull = Some(match hull {
+                    Some((lo, hi)) => (lo.min(from), hi.max(to)),
+                    None => (from, to),
+                });
+            }
+        };
+        take(clip_to_disc(p, q, self.a, self.radius));
+        take(clip_to_disc(p, q, self.b, self.radius));
+        take(self.clip_to_band(p, q));
+        hull
+    }
+
+    /// The part of `p`→`q` inside the rectangle between the two ends: within `radius` of
+    /// the axis, and between the ends along it. Liang–Barsky on the capsule's own axes.
+    fn clip_to_band(&self, p: Point, q: Point) -> Option<(f64, f64)> {
+        let (ax, ay) = (self.b.x - self.a.x, self.b.y - self.a.y);
+        let length = ax.hypot(ay);
+        if length <= f64::EPSILON {
+            return None;
+        }
+        let (ux, uy) = (ax / length, ay / length);
+        let along = |point: Point| (point.x - self.a.x) * ux + (point.y - self.a.y) * uy;
+        let across = |point: Point| (point.y - self.a.y) * ux - (point.x - self.a.x) * uy;
+        let mut range = (0.0_f64, 1.0_f64);
+        for (from, to, low, high) in [
+            (along(p), along(q), 0.0, length),
+            (across(p), across(q), -self.radius, self.radius),
+        ] {
+            let step = to - from;
+            if step.abs() <= f64::EPSILON {
+                if from < low || from > high {
+                    return None;
+                }
+                continue;
+            }
+            let (enter, leave) = ((low - from) / step, (high - from) / step);
+            let (enter, leave) = if enter <= leave {
+                (enter, leave)
+            } else {
+                (leave, enter)
+            };
+            range = (range.0.max(enter), range.1.min(leave));
+            if range.0 > range.1 {
+                return None;
+            }
+        }
+        Some(range)
+    }
+}
+
+/// The part of `p`→`q` inside the disc at `centre`, as parameters along the segment.
+fn clip_to_disc(p: Point, q: Point, centre: Point, radius: f64) -> Option<(f64, f64)> {
+    let (dx, dy) = (q.x - p.x, q.y - p.y);
+    let (fx, fy) = (p.x - centre.x, p.y - centre.y);
+    let a = dx * dx + dy * dy;
+    let b = 2.0 * (fx * dx + fy * dy);
+    let c = fx * fx + fy * fy - radius * radius;
+    let discriminant = b * b - 4.0 * a * c;
+    if discriminant < 0.0 {
+        return None;
+    }
+    let root = discriminant.sqrt();
+    let (enter, leave) = ((-b - root) / (2.0 * a), (-b + root) / (2.0 * a));
+    let (enter, leave) = (enter.max(0.0), leave.min(1.0));
+    (enter <= leave).then_some((enter, leave))
+}
+
+/// A run of points in world space, and how a path is drawn through them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathPiece {
+    pub points: Vec<Point>,
+    /// Drawn as the Catmull-Rom curve through the points rather than straight between
+    /// them — a line or arrow with round edges.
+    pub smooth: bool,
+    /// The last point is the first again and the path is one loop: a polygon.
+    pub closed: bool,
+    /// Still begins where the path it was cut from began. What was attached to that end —
+    /// an arrow's binding, its head — belongs to the piece that has it.
+    pub has_start: bool,
+    /// Still ends where the path it was cut from ended.
+    pub has_end: bool,
+}
+
+impl PathPiece {
+    /// A whole path, uncut: both of its own ends.
+    pub fn whole(points: Vec<Point>, smooth: bool, closed: bool) -> Self {
+        Self {
+            points,
+            smooth,
+            closed,
+            has_start: true,
+            has_end: true,
+        }
+    }
+
+    /// `[min_x, min_y, max_x, max_y]` of the path as drawn: a curve bulges past its own
+    /// points, so a curve is measured along its chords.
+    pub fn bounds(&self) -> [f64; 4] {
+        let (flat, _) = self.flattened();
+        flat.iter().fold(
+            [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ],
+            |[min_x, min_y, max_x, max_y], p| {
+                [
+                    min_x.min(p.x),
+                    min_y.min(p.y),
+                    max_x.max(p.x),
+                    max_y.max(p.y),
+                ]
+            },
+        )
+    }
+
+    /// The path as it is drawn, cut into straight chords, and how many chords each span
+    /// between two points became.
+    pub fn flattened(&self) -> (Vec<Point>, usize) {
+        if !self.smooth || self.points.len() < 3 {
+            return (self.points.clone(), 1);
+        }
+        let flat: Vec<[f64; 2]> = self.points.iter().map(|p| [p.x, p.y]).collect();
+        let mut path = Vec::with_capacity((flat.len() - 1) * CHORDS_PER_SPAN + 1);
+        path.push(self.points[0]);
+        for cubic in catmull_rom_cubics(&flat, CURVE_TIGHTNESS) {
+            for piece in 1..=CHORDS_PER_SPAN {
+                let [x, y] = bezier_point(&cubic, piece as f64 / CHORDS_PER_SPAN as f64);
+                path.push(Point { x, y });
+            }
+        }
+        (path, CHORDS_PER_SPAN)
+    }
+
+    /// How long the path is, along its chords.
+    pub fn length(&self) -> f64 {
+        let (flat, _) = self.flattened();
+        flat.windows(2)
+            .map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y))
+            .sum()
+    }
+}
+
+/// A stretch of a flattened path: from one position along its chords to another. A
+/// position is a chord's index plus how far along that chord, so `2.5` is the middle of
+/// the third chord and a whole number is a vertex.
+pub type Range = (f64, f64);
+
+/// Where along `piece` the parts outside `capsule` are, in order, as positions along its
+/// flattened chords. `None` when the capsule touches none of it — the piece is as it was,
+/// and the caller keeps what it has.
+///
+/// An empty answer is a path the capsule covers entirely.
+pub fn kept_ranges(piece: &PathPiece, capsule: &Capsule) -> Option<Vec<Range>> {
+    let (flat, _) = piece.flattened();
+    if let [dot] = flat.as_slice() {
+        // A stroke of one point is all there or all gone.
+        return capsule.contains(*dot).then(Vec::new);
+    }
+    if flat.len() < 2 {
+        return None;
+    }
+    let mut erased: Vec<Range> = Vec::new();
+    for (index, chord) in flat.windows(2).enumerate() {
+        let Some((from, to)) = capsule.clip_segment(chord[0], chord[1]) else {
+            continue;
+        };
+        let (from, to) = (index as f64 + from, index as f64 + to);
+        match erased.last_mut() {
+            // Chords meet at a vertex, and a capsule over the vertex clips both: one gap.
+            Some(last) if from <= last.1 + SAME_PLACE => last.1 = last.1.max(to),
+            _ => erased.push((from, to)),
+        }
+    }
+    if erased.is_empty() {
+        return None;
+    }
+    let end = (flat.len() - 1) as f64;
+    let mut kept = Vec::with_capacity(erased.len() + 1);
+    let mut at = 0.0;
+    for (from, to) in erased {
+        if from > at + SAME_PLACE {
+            kept.push((at, from));
+        }
+        at = to;
+    }
+    if end > at + SAME_PLACE {
+        kept.push((at, end));
+    }
+    Some(kept)
+}
+
+/// The point at a position along a flattened path.
+fn point_at(flat: &[Point], position: f64) -> Point {
+    let last = flat.len() - 1;
+    let index = (position.floor() as usize).min(last.saturating_sub(1));
+    let t = position - index as f64;
+    let (from, to) = (flat[index], flat[(index + 1).min(last)]);
+    Point {
+        x: from.x + (to.x - from.x) * t,
+        y: from.y + (to.y - from.y) * t,
+    }
+}
+
+/// The points of one piece: the two ends of `range`, and between them the path's own
+/// points that fall inside it.
+///
+/// On a curve, a point closer than half a span to a new end is left out. The curve through
+/// a run of points bends by how far apart they are, and a point crowding an end pulls the
+/// curve into a hook there; spans of even length keep the piece on the curve it was cut
+/// from.
+fn points_within(
+    flat: &[Point],
+    chords: usize,
+    range: Range,
+    ends_are_cuts: (bool, bool),
+) -> Vec<Point> {
+    let (from, to) = range;
+    let mut points = vec![point_at(flat, from)];
+    let clear = if chords > 1 {
+        chords as f64 / 2.0
+    } else {
+        SAME_PLACE
+    };
+    let first = (from / chords as f64).floor() as usize;
+    let last = (to / chords as f64).ceil() as usize;
+    for vertex in first..=last {
+        let position = (vertex * chords) as f64;
+        let after_start = position - from;
+        let before_end = to - position;
+        let near_start = after_start < if ends_are_cuts.0 { clear } else { SAME_PLACE };
+        let near_end = before_end < if ends_are_cuts.1 { clear } else { SAME_PLACE };
+        if near_start || near_end {
+            continue;
+        }
+        points.push(flat[vertex * chords]);
+    }
+    points.push(point_at(flat, to));
+    points
+}
+
+/// The pieces of `piece` that `ranges` name. A piece shorter than `min_len` is dropped: a
+/// sliver between two passes is debris, not something anyone would keep.
+///
+/// A loop cut open is still one path: when the first range starts where the loop starts
+/// and the last ends where it ends, the two are one piece through the seam.
+pub fn split_ranges(piece: &PathPiece, ranges: &[Range], min_len: f64) -> Vec<PathPiece> {
+    let (flat, chords) = piece.flattened();
+    if flat.len() < 2 {
+        return Vec::new();
+    }
+    let end = (flat.len() - 1) as f64;
+    let at_start = |range: &Range| range.0 <= SAME_PLACE;
+    let at_end = |range: &Range| range.1 >= end - SAME_PLACE;
+    let build = |range: &Range| {
+        let cuts = (!at_start(range), !at_end(range));
+        PathPiece {
+            points: points_within(&flat, chords, *range, cuts),
+            smooth: piece.smooth,
+            closed: false,
+            has_start: piece.has_start && at_start(range),
+            has_end: piece.has_end && at_end(range),
+        }
+    };
+
+    let mut pieces: Vec<PathPiece> = ranges.iter().map(build).collect();
+    if piece.closed && pieces.len() >= 2 {
+        let through_seam =
+            ranges.first().is_some_and(at_start) && ranges.last().is_some_and(at_end);
+        if through_seam {
+            let head = pieces.remove(0);
+            if let Some(tail) = pieces.last_mut() {
+                // The seam is one place: the loop's last point and its first.
+                tail.points.extend(head.points.into_iter().skip(1));
+            }
+        }
+    }
+    if piece.closed {
+        // Neither end of an opened loop is an end it had: it had none.
+        for part in &mut pieces {
+            part.has_start = false;
+            part.has_end = false;
+        }
+    }
+    pieces.retain(|part| part.points.len() >= 2 && part.length() >= min_len);
+    pieces
+}
+
+/// What is left of `piece` with `capsule` taken out of it: `None` when the capsule does
+/// not touch it, and otherwise the pieces — none at all when it covered the lot.
+pub fn cut_path(piece: &PathPiece, capsule: &Capsule, min_len: f64) -> Option<Vec<PathPiece>> {
+    let ranges = kept_ranges(piece, capsule)?;
+    Some(split_ranges(piece, &ranges, min_len))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(x: f64, y: f64) -> Point {
+        Point { x, y }
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn a_segment_through_a_capsule_is_clipped_where_it_crosses_the_edge() {
+        // A dab at (5, 0), radius 2: the x axis is inside from 3 to 7.
+        let dab = Capsule {
+            a: p(5.0, 0.0),
+            b: p(5.0, 0.0),
+            radius: 2.0,
+        };
+        let (from, to) = dab.clip_segment(p(0.0, 0.0), p(10.0, 0.0)).unwrap();
+        assert!(close(from, 0.3) && close(to, 0.7), "{from}..{to}");
+
+        // A sweep along y = 0 from x = 4 to 6: the round ends reach 2 past each.
+        let sweep = Capsule {
+            a: p(4.0, 0.0),
+            b: p(6.0, 0.0),
+            radius: 2.0,
+        };
+        let (from, to) = sweep.clip_segment(p(0.0, 0.0), p(10.0, 0.0)).unwrap();
+        assert!(close(from, 0.2) && close(to, 0.8), "{from}..{to}");
+
+        // Across the middle of a long sweep, where only the band answers.
+        let long = Capsule {
+            a: p(0.0, 0.0),
+            b: p(100.0, 0.0),
+            radius: 2.0,
+        };
+        let (from, to) = long.clip_segment(p(50.0, -10.0), p(50.0, 10.0)).unwrap();
+        assert!(close(from, 0.4) && close(to, 0.6), "{from}..{to}");
+    }
+
+    #[test]
+    fn a_segment_clear_of_a_capsule_is_not_clipped() {
+        let sweep = Capsule {
+            a: p(0.0, 0.0),
+            b: p(10.0, 0.0),
+            radius: 2.0,
+        };
+        assert_eq!(sweep.clip_segment(p(0.0, 5.0), p(10.0, 5.0)), None);
+        assert_eq!(sweep.clip_segment(p(20.0, -5.0), p(20.0, 5.0)), None);
+        // Past the round end, diagonally: outside the corner a square end would have.
+        assert_eq!(sweep.clip_segment(p(11.9, 1.9), p(20.0, 10.0)), None);
+    }
+
+    #[test]
+    fn a_path_cut_in_the_middle_is_two_pieces_each_with_one_of_its_ends() {
+        let path = PathPiece::whole(vec![p(0.0, 0.0), p(10.0, 0.0), p(20.0, 0.0)], false, false);
+        let dab = Capsule {
+            a: p(10.0, 0.0),
+            b: p(10.0, 0.0),
+            radius: 3.0,
+        };
+        let pieces = cut_path(&path, &dab, 0.0).unwrap();
+        assert_eq!(pieces.len(), 2);
+        assert_eq!(pieces[0].points, vec![p(0.0, 0.0), p(7.0, 0.0)]);
+        assert_eq!(pieces[1].points, vec![p(13.0, 0.0), p(20.0, 0.0)]);
+        assert!(pieces[0].has_start && !pieces[0].has_end);
+        assert!(!pieces[1].has_start && pieces[1].has_end);
+    }
+
+    #[test]
+    fn a_path_the_capsule_misses_is_untouched_and_one_it_covers_is_gone() {
+        let path = PathPiece::whole(vec![p(0.0, 0.0), p(10.0, 0.0)], false, false);
+        let far = Capsule {
+            a: p(5.0, 50.0),
+            b: p(5.0, 50.0),
+            radius: 3.0,
+        };
+        assert_eq!(cut_path(&path, &far, 0.0), None);
+        let over = Capsule {
+            a: p(0.0, 0.0),
+            b: p(10.0, 0.0),
+            radius: 3.0,
+        };
+        assert_eq!(cut_path(&path, &over, 0.0), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_loop_cut_once_is_one_piece_through_its_seam() {
+        let square = PathPiece::whole(
+            vec![
+                p(0.0, 0.0),
+                p(10.0, 0.0),
+                p(10.0, 10.0),
+                p(0.0, 10.0),
+                p(0.0, 0.0),
+            ],
+            false,
+            true,
+        );
+        // On the right-hand edge, away from the seam at the origin.
+        let dab = Capsule {
+            a: p(10.0, 5.0),
+            b: p(10.0, 5.0),
+            radius: 1.0,
+        };
+        let pieces = cut_path(&square, &dab, 0.0).unwrap();
+        assert_eq!(pieces.len(), 1);
+        let expected = [
+            p(10.0, 6.0),
+            p(10.0, 10.0),
+            p(0.0, 10.0),
+            p(0.0, 0.0),
+            p(10.0, 0.0),
+            p(10.0, 4.0),
+        ];
+        assert_eq!(pieces[0].points.len(), expected.len());
+        for (got, want) in pieces[0].points.iter().zip(expected) {
+            assert!(
+                close(got.x, want.x) && close(got.y, want.y),
+                "{got:?} for {want:?}"
+            );
+        }
+        assert!(!pieces[0].closed && !pieces[0].has_start && !pieces[0].has_end);
+    }
+
+    #[test]
+    fn a_sliver_is_dropped() {
+        let path = PathPiece::whole(vec![p(0.0, 0.0), p(100.0, 0.0)], false, false);
+        let first = Capsule {
+            a: p(40.0, 0.0),
+            b: p(40.0, 0.0),
+            radius: 5.0,
+        };
+        let pieces = cut_path(&path, &first, 2.0).unwrap();
+        // The right-hand piece runs from 45; a second dab at 51 leaves 45..46 of it.
+        let second = Capsule {
+            a: p(51.0, 0.0),
+            b: p(51.0, 0.0),
+            radius: 5.0,
+        };
+        let again = cut_path(&pieces[1], &second, 2.0).unwrap();
+        assert_eq!(again.len(), 1, "the one-unit sliver was kept");
+        assert_eq!(again[0].points[0], p(56.0, 0.0));
+    }
+}

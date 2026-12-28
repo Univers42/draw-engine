@@ -118,9 +118,25 @@ pub struct DebugInteraction {
     pub marked_for_erasure: Vec<String>,
     /// How wide the eraser is: a diameter in screen pixels.
     pub eraser_size: f64,
+    /// Whether a sweep takes elements whole (`object`) or only what is under the ring
+    /// (`cut`).
+    pub eraser_mode: crate::engine::EraserMode,
+    /// What the cut in progress has left of each element it touched. Empty between
+    /// sweeps, and in Object mode.
+    pub cut_preview: Vec<CutPreviewDebug>,
     /// The eraser's ring as it is painted, `[x, y, radius]` in screen pixels, or `null`
     /// when there is none: another tool, or the pointer off the canvas.
     pub eraser_ring: Option<[f64; 3]>,
+}
+
+/// One element the eraser is cutting: how many pieces are left of it, and how many points
+/// those pieces have between them. No pieces is an element the sweep has taken whole.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CutPreviewDebug {
+    pub id: String,
+    pub pieces: usize,
+    pub points: usize,
 }
 
 /// The name of a gesture, for a human reading a snapshot.
@@ -214,6 +230,12 @@ impl DrawEngine {
                 objects_snap: self.objects_snap,
                 marked_for_erasure: self.marked_for_erasure(),
                 eraser_size: self.eraser_size(),
+                eraser_mode: self.eraser_mode(),
+                cut_preview: self
+                    .cut_preview()
+                    .into_iter()
+                    .map(|(id, pieces, points)| CutPreviewDebug { id, pieces, points })
+                    .collect(),
                 eraser_ring: self.eraser_ring().map(|(at, r)| [at.x, at.y, r]),
             },
         }

@@ -19,6 +19,17 @@ use std::collections::HashSet;
 use crate::camera::Point;
 use crate::engine::DrawEngine;
 
+/// What a sweep of the eraser does to what it touches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EraserMode {
+    /// Takes every element it touches, whole. Excalidraw's eraser, and the default.
+    #[default]
+    Object,
+    /// Takes only what is under the ring, and leaves the rest as pieces. See `cut.rs`.
+    Cut,
+}
+
 /// The narrowest the eraser gets, as a diameter in screen pixels.
 pub const ERASER_SIZE_MIN: f64 = 8.0;
 /// The widest.
@@ -49,6 +60,17 @@ impl DrawEngine {
     /// How wide the eraser is: a diameter in screen pixels.
     pub fn eraser_size(&self) -> f64 {
         self.eraser_size_px
+    }
+
+    /// Sets what a sweep does, and answers with the mode kept. Session state, like the
+    /// size. A sweep already in progress finishes in the mode it began in.
+    pub fn set_eraser_mode(&mut self, mode: EraserMode) -> EraserMode {
+        self.eraser_mode = mode;
+        self.eraser_mode
+    }
+
+    pub fn eraser_mode(&self) -> EraserMode {
+        self.eraser_mode
     }
 
     /// How far from the pointer the eraser takes things, in world units: half its size,
@@ -254,6 +276,7 @@ impl DrawEngine {
             self.interaction = None;
         }
         self.clear_erasing();
+        self.clear_cutting();
     }
 
     /// What the sweep in progress has marked, sorted. Empty between sweeps.

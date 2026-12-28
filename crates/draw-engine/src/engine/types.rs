@@ -146,6 +146,9 @@ pub(crate) enum Interaction {
         start: Point,
     },
     Erase {
+        /// Whether this sweep cuts (`cut.rs`) rather than marks (`eraser.rs`): the mode
+        /// as it was at the press, so a sweep ends in the mode it began in.
+        cut: bool,
         /// Where the last sample landed, so the next one erases the segment between them
         /// rather than a point. Frames are coalesced, so that segment is most of the
         /// gesture.

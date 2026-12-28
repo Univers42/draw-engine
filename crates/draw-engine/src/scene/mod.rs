@@ -8,7 +8,9 @@ pub mod frame;
 pub mod geometry;
 pub mod image;
 pub mod outline_distance;
+pub mod path_cut;
 pub mod recognize;
+pub mod shape_path;
 pub mod sticky;
 pub mod store;
 

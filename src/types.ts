@@ -113,6 +113,14 @@ export const SECONDARY_PAN_ENDS: SecondaryPanEnd[] = ["none", "drag", "menu"];
 export type VerticalAlign = "top" | "middle" | "bottom";
 export const VERTICAL_ALIGNS: VerticalAlign[] = ["top", "middle", "bottom"];
 
+/**
+ * What a sweep of the eraser does. `object` takes every element it touches, whole — the
+ * oracle's eraser, and the default. `cut` takes only what is under the ring and leaves
+ * the rest as pieces.
+ */
+export type EraserMode = "object" | "cut";
+export const ERASER_MODES: EraserMode[] = ["object", "cut"];
+
 export type DrawTool =
   | "select"
   /** Free-form selection: draw a loop, take what it encloses. */
@@ -809,6 +817,12 @@ export interface DebugSnapshot {
     markedForErasure: string[];
     /** How wide the eraser is: a diameter in screen pixels. */
     eraserSize: number;
+    eraserMode: EraserMode;
+    /**
+     * What the cut in progress has left of each element it touched: how many pieces, and
+     * how many points between them. Empty between sweeps, and in object mode.
+     */
+    cutPreview: Array<{ id: string; pieces: number; points: number }>;
     /** The eraser's ring as painted, `[x, y, radius]` in screen pixels; null when there is none. */
     eraserRing: [number, number, number] | null;
   };

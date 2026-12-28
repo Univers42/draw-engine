@@ -16,6 +16,7 @@ mod bound_text;
 mod bucket;
 mod clipboard;
 mod convert;
+mod cut;
 mod debug;
 mod elbow;
 mod eraser;
@@ -48,7 +49,7 @@ pub mod vectorize;
 
 pub use convert::{ConvertTo, LinearType};
 pub use debug::{DebugInteraction, DebugScene, DebugState, DebugViewport};
-pub use eraser::{ERASER_SIZE_DEFAULT, ERASER_SIZE_MAX, ERASER_SIZE_MIN};
+pub use eraser::{EraserMode, ERASER_SIZE_DEFAULT, ERASER_SIZE_MAX, ERASER_SIZE_MIN};
 pub use flowchart::LinkDirection;
 pub use frame::{NoopPainter, PaintView, Painter, PeerMark};
 pub use hover::HoverCursor;
@@ -274,6 +275,11 @@ pub struct DrawEngine {
     erasing_revision: u64,
     /// How wide the eraser is: a diameter in screen pixels. See `eraser.rs`, "The size".
     eraser_size_px: f64,
+    /// Whether a sweep takes elements whole or only what is under the ring.
+    eraser_mode: eraser::EraserMode,
+    /// What the sweep in progress has cut, in Cut mode: session state, like `erasing`.
+    /// See `cut.rs`.
+    cutting: cut::CutSession,
     /// Where the pointer last was on the canvas, in screen pixels, or `None` once it has
     /// left. Only the eraser's ring is drawn from it.
     pointer_at: Option<Point>,
@@ -407,6 +413,8 @@ impl DrawEngine {
             erasing: HashSet::new(),
             erasing_revision: 0,
             eraser_size_px: eraser::ERASER_SIZE_DEFAULT,
+            eraser_mode: eraser::EraserMode::Object,
+            cutting: cut::CutSession::default(),
             pointer_at: None,
             alt_held: false,
             ctrl_held: false,

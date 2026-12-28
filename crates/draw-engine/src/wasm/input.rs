@@ -526,6 +526,25 @@ impl WasmEngine {
         self.cell.borrow().engine.eraser_size()
     }
 
+    /// Sets what a sweep of the eraser does — `"object"` takes elements whole, `"cut"`
+    /// only what is under the ring — and returns the mode the engine kept. A name it
+    /// does not know changes nothing. See `DrawEngine::set_eraser_mode`.
+    #[wasm_bindgen(js_name = setEraserMode)]
+    pub fn set_eraser_mode(&self, mode: &str) -> String {
+        if let Ok(mode) = serde_json::from_str(&format!("\"{mode}\"")) {
+            self.cell.borrow_mut().engine.set_eraser_mode(mode);
+        }
+        self.eraser_mode()
+    }
+
+    /// What a sweep of the eraser does: `"object"` or `"cut"`.
+    #[wasm_bindgen(js_name = eraserMode)]
+    pub fn eraser_mode(&self) -> String {
+        serde_json::to_string(&self.cell.borrow().engine.eraser_mode())
+            .map(|quoted| quoted.trim_matches('"').to_string())
+            .unwrap_or_default()
+    }
+
     #[wasm_bindgen(js_name = setObjectsSnap)]
     pub fn set_objects_snap(&self, on: bool) {
         self.cell.borrow_mut().engine.set_objects_snap(on);

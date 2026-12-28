@@ -29,9 +29,10 @@ pub use edit::{
     FlipAxis, ZOrderMode,
 };
 pub use engine::{
-    ConvertTo, DrawEngine, EmbedFrame, EngineEvents, FrameRenameRequest, HoverCursor, LinearType,
-    LinkDirection, NoopPainter, Notice, PaintView, Painter, Peer, PeerMark, TextEditLayout,
-    TextEditRequest, TextEditSession, ERASER_SIZE_DEFAULT, ERASER_SIZE_MAX, ERASER_SIZE_MIN,
+    ConvertTo, DrawEngine, EmbedFrame, EngineEvents, EraserMode, FrameRenameRequest, HoverCursor,
+    LinearType, LinkDirection, NoopPainter, Notice, PaintView, Painter, Peer, PeerMark,
+    TextEditLayout, TextEditRequest, TextEditSession, ERASER_SIZE_DEFAULT, ERASER_SIZE_MAX,
+    ERASER_SIZE_MIN,
 };
 pub use export::{
     dark_mode_filter, elements_from_json, fit_thumbnail, font_face_files, insert_text_chunk,

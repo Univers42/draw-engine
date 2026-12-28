@@ -601,7 +601,7 @@ fn points_equal(a: [f64; 2], b: [f64; 2]) -> bool {
 /// is exactly where the outline it was traced from is already answering for the same
 /// click. The paint was visible and inert: it could not be selected, moved, recoloured or
 /// deleted.
-fn encloses_its_interior(element: &DrawElement) -> bool {
+pub(crate) fn encloses_its_interior(element: &DrawElement) -> bool {
     if matches!(element.kind, DrawElementType::Arrow) {
         return false;
     }
@@ -690,7 +690,7 @@ const CURVE_HIT_PIECES: usize = 16;
 /// of a curved arrow unclickable. The oracle hit-tests the same curve, rough's
 /// `curve()` at roughness 0 (`generateLinearCollisionShape`,
 /// `element/src/shape.ts@1118751f:621-700`), which is [`catmull_rom_cubics`].
-fn drawn_path(element: &DrawElement) -> Vec<[f64; 2]> {
+pub(crate) fn drawn_path(element: &DrawElement) -> Vec<[f64; 2]> {
     let world: Vec<[f64; 2]> = element
         .points
         .as_deref()
@@ -985,7 +985,12 @@ fn segment_distance(a: Point, b: Point, p: Point, q: Point) -> f64 {
 /// A cheap reject, and only a reject: two boxes overlapping says nothing about whether
 /// the segment touches the shape. It is worth having because it is arithmetic on six
 /// numbers where the alternative allocates an outline.
-fn segment_box_overlaps(a: Point, b: Point, element: &DrawElement, tolerance: f64) -> bool {
+pub(crate) fn segment_box_overlaps(
+    a: Point,
+    b: Point,
+    element: &DrawElement,
+    tolerance: f64,
+) -> bool {
     let bounds = element_rotated_bounds(element);
     a.x.min(b.x) <= bounds.max_x + tolerance
         && a.x.max(b.x) >= bounds.min_x - tolerance

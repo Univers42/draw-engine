@@ -228,10 +228,14 @@ impl DrawEngine {
                 }
                 Some(it)
             }
-            Interaction::Erase { last } => {
+            Interaction::Erase { last, cut } => {
                 let at = self.screen_to_world(sx, sy);
-                self.mark_along(last, at);
-                Some(Interaction::Erase { last: at })
+                if cut {
+                    self.cut_along(last, at);
+                } else {
+                    self.mark_along(last, at);
+                }
+                Some(Interaction::Erase { last: at, cut })
             }
             Interaction::Pan { last_x, last_y } => {
                 self.pan_by(sx - last_x, sy - last_y);
