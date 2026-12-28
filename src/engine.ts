@@ -25,6 +25,7 @@ import type {
   DrawPeer,
   DrawTheme,
   DrawTool,
+  Entrance,
   FigureParams,
   FlipAxis,
   FlowchartDirection,
@@ -32,6 +33,8 @@ import type {
   GridSettings,
   PngExport,
   RestoreOutcome,
+  ScenePlan,
+  SceneTiming,
   SelectionStyle,
   SecondaryPanEnd,
   SecondaryPanStart,
@@ -978,6 +981,41 @@ export class DrawEngine {
    */
   setPresentationPath(ids: readonly string[]): void {
     this.inner.setPresentationPath(JSON.stringify(ids));
+  }
+
+  /**
+   * Sets how the selection enters when its scene is played: each field given is one thing
+   * to set, each left out is left as it is. One step, synced and saved like any edit.
+   */
+  setEntrance(patch: Entrance): void {
+    this.inner.setEntrance(JSON.stringify(patch));
+  }
+
+  /** Sets how long the selected scenes stay (`hold`, milliseconds) and how they give way. */
+  setSceneTiming(patch: SceneTiming): void {
+    this.inner.setSceneTiming(JSON.stringify(patch));
+  }
+
+  /**
+   * Every frame as a scene: how long it takes to draw, how long it then stays, and how
+   * it gives way to the next. The order they play in is the host's.
+   */
+  scenePlan(): ScenePlan[] {
+    return JSON.parse(this.inner.scenePlanJson()) as ScenePlan[];
+  }
+
+  /**
+   * Shows the scene `frameId` as it looks `tMs` after it began: what has not begun is not
+   * drawn, what is under way is drawn so far. A way of looking — nothing is written, no
+   * step of undo is taken, nothing is synced. The host owns the clock.
+   */
+  setPlayback(frameId: string, tMs: number): void {
+    this.inner.setPlayback(frameId, tMs);
+  }
+
+  /** Ends the show: the scene is painted as it is. */
+  clearPlayback(): void {
+    this.inner.clearPlayback();
   }
 
   /**

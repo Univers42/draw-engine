@@ -33,6 +33,7 @@ pub use engine::{
     LinkDirection, NoopPainter, Notice, PaintView, Painter, Peer, PeerMark, TextEditLayout,
     TextEditRequest, TextEditSession,
 };
+pub use engine::{EnterFacts, SceneFacts, ScenePlan};
 pub use export::{
     dark_mode_filter, elements_from_json, fit_thumbnail, font_face_files, insert_text_chunk,
     restore, scene_payload, scene_to_json, scene_to_svg, thumbnail_options, thumbnail_scale,
@@ -94,6 +95,12 @@ pub use scene::{
     segment_intersection_point, BucketFill, BucketFillFailure, BucketFillInsertion,
     BucketFillOptions, Placement, BUCKET_FILL_COVER_MARGIN, BUCKET_FILL_GAP_TOLERANCE,
     BUCKET_FILL_REGION_MATCH_TOLERANCE, LINE_CONFIRM_THRESHOLD,
+};
+pub use scene::{
+    cues_end, resolved_hold_ms, resolved_transition, reveal_at, scene_cues, Cue, EnterKind,
+    EnterSpeed, Entrance, Reveal, SceneTiming, SceneTransition, CUE_GAP_MS, DEFAULT_HOLD_MS,
+    DRAW_MS_PER_UNIT, FADE_MS, FAST_FACTOR, MAX_DRAW_MS, MAX_HOLD_MS, MIN_DRAW_MS, POP_MS,
+    SHAPE_DRAW_MS, SLOW_FACTOR, TEXT_MS_PER_CHAR,
 };
 pub use scene::{
     default_frame_name, element_contains_frame, element_in_frame_bounds, element_intersects_frame,

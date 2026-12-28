@@ -195,6 +195,11 @@ pub struct SelectionStyle {
     /// stepper or a ratio slider at all ([`figure::has_sides`] / [`figure::has_ratio`]).
     pub figure_has_sides: bool,
     pub figure_has_ratio: bool,
+    /// How the selection enters when its scene is played (`playback.rs`): `None` when
+    /// nothing selected can enter, and with nothing selected.
+    pub enter: Option<super::EnterFacts>,
+    /// The selection's timing as scenes: `None` unless it is frames and nothing else.
+    pub scene: Option<super::SceneFacts>,
     /// Whose colours a stroke pick sets: the notes', the other shapes', or both — which
     /// palette the panel offers and what it calls the row (`resolveColorTarget`,
     /// `actions/colorTargets.ts@1118751f:89-176`).
@@ -537,6 +542,8 @@ impl DrawEngine {
             figure_ratio: figure_ratio.get(),
             figure_has_sides: figure_kind.is_some_and(figure::has_sides),
             figure_has_ratio: figure_kind.is_some_and(figure::has_ratio),
+            enter: self.enter_facts(),
+            scene: self.scene_facts(),
             stroke_domain: self.color_domain(false),
             background_domain: self.color_domain(true),
         }
@@ -602,6 +609,8 @@ impl DrawEngine {
             )),
             figure_has_sides: figure::has_sides(self.next_figure.kind),
             figure_has_ratio: figure::has_ratio(self.next_figure.kind),
+            enter: None,
+            scene: None,
             stroke_domain: domain,
             background_domain: domain,
         }

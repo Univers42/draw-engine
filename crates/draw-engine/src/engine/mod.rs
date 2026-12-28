@@ -32,6 +32,7 @@ mod multi_linear;
 mod pan_session;
 mod paste_text;
 mod peers;
+mod playback;
 mod point_edit;
 mod pointer;
 mod pointer_end;
@@ -51,6 +52,7 @@ pub use debug::{DebugInteraction, DebugScene, DebugState, DebugViewport};
 pub use flowchart::LinkDirection;
 pub use frame::{NoopPainter, PaintView, Painter, PeerMark};
 pub use hover::HoverCursor;
+pub use playback::{EnterFacts, SceneFacts, ScenePlan};
 pub use selection_style::{ArrowType, ColorDomain, Edges, SelectionStyle};
 pub use text_session::{TextEditLayout, TextEditSession};
 pub(crate) use types::{default_measure, Interaction, PointSelection};
@@ -271,6 +273,11 @@ pub struct DrawEngine {
     /// Bumped whenever `erasing` changes, so the painter's cached layer, which holds the
     /// faded picture, is redrawn when the marks move.
     erasing_revision: u64,
+    /// What is still coming in while a scene is played, by id (`playback.rs`). Session
+    /// state like the eraser's marks: in no scene, no history, no save.
+    reveal: HashMap<String, crate::scene::playback::Reveal>,
+    /// Bumped whenever `reveal` changes, for the same reason `erasing_revision` is.
+    reveal_revision: u64,
     /// Alt, as of the last pointer move. See `set_alt_held`.
     alt_held: bool,
     /// Ctrl/Cmd, as of the last press or move: while held, an arrow end binds to nothing,
@@ -400,6 +407,8 @@ impl DrawEngine {
             peer_lasers: HashMap::new(),
             erasing: HashSet::new(),
             erasing_revision: 0,
+            reveal: HashMap::new(),
+            reveal_revision: 0,
             alt_held: false,
             ctrl_held: false,
             history: SnapshotHistory::new(stamp::HistoryEntry::default(), |entry| entry.seq, 200),
