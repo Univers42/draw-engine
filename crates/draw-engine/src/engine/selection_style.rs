@@ -940,7 +940,13 @@ impl DrawEngine {
         self.write_relayout_selected_texts(
             |text| {
                 if let Some(size) = clamped_size {
-                    super::style::set_user_font_size(text, size, sticky.contains(&text.id));
+                    // A key in the text's own units, as `set_font_size` writes it and as
+                    // a width in this same patch is written (`DrawElement::unit`).
+                    super::style::set_user_font_size(
+                        text,
+                        size * text.unit(),
+                        sticky.contains(&text.id),
+                    );
                 }
                 if let Some((family, line_height)) = resolved_family {
                     text.font_family = Some(family);

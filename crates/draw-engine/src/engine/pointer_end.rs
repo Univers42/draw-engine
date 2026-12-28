@@ -2,7 +2,7 @@ use crate::camera::Point;
 use crate::engine::{DrawEngine, Interaction};
 use crate::freehand::points_bounds;
 use crate::interaction::DrawTool;
-use crate::selection::{elements_in_lasso, elements_in_marquee_among, marquee_rect, LassoMode};
+use crate::selection::{elements_in_marquee_among, marquee_rect, LassoMode};
 
 /// World units the pointer must travel before a drag counts as a marquee rather than a
 /// click. Small enough that a deliberate rubber-band always registers, large enough to
@@ -67,10 +67,11 @@ impl DrawEngine {
                 // The engine decides what the loop caught, not the host: this is
                 // geometry, and every frontend on this engine must answer it the same.
                 let mut ids = base;
-                ids.extend(elements_in_lasso(
+                ids.extend(crate::selection::lasso::elements_in_lasso_at(
                     self.scene.iter_ordered(),
                     &path,
                     LassoMode::Contain,
+                    self.unit(),
                 ));
                 self.select_caught(ids);
                 self.settle_tool();
@@ -97,8 +98,9 @@ impl DrawEngine {
                 // space well away from a diagonal line still selected it, because the
                 // click fell inside the line's bounding box. Lines and arrows felt
                 // grabby for exactly this reason.
-                let dragged = (rect.max_x - rect.min_x).abs() > MARQUEE_MIN_DRAG
-                    || (rect.max_y - rect.min_y).abs() > MARQUEE_MIN_DRAG;
+                let least = MARQUEE_MIN_DRAG * self.unit();
+                let dragged = (rect.max_x - rect.min_x).abs() > least
+                    || (rect.max_y - rect.min_y).abs() > least;
 
                 let mut ids = base;
                 if dragged {
@@ -553,7 +555,7 @@ impl DrawEngine {
             let at = self.text_creation_point(&element, press);
             element.x = at.x;
             element.y = at.y;
-            element.width = 4.0;
+            element.width = 4.0 * element.unit();
             element.height = crate::text::layout::font_size_of(&element);
         }
         self.scene.put(element.clone());
@@ -613,8 +615,11 @@ impl DrawEngine {
                         .collect();
                     element.x += min_x;
                     element.y += min_y;
-                    element.width = (max_x - min_x).max(1.0);
-                    element.height = (max_y - min_y).max(1.0);
+                    // Never flat: a unit of its own at least, which is one of the world's
+                    // for a stroke made anywhere the oracle goes (`DrawElement::unit`).
+                    let least = element.unit();
+                    element.width = (max_x - min_x).max(least);
+                    element.height = (max_y - min_y).max(least);
                     element.points = Some(shifted);
                     let id = element.id.clone();
                     self.scene.put(element.clone());

@@ -2,8 +2,8 @@
  * The camera's world↔screen transform and its zoom limits — **called, not written**.
  *
  * Every function here is a binding on `engine/crates/draw-engine/src/camera.rs`:
- * `world_to_screen` (`camera.rs:147`), `screen_to_world` (`:154`) and the two limit
- * constants (`:5-6`), exported over WASM from `src/wasm/camera_api.rs`. This file used
+ * `world_to_screen`, `screen_to_world` and the two limit constants `MIN_ZOOM` and
+ * `MAX_ZOOM`, exported over WASM from `src/wasm/camera_api.rs`. This file used
  * to be a hand-kept TypeScript mirror of the same four, and the front called the mirror,
  * so every number the chrome placed was a copy of the engine's arithmetic that nothing
  * compared to it.

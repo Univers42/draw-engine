@@ -69,6 +69,8 @@ pub(crate) struct Arrow {
     pub fixed_segments: Option<Vec<FixedSegment>>,
     pub start_is_special: Option<bool>,
     pub end_is_special: Option<bool>,
+    /// The arrow's own unit ([`DrawElement::unit`]): what [`update`] routes it in.
+    pub unit: f64,
 }
 
 impl Arrow {
@@ -91,6 +93,7 @@ impl Arrow {
             fixed_segments: element.fixed_segments.clone(),
             start_is_special: element.start_is_special,
             end_is_special: element.end_is_special,
+            unit: element.unit(),
         }
     }
 }
@@ -312,13 +315,129 @@ pub fn validate_points(points: &[[f64; 2]]) -> bool {
     })
 }
 
+/// `shape` as it stands in the frame an arrow of another scale is routed in ([`update`]):
+/// `origin` at the origin, lengths in `unit`s, and its scale the one it has beside `unit`.
+fn in_frame(shape: &DrawElement, origin: Pt, unit: f64) -> DrawElement {
+    let mut local = shape.clone();
+    local.x = (shape.x - origin[0]) / unit;
+    local.y = (shape.y - origin[1]) / unit;
+    local.width /= unit;
+    local.height /= unit;
+    local.stroke_width /= unit;
+    local.corner_radius = shape.corner_radius.map(|radius| radius / unit);
+    // Its scale beside the arrow's. Of the same scale it has none in this frame; of
+    // another it keeps the difference, which is what rounds its corners
+    // (`render::shape::corner_radius`).
+    let beside = shape.unit() / unit;
+    local.size_scale = (beside != 1.0 && beside.is_finite()).then_some(beside);
+    local
+}
+
+/// [`route_as_the_oracle`], for an arrow whose unit is not the world's.
+///
+/// The oracle's router is written in world units from end to end: it keeps 40 clear of a
+/// shape, calls two points a unit apart the same point, tells straight from bent to a
+/// ten-thousandth, and holds every coordinate within a million of the origin. An arrow
+/// made at 100,000% is a thousandth of a unit long, and one made at 0.001% may sit ten
+/// million units out; neither can be routed by those numbers.
+///
+/// So it is not routed by them in the world. It is routed **in a frame of its own** — the
+/// arrow at the origin, lengths in its own units ([`DrawElement::unit`]) — where it is
+/// the arrow the oracle would have been handed at 100%, with the shapes round it as they
+/// stand from there, and the answer is carried back. Every constant in these five files
+/// is then right for it without one of them being touched, including whichever nobody has
+/// thought of. An arrow with no scale of its own is in that frame already, and is routed
+/// where it stands, as before, digit for digit.
+///
+/// ponytail: the shapes are copied into the frame, every one an arrow could bind to, each
+/// time an arrow of another scale is routed — once per pointer move while one is dragged.
+/// Linear in the board. Upgrade path: copy only the shapes its ends are bound to or over,
+/// which is all the router reads (`Board::hovered`, `Board::bindable`).
+pub(crate) fn update(arrow: &Arrow, board: &Board, updates: &Updates, options: &Options) -> Routed {
+    let unit = arrow.unit;
+    if unit == 1.0 || !(unit.is_finite() && unit > 0.0) {
+        return route_as_the_oracle(arrow, board, updates, options);
+    }
+    let origin = [arrow.x, arrow.y];
+    let length = |p: Pt| [p[0] / unit, p[1] / unit];
+    let segments = |list: &[FixedSegment]| -> Vec<FixedSegment> {
+        list.iter()
+            .map(|segment| FixedSegment {
+                index: segment.index,
+                start: length(segment.start),
+                end: length(segment.end),
+            })
+            .collect()
+    };
+    let shapes: Vec<DrawElement> = board
+        .elements
+        .iter()
+        .filter(|element| outline::Target::of(element).is_some())
+        .map(|element| in_frame(element, origin, unit))
+        .collect();
+    let local_board = Board::new(shapes.iter());
+    let local_arrow = Arrow {
+        x: 0.0,
+        y: 0.0,
+        points: arrow.points.iter().copied().map(length).collect(),
+        fixed_segments: arrow.fixed_segments.as_deref().map(segments),
+        unit: 1.0,
+        ..arrow.clone()
+    };
+    let local_updates = Updates {
+        x: updates.x.map(|x| (x - origin[0]) / unit),
+        y: updates.y.map(|y| (y - origin[1]) / unit),
+        points: updates
+            .points
+            .as_ref()
+            .map(|points| points.iter().copied().map(length).collect()),
+        fixed_segments: updates
+            .fixed_segments
+            .as_ref()
+            .map(|list| list.as_deref().map(segments)),
+        start_binding: updates.start_binding.clone(),
+        end_binding: updates.end_binding.clone(),
+    };
+    // `options.zoom` goes in as it is: it is not the camera's but the oracle's fixed 1
+    // (see [`Options::zoom`]), "a route measures at 100%", which is the frame's own zoom.
+    let routed = route_as_the_oracle(&local_arrow, &local_board, &local_updates, options);
+    let back = |p: Pt| [p[0] * unit, p[1] * unit];
+    Routed {
+        x: routed.x.map(|x| x * unit + origin[0]),
+        y: routed.y.map(|y| y * unit + origin[1]),
+        points: routed
+            .points
+            .map(|points| points.into_iter().map(back).collect()),
+        fixed_segments: routed.fixed_segments.map(|list| {
+            list.map(|list| {
+                list.into_iter()
+                    .map(|segment| FixedSegment {
+                        index: segment.index,
+                        start: back(segment.start),
+                        end: back(segment.end),
+                    })
+                    .collect()
+            })
+        }),
+        width: routed.width.map(|width| width * unit),
+        height: routed.height.map(|height| height * unit),
+        start_is_special: routed.start_is_special,
+        end_is_special: routed.end_is_special,
+    }
+}
+
 /// `updateElbowArrowPoints`.
 ///
 /// Two differences from the oracle, neither reachable from its callers: its "no-op"
 /// shortcut fires only when a caller hands back the arrow's own binding objects, which no
 /// caller does, so it is not reproduced; and its first case, an empty scene, cannot occur
 /// here, where the arrow is always on the board it is routed on.
-pub(crate) fn update(arrow: &Arrow, board: &Board, updates: &Updates, options: &Options) -> Routed {
+fn route_as_the_oracle(
+    arrow: &Arrow,
+    board: &Board,
+    updates: &Updates,
+    options: &Options,
+) -> Routed {
     if arrow.points.len() < 2 {
         return Routed {
             points: Some(
@@ -699,7 +818,6 @@ pub fn fixed_point_for(
     zoom: f64,
     midpoint_snapping: bool,
 ) -> Option<[f64; 2]> {
-    let target = Target::of(shape)?;
     let points = element.points.as_deref().unwrap_or(&[]);
     let local = match end {
         End::Start => points.first(),
@@ -707,6 +825,23 @@ pub fn fixed_point_for(
     }
     .copied()
     .unwrap_or([0.0, 0.0]);
+    // In the arrow's own frame, as its route is ([`update`]): the snap onto the outline
+    // is the oracle's, with the oracle's distances, for the arrow it is at 100%. The
+    // anchor is a ratio of the shape's box, the same in any frame.
+    let unit = element.unit();
+    if unit != 1.0 {
+        let shape = in_frame(shape, [element.x, element.y], unit);
+        let target = Target::of(&shape)?;
+        return Some(snap::fixed_point_for(
+            [local[0] / unit, local[1] / unit],
+            points.len(),
+            &target,
+            zoom * unit,
+            true,
+            midpoint_snapping,
+        ));
+    }
+    let target = Target::of(shape)?;
     let point = [element.x + local[0], element.y + local[1]];
     Some(snap::fixed_point_for(
         point,
@@ -955,4 +1090,27 @@ pub fn bind_and_route<'a>(
         updates,
         &Options::default(),
     );
+}
+
+#[cfg(test)]
+mod frame {
+    use super::*;
+
+    /// Found in review. A shape keeps the scale it has *beside the arrow's* in the arrow's
+    /// frame: its corners are rounded by a rule that reads it, and with none a shape made
+    /// at 100% had, to an arrow made at 10,000%, corners a hundredth of their size.
+    #[test]
+    fn a_shape_of_another_scale_keeps_its_own_corners_in_the_arrows_frame() {
+        let mut shape = crate::scene::element::create_element_default(
+            DrawElementType::Rectangle,
+            crate::scene::element::Geometry::default(),
+        );
+        (shape.width, shape.height) = (200.0, 200.0);
+        let local = in_frame(&shape, [0.0, 0.0], 0.01);
+        assert_eq!(local.width, 20_000.0);
+        assert_eq!(local.unit(), 100.0);
+        // And one of the arrow's own scale is, in its frame, a shape with none.
+        shape.size_scale = Some(0.01);
+        assert_eq!(in_frame(&shape, [0.0, 0.0], 0.01).size_scale, None);
+    }
 }

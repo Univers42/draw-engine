@@ -53,8 +53,30 @@ const REAL_WORLD_DELTAS: [f64; 10] = [
 /// Zoom levels to test the bound at, spanning the full clamped range.
 fn zoom_levels() -> Vec<f64> {
     vec![
-        MIN_ZOOM, 0.013, 0.05, 0.1, 0.13, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 2.159, 3.0, 5.0, 10.0,
-        20.0, 29.5, 30.0, 60.0, 99.5, MAX_ZOOM,
+        MIN_ZOOM,
+        3.7e-9,
+        5e-6,
+        0.00042,
+        0.031,
+        ORACLE_MIN_ZOOM,
+        0.13,
+        0.25,
+        0.5,
+        0.75,
+        1.0,
+        1.5,
+        2.0,
+        2.159,
+        3.0,
+        5.0,
+        10.0,
+        20.0,
+        29.5,
+        ORACLE_MAX_ZOOM,
+        311.0,
+        4.2e5,
+        8.8e8,
+        MAX_ZOOM,
     ]
 }
 
@@ -222,7 +244,8 @@ fn spinning_the_wheel_walks_the_zoom_rather_than_teleporting_it() {
     // none of them a leap, and the run ends against the limit instead of overshooting.
     let mut scale = 1.0;
     let mut steps = Vec::new();
-    for _ in 0..60 {
+    // Ten decades at a tenth a notch is 242 notches; twenty back down is 484.
+    for _ in 0..260 {
         let next = wheel_zoom_scale(scale, -100.0);
         assert!(
             next >= scale,
@@ -237,8 +260,8 @@ fn spinning_the_wheel_walks_the_zoom_rather_than_teleporting_it() {
     }
     assert_close(scale, MAX_ZOOM);
 
-    // And the same walking back down: four decades, ninety-seven notches of a tenth.
-    for _ in 0..110 {
+    // And the same walking back down.
+    for _ in 0..520 {
         let next = wheel_zoom_scale(scale, 100.0);
         assert!(
             next <= scale,
@@ -389,6 +412,7 @@ fn the_zoom_stops_at_the_limits_instead_of_wrapping_or_drifting() {
     // And a limit is reachable from the other side, not merely approached. A tenth more
     // than MIN_ZOOM rather than the linear step's 0.2, which doubled the picture in one
     // event at exactly the zoom where that is most disorienting.
+    assert_close(wheel_zoom_scale(ORACLE_MIN_ZOOM, -100.0), 0.11);
     assert_close(
         wheel_zoom_scale(MIN_ZOOM, -100.0),
         MIN_ZOOM * (1.0 + ZOOM_STEP),
@@ -403,6 +427,14 @@ fn the_zoom_stops_at_the_limits_instead_of_wrapping_or_drifting() {
         );
     }
     assert!(wheel_zoom_scale(MAX_ZOOM, 100.0) < MAX_ZOOM);
+    // The oracle's limits are passed through like any other zoom: a notch is a notch.
+    assert_close(wheel_zoom_scale(ORACLE_MAX_ZOOM, -100.0), 33.0);
+    assert_eq!(
+        wheel_zoom_scale(ORACLE_MIN_ZOOM, 100.0),
+        normalize_zoom(0.1 / 1.1)
+    );
+    assert!(wheel_zoom_scale(ORACLE_MIN_ZOOM, 100.0) < ORACLE_MIN_ZOOM);
+    assert_close(wheel_zoom_scale(MIN_ZOOM, -100.0) / MIN_ZOOM, 1.1);
 }
 
 #[test]
@@ -413,8 +445,23 @@ fn the_scale_is_rounded_so_it_does_not_accumulate_float_dust() {
     assert_eq!(normalize_zoom(1.000000499), 1.0);
     assert_eq!(normalize_zoom(0.30000000000000004), 0.3);
     // Clamping is part of normalising, so nothing downstream has to re-check.
-    assert_eq!(normalize_zoom(1e9), MAX_ZOOM);
+    assert_eq!(normalize_zoom(1e19), MAX_ZOOM);
     assert_eq!(normalize_zoom(-5.0), MIN_ZOOM);
+    assert_eq!(normalize_zoom(f64::NAN), MIN_ZOOM);
+    // Under 10% the places grow with the depth — eight from 1% to 10%, one more for each
+    // decade under — or there would be none left: at 0.0005% a notch moves the scale by
+    // less than a millionth, and with six places the wheel stopped.
+    assert_eq!(normalize_zoom(0.012_345_678_9), 0.012_345_68);
+    assert_eq!(normalize_zoom(0.000_012_345_678_9), 0.000_012_345_68);
+    assert_eq!(normalize_zoom(0.099_999_999_9), 0.1);
+    let low = 5e-6;
+    assert!(wheel_zoom_scale(low, -100.0) > low * 1.09);
+    assert!(wheel_zoom_scale(low, 100.0) < low / 1.09);
+    // And rounding what is already rounded changes nothing, at any depth.
+    for zoom in [0.3, 0.012_345_68, 3.3e-7, 4.2e-10, 123_456.789] {
+        let once = normalize_zoom(zoom);
+        assert_eq!(normalize_zoom(once), once, "{zoom}");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -467,6 +514,61 @@ fn a_wheel_tick_at_the_limit_does_not_redraw() {
         "a tick at the zoom limit published a camera change"
     );
     assert_close(engine.camera.scale, MAX_ZOOM);
+}
+
+/// The other ceiling: far from the origin the zoom stops where a point can still be put
+/// back where it was (`precise_zoom`), well short of `MAX_ZOOM`. A tick asks for more, so
+/// "the asked-for scale is the scale" does not catch it — the camera that comes back does.
+#[test]
+fn a_wheel_tick_at_the_ceiling_far_from_the_origin_does_not_redraw() {
+    let mut engine = DrawEngine::new();
+    // A thousand million units out, under the pointer.
+    engine.set_camera(Camera {
+        x: 400.0 - 1e9 * 1000.0,
+        y: 300.0,
+        scale: 1000.0,
+    });
+    for _ in 0..80 {
+        engine.wheel_zoom(400.0, 300.0, -100.0);
+    }
+    let at_the_ceiling = engine.camera;
+    assert!(
+        at_the_ceiling.scale < MAX_ZOOM / 1000.0,
+        "{at_the_ceiling:?}"
+    );
+    let _ = engine.drain_events();
+
+    engine.wheel_zoom(400.0, 300.0, -100.0);
+
+    assert_eq!(engine.camera, at_the_ceiling);
+    assert!(
+        engine.drain_events().camera.is_none(),
+        "a tick at the ceiling published a camera change"
+    );
+}
+
+/// A tick that changes nothing still says "the wheel has it now": a zoom-out on its way
+/// when the tick came must not carry on against the hand.
+#[test]
+fn a_wheel_tick_at_the_ceiling_still_stops_a_zoom_that_was_on_its_way() {
+    let mut engine = DrawEngine::new();
+    engine.set_viewport(800.0, 600.0, 1.0);
+    engine.set_now(0.0);
+    engine.set_camera(Camera {
+        x: 400.0 - 1e9 * 1000.0,
+        y: 300.0,
+        scale: 1000.0,
+    });
+    for _ in 0..80 {
+        engine.wheel_zoom(400.0, 300.0, -100.0);
+    }
+    let at_the_ceiling = engine.camera;
+
+    engine.zoom_out();
+    engine.wheel_zoom(400.0, 300.0, -100.0);
+    engine.set_now(1_000.0);
+
+    assert_eq!(engine.camera, at_the_ceiling);
 }
 
 #[test]

@@ -225,8 +225,12 @@ impl DrawEngine {
         // a labelled shape selected — which is the only thing you *can* select once a
         // shape has a label.
         let sticky = self.sticky_labels();
+        // A picked size is a key, as a picked width is (`apply_style`): 20 is "medium",
+        // and for a text that is not at 100% medium is twenty of its own units
+        // (`DrawElement::unit`). Written as the world's, a text made at 100,000% and
+        // given "large" became a text a hundred thousand times its neighbours' size.
         self.relayout_selected_texts(
-            |text| set_user_font_size(text, size, sticky.contains(&text.id)),
+            |text| set_user_font_size(text, size * text.unit(), sticky.contains(&text.id)),
             true,
         );
         self.refloor_text_session();
@@ -248,10 +252,13 @@ impl DrawEngine {
             };
             storable_font_size(crate::text::layout::js_round(next)).unwrap_or(size)
         };
+        // Stepped as the size each text has at 100% (`DrawElement::unit`): the rounding
+        // is to a whole point of the text's own, and so are the limits. A text made at
+        // 100,000% is a five-thousandth of a point of the world's.
         let sizes: Vec<f64> = self
             .selected_texts()
             .iter()
-            .map(|text| step(self.user_font_size(text)))
+            .map(|text| step(self.user_font_size(text) / text.unit()))
             .collect();
         let Some(&first) = sizes.first() else {
             return;
@@ -272,7 +279,8 @@ impl DrawEngine {
                 } else {
                     crate::text::layout::font_size_of(text)
                 };
-                set_user_font_size(text, step(from), sticky);
+                let unit = text.unit();
+                set_user_font_size(text, step(from / unit) * unit, sticky);
             },
             true,
         );
@@ -547,11 +555,15 @@ impl DrawEngine {
         self.request_draw();
     }
 
+    /// The size the panel shows: the first selected text's, as the key it was picked by
+    /// — its size at 100% ([`DrawElement::unit`]) — or the next text's with none selected.
     pub fn get_font_size(&self) -> f64 {
         self.selected_texts()
             .first()
             .filter(|el| el.font_size.is_some())
-            .map_or(self.next_font_size, |el| self.user_font_size(el))
+            .map_or(self.next_font_size, |el| {
+                self.user_font_size(el) / el.unit()
+            })
     }
 
     /// The size a text was given: a note's label's ceiling, which its fit shrinks below
@@ -667,8 +679,15 @@ impl DrawEngine {
         if next == self.camera.scale {
             return;
         }
+        // Nor when the step asked for more and got nothing: far from the origin the zoom
+        // stops short of the limit (`camera::precise_zoom`), and every tick past that asks.
+        // The wheel has the camera now either way: a zoom that was on its way stops.
+        let camera = crate::zoom_to(self.camera, sx, sy, next);
         self.camera_anim = None;
-        self.set_camera(crate::zoom_to(self.camera, sx, sy, next));
+        if camera == self.camera {
+            return;
+        }
+        self.set_camera(camera);
         self.bump_motion();
     }
 
@@ -780,7 +799,7 @@ impl DrawEngine {
     /// `setViewport({ fit: "scale-down", animation: { duration: 300 }, offsets: { ui:
     /// true } })` — which the flowchart runs on every press and at its commit and every
     /// Alt+Arrow step (`engine/flowchart.rs`).
-    pub(crate) fn reveal_if_hidden(&mut self, bounds: WorldBounds) {
+    pub(crate) fn reveal_if_hidden(&mut self, bounds: WorldBounds, natural: f64) {
         let offsets = self.room_offsets();
         let top_left = crate::screen_to_world(self.camera, offsets.left, offsets.top);
         let bottom_right = crate::screen_to_world(
@@ -795,12 +814,13 @@ impl DrawEngine {
         {
             return;
         }
-        let target = crate::zoom_to_fit_bounds(
+        let target = crate::zoom_to_fit_bounds_at(
             bounds,
             self.width,
             self.height,
             offsets,
             crate::ViewportFit::ScaleDown,
+            natural,
         );
         self.animate_camera_to(target, CAMERA_REVEAL_MS);
     }
@@ -846,19 +866,31 @@ impl DrawEngine {
         } else {
             Vec::new()
         };
-        let bounds = if selected.is_empty() {
-            crate::scene::scene_outline_bounds(self.scene.iter_ordered())
+        let (bounds, natural) = if selected.is_empty() {
+            (
+                crate::scene::scene_outline_bounds(self.scene.iter_ordered()),
+                crate::scene::natural_zoom(self.scene.iter_ordered()),
+            )
         } else {
-            crate::scene::scene_outline_bounds(selected.iter())
-        }
-        .unwrap_or(WorldBounds {
+            (
+                crate::scene::scene_outline_bounds(selected.iter()),
+                crate::scene::natural_zoom(selected.iter()),
+            )
+        };
+        let bounds = bounds.unwrap_or(WorldBounds {
             min_x: 0.0,
             min_y: 0.0,
             max_x: 0.0,
             max_y: 0.0,
         });
-        let target =
-            crate::zoom_to_fit_bounds(bounds, self.width, self.height, self.room_offsets(), fit);
+        let target = crate::zoom_to_fit_bounds_at(
+            bounds,
+            self.width,
+            self.height,
+            self.room_offsets(),
+            fit,
+            natural,
+        );
         self.animate_camera_to(target, CAMERA_ZOOM_MS);
     }
 

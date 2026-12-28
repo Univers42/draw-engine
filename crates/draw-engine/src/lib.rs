@@ -18,6 +18,9 @@ pub mod text;
 pub mod wasm;
 
 pub use camera::{
+    depth_unit, grid_decade, precise_zoom, zoom_to_fit_bounds_at, ORACLE_MAX_ZOOM, ORACLE_MIN_ZOOM,
+};
+pub use camera::{
     fit_bounds, interpolate_camera, normalize_zoom, pan_by, screen_to_world, visible_world_rect,
     wheel_zoom_scale, world_to_screen, zoom_at, zoom_to, zoom_to_fit_bounds, Camera, Offsets,
     Point, ViewportFit, WorldBounds, IDENTITY, MAX_ZOOM, MIN_ZOOM, ZOOM_STEP,

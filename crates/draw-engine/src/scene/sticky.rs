@@ -506,6 +506,13 @@ pub fn sticky_min_size(font_size: f64, line_height: f64) -> (f64, f64) {
     )
 }
 
+/// [`sticky_min_size`] for a note whose unit is not the world's ([`DrawElement::unit`]):
+/// the smallest it may be made, as the note it is at 100%.
+pub fn sticky_min_size_at(font_size: f64, line_height: f64, unit: f64) -> (f64, f64) {
+    let (width, height) = sticky_min_size(font_size / unit, line_height);
+    (width * unit, height * unit)
+}
+
 /// The edge a note keeps when its height changes (`VerticalResizeAnchor`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StickyAnchor {

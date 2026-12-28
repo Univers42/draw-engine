@@ -83,6 +83,11 @@ pub struct TextEditLayout {
     pub container_id: Option<String>,
 }
 
+/// The font sizes an editor is handed as they are: what the oracle can store. See
+/// [`DrawEngine::text_edit_layout`].
+const EDITED_FONT_MIN: f64 = 1.0;
+const EDITED_FONT_MAX: f64 = 1000.0;
+
 impl DrawEngine {
     /// Opens `element` for typing, committing any other text still open first — only one
     /// is ever typed at a time.
@@ -217,24 +222,40 @@ impl DrawEngine {
 
     /// Where the open text is and how it looks, for the host's editor. `None` when none
     /// is open.
+    ///
+    /// The editor is a browser's own, scaled by `zoom` and sized in the text's units, and
+    /// a browser lays text out between about a pixel of font and a thousand: under that
+    /// it draws nothing, over ten thousand it stops growing. A text made far past the
+    /// oracle's range is stored at neither — so its box and its font are handed over as
+    /// they are at the default size, and `zoom` carries the rest. On screen that is the
+    /// same editor exactly; it is the split between the two that a browser cares about.
+    /// The painter draws such a text the same way (`text::font::shaped`).
     pub fn text_edit_layout(&self) -> Option<TextEditLayout> {
         let session = self.text_session.as_ref()?;
         let element = self.scene.get(&session.id).filter(|el| !el.is_deleted)?;
         let screen = crate::world_to_screen(self.camera, element.x, element.y);
+        let size = layout::font_size_of(element);
+        let by = if (EDITED_FONT_MIN..=EDITED_FONT_MAX).contains(&size)
+            || !(size.is_finite() && size > 0.0)
+        {
+            1.0
+        } else {
+            size / layout::DEFAULT_FONT_SIZE
+        };
         Some(TextEditLayout {
             id: element.id.clone(),
             x: screen.x,
             y: screen.y,
-            width: element.width,
-            height: element.height,
-            font_size: layout::font_size_of(element),
+            width: element.width / by,
+            height: element.height / by,
+            font_size: size / by,
             line_height: crate::scene::resolved_line_height(element),
             font_family: crate::scene::resolved_font_family(element)
                 .unwrap_or(crate::text::FontKey::LEGACY),
             text_align: crate::scene::resolved_text_align(element),
             vertical_align: crate::scene::resolved_vertical_align(element),
             angle: element.angle,
-            zoom: self.camera.scale,
+            zoom: self.camera.scale * by,
             color: self.theme.ink(&element.stroke_color).into_owned(),
             opacity: element.opacity / 100.0,
             wrap: layout::wrap_width(element, self.container_of(element)).is_some(),
