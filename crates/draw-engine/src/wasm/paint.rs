@@ -8,7 +8,7 @@ use web_sys::{CanvasRenderingContext2d, Path2d};
 use crate::engine::{PaintView, Painter};
 use crate::interaction::Axis;
 use crate::render::arrowheads::{
-    arrowhead_fill_color, arrowhead_shapes, curve_path_ops, ArrowheadPrimitive, FillRole, Position,
+    arrowhead_shapes, curve_path_ops, ArrowheadPrimitive, FillRole, Position,
 };
 use crate::render::cache::{shape_fingerprint, ShapeCache};
 use crate::render::default_arrowhead;
@@ -291,18 +291,18 @@ fn replay(ctx: &CanvasRenderingContext2d, element: &DrawElement) {
         for (kind, path) in paths {
             match kind {
                 OpSetKind::Path => {
-                    set_stroke(ctx, &element.stroke_color);
+                    set_ink_stroke(ctx, &element.stroke_color);
                     set_line_width_cached(ctx, element.stroke_width);
                     set_dash_cached(ctx, dash_array(element));
                     ctx.stroke_with_path(path);
                 }
                 OpSetKind::FillPath => {
-                    set_fill(ctx, &element.background_color);
+                    set_ink_fill(ctx, &element.background_color);
                     set_dash_cached(ctx, None);
                     ctx.fill_with_path_2d(path);
                 }
                 OpSetKind::FillSketch => {
-                    set_stroke(ctx, &element.background_color);
+                    set_ink_stroke(ctx, &element.background_color);
                     set_line_width_cached(ctx, fill_weight);
                     set_dash_cached(ctx, None);
                     ctx.stroke_with_path(path);
@@ -337,7 +337,7 @@ fn replay_traced(ctx: &CanvasRenderingContext2d, element: &DrawElement, progress
                 sets: sketch_so_far(&drawable.sets, fill),
             };
             for (_, path) in build_paths(&sketch) {
-                set_stroke(ctx, &element.background_color);
+                set_ink_stroke(ctx, &element.background_color);
                 set_line_width_cached(ctx, fill_weight);
                 set_dash_cached(ctx, None);
                 ctx.stroke_with_path(&path);
@@ -363,7 +363,7 @@ fn replay_traced(ctx: &CanvasRenderingContext2d, element: &DrawElement, progress
                     ctx.close_path();
                 }
                 ctx.clip();
-                set_fill(ctx, &element.background_color);
+                set_ink_fill(ctx, &element.background_color);
                 for (_, path) in build_paths(&solid) {
                     ctx.fill_with_path_2d(&path);
                 }
@@ -378,7 +378,7 @@ fn replay_traced(ctx: &CanvasRenderingContext2d, element: &DrawElement, progress
             sets: partial_outline(&drawable.sets, outline_progress(progress)),
         };
         for (_, path) in build_paths(&outline) {
-            set_stroke(ctx, &element.stroke_color);
+            set_ink_stroke(ctx, &element.stroke_color);
             set_line_width_cached(ctx, element.stroke_width);
             set_dash_cached(ctx, dash_array(element));
             ctx.stroke_with_path(&path);
@@ -627,21 +627,47 @@ thread_local! {
     /// **Off everywhere except an export that asked for a dark picture** — the oracle's
     /// `exportWithDarkMode`, whose default is `false` (`appState.ts@1118751f:72`), and which
     /// reaches here as [`crate::export::ExportOptions::dark_mode`]. The on-screen canvas
-    /// already has a theme of its own and must not be filtered a second time.
+    /// already has a theme of its own and must not be filtered a second time. A theme that
+    /// stores its ink for a light sheet is [`INK`]'s business, not this cell's: an export
+    /// clears this one when it is done, and the screen's answer must outlive an export.
     ///
-    /// **A raw `strokeStyle` written past [`set_stroke`] is not an oversight**: a sticky
-    /// note's shadow and its edge shadow are written directly, and the oracle leaves both
-    /// unfiltered too — `createPath(commands, "#000", STICKY_NOTE_SHADOW_OPACITY)` and
-    /// `edgeShadow.setAttribute("stroke", "#000")`
-    /// (`staticSvgScene.ts@1118751f:199-203, 222-224`), with only the note's paper and its
-    /// date going through the filter (`:205-212, 247-254`). A shadow of the same darkness
-    /// on a dark sheet is a shadow.
+    /// **A sticky note's two shadows are not the same.** The edge shadow is written raw,
+    /// past [`set_stroke`], and the oracle leaves it unfiltered too
+    /// (`edgeShadow.setAttribute("stroke", "#000")`, `staticSvgScene.ts@1118751f:222-224`).
+    /// The drop shadow goes through [`set_fill`], so a dark export filters it into a light
+    /// glow, where the oracle (`createPath(commands, "#000", STICKY_NOTE_SHADOW_OPACITY)`,
+    /// `:199-203`) and this engine's own SVG writer leave it black:
+    /// <https://github.com/Univers42/draw-engine/issues/12>. Neither shadow is ink, so a
+    /// theme that stores its ink for a light sheet filters neither.
     static DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+
+    /// What each element colour is drawn in under the theme of the picture being painted
+    /// ([`crate::render::DrawTheme::dark_ink`]).
+    ///
+    /// Followed from the view at the top of every picture — a frame or an export — and
+    /// never left for the next one to inherit: two engines on one page share this thread
+    /// and need not share a theme.
+    static INK: std::cell::RefCell<crate::render::ink::InkMemo> =
+        std::cell::RefCell::new(crate::render::ink::InkMemo::default());
 }
 
 /// Whether this render's colours go through the dark-mode filter.
 pub(crate) fn dark_export(dark: bool) {
     DARK.with(|cell| cell.set(dark));
+}
+
+/// Draws element colours as `theme` draws ink on its `sheet`, until the next picture says
+/// otherwise. A picture with no sheet under it holds the stored colours, as
+/// [`crate::export::ExportPalette`] writes them for the same reason.
+fn follow_ink(theme: &crate::render::DrawTheme, sheet: bool) {
+    INK.with(|ink| {
+        let mut ink = ink.borrow_mut();
+        if sheet {
+            ink.follow(theme);
+        } else {
+            ink.stored();
+        }
+    });
 }
 
 /// The colour to actually put on the context, as this render's palette paints it.
@@ -765,6 +791,21 @@ fn set_stroke(ctx: &CanvasRenderingContext2d, color: &str) {
     STROKE_KEY.with(|key| {
         let _ = js_sys::Reflect::set(ctx.as_ref(), key, &value);
     });
+}
+
+/// The fill style for a colour that is an element's own: what the picture's theme draws
+/// that ink in, then [`set_fill`].
+///
+/// Only an element's stored colours come through here. The sheet, the grid, the accent,
+/// the handles, a peer's mark and a sticky note's shadow are not ink and use [`set_fill`]
+/// and [`set_stroke`] directly, so a theme that filters its ink cannot filter them.
+fn set_ink_fill(ctx: &CanvasRenderingContext2d, color: &str) {
+    INK.with(|ink| set_fill(ctx, ink.borrow_mut().drawn(color)));
+}
+
+/// The stroke style for a colour that is an element's own. See [`set_ink_fill`].
+fn set_ink_stroke(ctx: &CanvasRenderingContext2d, color: &str) {
+    INK.with(|ink| set_stroke(ctx, ink.borrow_mut().drawn(color)));
 }
 
 /// The offscreen layer the static scene is kept in.
@@ -1324,6 +1365,9 @@ pub(crate) fn paint_static(
     background: bool,
 ) {
     let dpr = view.dpr;
+    // Here as well as at the top of a frame: an export paints through this function
+    // without a frame, and may come before the first frame after `setTheme`.
+    follow_ink(&view.theme, background);
     // A fresh context has none of the state the cache believes it set.
     STATE.with(|s| s.borrow_mut().reset());
     FONT.with(|f| *f.borrow_mut() = None);
@@ -1383,6 +1427,7 @@ impl Painter for CanvasPainter<'_> {
     fn paint(&mut self, view: &PaintView) {
         use crate::render::scroll::{plan_layer, LayerPlan};
 
+        follow_ink(&view.theme, true);
         let ctx = self.ctx;
         let dpr = view.dpr;
         let device = (
@@ -1819,7 +1864,7 @@ fn paint_sticky(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawEl
         let Some(paper) = sticky_outline(element, false) else {
             return;
         };
-        set_fill(ctx, &element.background_color);
+        set_ink_fill(ctx, &element.background_color);
         ctx.fill_with_path_2d(&paper);
 
         // Set raw inside the save: `restore` puts back what the caches believe is set.
@@ -1846,7 +1891,7 @@ fn paint_sticky(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawEl
             FONT.with(|f| *f.borrow_mut() = None);
             ctx.set_text_align("right");
             ctx.set_text_baseline("alphabetic");
-            set_fill(ctx, &element.stroke_color);
+            set_ink_fill(ctx, &element.stroke_color);
             if by != 1.0 {
                 let _ = ctx.scale(by, by);
             }
@@ -2022,7 +2067,7 @@ fn paint_arrowhead_primitive(
     for (kind, path) in build_paths(&drawable) {
         match kind {
             OpSetKind::Path => {
-                set_stroke(ctx, &element.stroke_color);
+                set_ink_stroke(ctx, &element.stroke_color);
                 set_line_width_cached(ctx, element.stroke_width);
                 let dash = match primitive {
                     ArrowheadPrimitive::Line(_) => dotted_dash,
@@ -2037,10 +2082,13 @@ fn paint_arrowhead_primitive(
                     | ArrowheadPrimitive::Circle { role, .. } => *role,
                     ArrowheadPrimitive::Line(_) => FillRole::Solid,
                 };
-                set_fill(
-                    ctx,
-                    arrowhead_fill_color(role, &element.stroke_color, background),
-                );
+                // The two candidates of `arrowhead_fill_color`, set apart because they are
+                // not the same kind of colour: the stroke is the element's and is drawn as
+                // the theme draws ink, the hole is the sheet's and is the sheet's.
+                match role {
+                    FillRole::Solid => set_ink_fill(ctx, &element.stroke_color),
+                    FillRole::Outline => set_fill(ctx, background),
+                }
                 set_dash_cached(ctx, None);
                 ctx.fill_with_path_2d(&path);
             }
@@ -2127,7 +2175,7 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
             return;
         }
         with_element_transform(ctx, view, element, || {
-            set_fill(ctx, &element.stroke_color);
+            set_ink_fill(ctx, &element.stroke_color);
             if let Some(path) = freehand_path(&traced, element.stroke_width, unit, detail) {
                 if unit != 1.0 {
                     let _ = ctx.scale(unit, unit);
@@ -2144,7 +2192,7 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
         // the way a real nib behaves — and `lineWidth` is one number for a whole path,
         // so the only way to draw a varying width is to fill the region between the two
         // sides of it.
-        set_fill(ctx, &element.stroke_color);
+        set_ink_fill(ctx, &element.stroke_color);
         FREEHAND.with(|cache| {
             let mut cache = cache.borrow_mut();
             let path = cache.entry(key).or_insert_with(|| {
@@ -2215,7 +2263,7 @@ fn paint_text(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawElem
             let _ = ctx.scale(by, by);
         }
         ctx.set_text_baseline(crate::render::text_baseline(element));
-        set_fill(ctx, &element.stroke_color);
+        set_ink_fill(ctx, &element.stroke_color);
         // The two used to be a hard-coded pair chosen by `container_id`: centre for a
         // label, left for anything else. They are element properties now, and the anchor
         // and the canvas setting have to be derived from the same value — `fill_text`

@@ -2,6 +2,7 @@ pub mod append;
 pub mod arrowheads;
 pub mod bounds;
 pub mod cache;
+pub mod ink;
 pub mod opts;
 pub mod outline;
 pub mod paint;
