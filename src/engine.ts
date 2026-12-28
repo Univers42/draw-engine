@@ -925,7 +925,8 @@ export class DrawEngine {
   /**
    * Sets what a sweep of the eraser does, and returns the mode the engine kept: `object`
    * takes every element it touches, whole; `cut` takes only what is under the ring and
-   * leaves the rest as pieces. A sweep in progress finishes in the mode it began in.
+   * leaves the rest as pieces; `trim` takes a stroke back to the crossings either side of
+   * where it was touched. A sweep in progress finishes in the mode it began in.
    */
   setEraserMode(mode: EraserMode): EraserMode {
     return this.inner.setEraserMode(mode) as EraserMode;

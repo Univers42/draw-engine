@@ -373,6 +373,31 @@ impl PathPiece {
 /// the third chord and a whole number is a vertex.
 pub type Range = (f64, f64);
 
+/// The stretches of a flattened path that are inside `capsule`, in order, as positions
+/// along its chords. Empty when the capsule touches none of it.
+fn swept(flat: &[Point], capsule: &Capsule) -> Vec<Range> {
+    let mut inside: Vec<Range> = Vec::new();
+    for (index, chord) in flat.windows(2).enumerate() {
+        let Some((from, to)) = capsule.clip_segment(chord[0], chord[1]) else {
+            continue;
+        };
+        let (from, to) = (index as f64 + from, index as f64 + to);
+        match inside.last_mut() {
+            // Chords meet at a vertex, and a capsule over the vertex clips both: one gap.
+            Some(last) if from <= last.1 + SAME_PLACE => last.1 = last.1.max(to),
+            _ => inside.push((from, to)),
+        }
+    }
+    inside
+}
+
+/// Where along `piece` the capsule lies over it: the stretches a sweep touched, as
+/// positions along its flattened chords. What [`kept_ranges`] leaves out — and what a
+/// trim asks instead of "what is left": *where* was the stroke touched.
+pub fn swept_ranges(piece: &PathPiece, capsule: &Capsule) -> Vec<Range> {
+    swept(&piece.flattened().0, capsule)
+}
+
 /// Where along `piece` the parts outside `capsule` are, in order, as positions along its
 /// flattened chords. `None` when the capsule touches none of it — the piece is as it was,
 /// and the caller keeps what it has.
@@ -387,18 +412,7 @@ pub fn kept_ranges(piece: &PathPiece, capsule: &Capsule) -> Option<Vec<Range>> {
     if flat.len() < 2 {
         return None;
     }
-    let mut erased: Vec<Range> = Vec::new();
-    for (index, chord) in flat.windows(2).enumerate() {
-        let Some((from, to)) = capsule.clip_segment(chord[0], chord[1]) else {
-            continue;
-        };
-        let (from, to) = (index as f64 + from, index as f64 + to);
-        match erased.last_mut() {
-            // Chords meet at a vertex, and a capsule over the vertex clips both: one gap.
-            Some(last) if from <= last.1 + SAME_PLACE => last.1 = last.1.max(to),
-            _ => erased.push((from, to)),
-        }
-    }
+    let erased = swept(&flat, capsule);
     if erased.is_empty() {
         return None;
     }
@@ -415,6 +429,176 @@ pub fn kept_ranges(piece: &PathPiece, capsule: &Capsule) -> Option<Vec<Range>> {
         kept.push((at, end));
     }
     Some(kept)
+}
+
+/// Where the chord `a`→`b` is met by the chord `c`→`d`, as how far along `a`→`b` that
+/// is — touching at an end counts. `None` when they do not meet, and when they run
+/// along the same line: two strokes lying on each other cross nowhere in particular.
+fn chord_crossing(a: Point, b: Point, c: Point, d: Point) -> Option<f64> {
+    let (rx, ry) = (b.x - a.x, b.y - a.y);
+    let (sx, sy) = (d.x - c.x, d.y - c.y);
+    let cross = rx * sy - ry * sx;
+    if cross.abs() <= f64::EPSILON * (rx.hypot(ry) * sx.hypot(sy)).max(1.0) {
+        return None;
+    }
+    let (qx, qy) = (c.x - a.x, c.y - a.y);
+    let t = (qx * sy - qy * sx) / cross;
+    let u = (qx * ry - qy * rx) / cross;
+    let within = |value: f64| (-SAME_PLACE..=1.0 + SAME_PLACE).contains(&value);
+    (within(t) && within(u)).then(|| t.clamp(0.0, 1.0))
+}
+
+/// The place on a flattened path nearest `at`: its position along the chords, and how
+/// far from `at` it is.
+fn nearest_on(flat: &[Point], at: Point) -> (f64, f64) {
+    let mut best = (0.0, f64::INFINITY);
+    for (index, chord) in flat.windows(2).enumerate() {
+        let (dx, dy) = (chord[1].x - chord[0].x, chord[1].y - chord[0].y);
+        let length = dx * dx + dy * dy;
+        let t = if length <= f64::EPSILON {
+            0.0
+        } else {
+            (((at.x - chord[0].x) * dx + (at.y - chord[0].y) * dy) / length).clamp(0.0, 1.0)
+        };
+        let away = (chord[0].x + dx * t - at.x).hypot(chord[0].y + dy * t - at.y);
+        if away < best.1 {
+            best = (index as f64 + t, away);
+        }
+    }
+    best
+}
+
+/// Something a stroke can be trimmed back to: another stroke as it is drawn.
+#[derive(Clone, Debug)]
+pub struct Boundary {
+    /// Its path, chord by chord, in world space.
+    pub path: Vec<Point>,
+    /// A loop has no ends to stop at.
+    pub closed: bool,
+    /// Half the width of its ink.
+    pub half_width: f64,
+}
+
+/// Where along `piece` the `boundary` meets it, as positions along its chords.
+///
+/// Where the two cross — and where the boundary *stops* on the piece. A line drawn up to
+/// another one ends on its ink, not on its centre line, and an end that close is a
+/// junction: `reach` is how close, and the caller makes it the two half-widths and a
+/// pixel.
+///
+/// ponytail: only an end of the boundary is given that allowance. A boundary that runs
+/// *alongside* the piece within `reach` without crossing it meets it nowhere.
+pub fn crossings(piece: &PathPiece, boundary: &Boundary, reach: f64) -> Vec<f64> {
+    let (flat, _) = piece.flattened();
+    if flat.len() < 2 || boundary.path.is_empty() {
+        return Vec::new();
+    }
+    let mut met = Vec::new();
+    for (index, chord) in flat.windows(2).enumerate() {
+        for other in boundary.path.windows(2) {
+            if let Some(t) = chord_crossing(chord[0], chord[1], other[0], other[1]) {
+                met.push(index as f64 + t);
+            }
+        }
+    }
+    if !boundary.closed {
+        for end in [boundary.path[0], boundary.path[boundary.path.len() - 1]] {
+            let (position, away) = nearest_on(&flat, end);
+            if away <= reach {
+                met.push(position);
+            }
+        }
+    }
+    met
+}
+
+/// Where `piece` crosses itself: a scribble's loops, a figure of eight.
+pub fn self_crossings(piece: &PathPiece) -> Vec<f64> {
+    let (flat, _) = piece.flattened();
+    let chords = flat.len().saturating_sub(1);
+    let mut met = Vec::new();
+    for one in 0..chords {
+        // Neighbours meet at the point they share, which is no crossing; on a loop the
+        // first and last chord are neighbours too.
+        for other in one + 2..chords {
+            if piece.closed && one == 0 && other == chords - 1 {
+                continue;
+            }
+            let (a, b, c, d) = (flat[one], flat[one + 1], flat[other], flat[other + 1]);
+            if let Some(t) = chord_crossing(a, b, c, d) {
+                met.push(one as f64 + t);
+            }
+            if let Some(t) = chord_crossing(c, d, a, b) {
+                met.push(other as f64 + t);
+            }
+        }
+    }
+    met
+}
+
+/// What is left of `piece` when the stretch touched at `at` is trimmed back to the
+/// nearest of `met` either side of it: the ranges to keep, for [`split_ranges`].
+///
+/// With nothing met on a side, the stretch runs to that end of the path; with nothing
+/// met at all, the whole path goes. A loop has no ends: it is trimmed between the two
+/// crossings either side, the long way round included, and with fewer than two crossings
+/// there is no "between" and the loop goes whole.
+pub fn trimmed_ranges(piece: &PathPiece, at: f64, met: &[f64]) -> Vec<Range> {
+    let (flat, _) = piece.flattened();
+    if flat.len() < 2 {
+        return Vec::new();
+    }
+    let end = (flat.len() - 1) as f64;
+    let before = met
+        .iter()
+        .copied()
+        .filter(|&place| place <= at)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let after = met
+        .iter()
+        .copied()
+        .filter(|&place| place >= at)
+        .fold(f64::INFINITY, f64::min);
+    if piece.closed {
+        // Round the loop: with nothing behind, the last crossing ahead of the seam; with
+        // nothing ahead, the first one past it.
+        let last = met.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let first = met.iter().copied().fold(f64::INFINITY, f64::min);
+        if !first.is_finite() {
+            return Vec::new();
+        }
+        let from = if before.is_finite() {
+            before
+        } else {
+            last - end
+        };
+        let to = if after.is_finite() {
+            after
+        } else {
+            first + end
+        };
+        if to - from >= end - SAME_PLACE {
+            return Vec::new();
+        }
+        return if from < 0.0 {
+            vec![(to, from + end)]
+        } else if to > end {
+            vec![(to - end, from)]
+        } else {
+            vec![(0.0, from), (to, end)]
+        }
+        .into_iter()
+        .filter(|range| range.1 - range.0 > SAME_PLACE)
+        .collect();
+    }
+    let mut kept = Vec::new();
+    if before.is_finite() && before > SAME_PLACE {
+        kept.push((0.0, before));
+    }
+    if after.is_finite() && after < end - SAME_PLACE {
+        kept.push((after, end));
+    }
+    kept
 }
 
 /// The point at a position along a flattened path.

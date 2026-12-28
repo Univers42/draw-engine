@@ -21,7 +21,10 @@ use crate::camera::Point;
 use crate::engine::DrawEngine;
 use crate::scene::clip::{carve, CarveOptions, Region};
 use crate::scene::element::{new_element_id, rand_int, DrawElement};
-use crate::scene::path_cut::{cut_path, Capsule, PathPiece};
+use crate::scene::path_cut::{
+    crossings, cut_path, self_crossings, split_ranges, swept_ranges, trimmed_ranges, Boundary,
+    Capsule, PathPiece,
+};
 use crate::scene::shape_path::{
     area_elements, cut_class, has_visible_stroke, piece_element, pieces_of, regions_of,
     resolve_pieces, CutClass,
@@ -95,6 +98,14 @@ impl CutSession {
     pub(crate) fn preview_of(&self, id: &str) -> Option<&[DrawElement]> {
         self.entries.get(id).map(|entry| entry.preview.as_slice())
     }
+}
+
+/// One element as a trim sees it: what it is, its strokes as they stand this moment of
+/// the sweep, and the edges of its area — which bound a trim and are never trimmed.
+struct OnBoard<'a> {
+    element: &'a DrawElement,
+    strokes: Vec<PathPiece>,
+    edges: Vec<Vec<Point>>,
 }
 
 fn boxes_overlap(a: [f64; 4], b: [f64; 4]) -> bool {
@@ -283,6 +294,151 @@ impl DrawEngine {
                     self.cutting.entries.remove(&id);
                 }
             }
+        }
+        self.request_draw();
+    }
+
+    /// What `element` is to a trim, as it stands this moment of the sweep: its strokes —
+    /// what is left of them, if the sweep has already been at it — and the edges of its
+    /// area, which bound a trim and are never trimmed.
+    fn strokes_now(&self, element: &DrawElement) -> (Vec<PathPiece>, Vec<Vec<Point>>) {
+        let (pieces, areas) = match self.cutting.entries.get(&element.id) {
+            Some(entry) => (entry.left.pieces.clone(), entry.left.areas.clone()),
+            None => (pieces_of(element), regions_of(element)),
+        };
+        let edges = areas
+            .into_iter()
+            .flat_map(|region| std::iter::once(region.outer).chain(region.holes))
+            .map(|mut ring| {
+                ring.extend(ring.first().copied());
+                ring
+            })
+            .collect();
+        (pieces, edges)
+    }
+
+    /// Trims every stroke the sweep from `from` to `to` touches back to the crossings
+    /// either side of where it was touched — in the session, like a cut.
+    ///
+    /// The stretch that goes is the one a person points at: the overhang past a
+    /// junction, the span between two lines. It ends where the stroke **meets** another
+    /// stroke, the edge of a filled shape, or itself; with nothing met on a side it runs
+    /// to the end, and a stroke nothing crosses goes whole.
+    ///
+    /// **What bounds is not what is trimmed.** Anything drawn can stop a trim — a locked
+    /// line, one a peer holds, the edge of a fill — and only strokes and the outlines of
+    /// hollow shapes are trimmed. A fill is not: it has no stretch between crossings.
+    ///
+    /// **A junction is where the ink meets.** A line drawn up to another ends on its ink,
+    /// short of its centre line, so the end of a stroke within the two half-widths and a
+    /// pixel of another counts as meeting it (`path_cut::crossings`).
+    ///
+    /// ponytail: a trim reads the board once per move, as it was before that move. Two
+    /// strokes trimmed by one move each see the other whole, so a stretch can end at a
+    /// crossing with something that same move took away. The next move sees what is left.
+    pub(crate) fn trim_along(&mut self, from: Point, to: Point) {
+        let reach = self.eraser_reach();
+        let pixel = 1.0 / self.camera.scale;
+        // Every stroke on the board, as it stands.
+        let board: Vec<OnBoard<'_>> = self
+            .scene
+            .iter_ordered()
+            .filter(|el| !el.is_deleted && cut_class(el).is_some())
+            .map(|element| {
+                let (strokes, edges) = self.strokes_now(element);
+                OnBoard {
+                    element,
+                    strokes,
+                    edges,
+                }
+            })
+            .collect();
+
+        let mut changes: Vec<(String, CutEntry)> = Vec::new();
+        for (index, drawn) in board.iter().enumerate() {
+            let (element, pieces) = (drawn.element, &drawn.strokes);
+            let trimmable = matches!(cut_class(element), Some(CutClass::Path | CutClass::Outline));
+            if !trimmable || self.untouchable(element) {
+                continue;
+            }
+            let stamp = (element.version, element.version_nonce);
+            if self
+                .cutting
+                .entries
+                .get(&element.id)
+                .is_some_and(|entry| entry.stamp != stamp)
+            {
+                continue;
+            }
+            let half_width = element.stroke_width / 2.0;
+            let ring = Capsule {
+                a: from,
+                b: to,
+                radius: reach + half_width,
+            };
+            let min_len = element.stroke_width.max(DEBRIS_PX * pixel);
+            let mut left: Vec<PathPiece> = Vec::with_capacity(pieces.len());
+            let mut trimmed = false;
+            for (own, piece) in pieces.iter().enumerate() {
+                let touched = if boxes_overlap(piece.bounds(), ring.bounds()) {
+                    swept_ranges(piece, &ring)
+                } else {
+                    Vec::new()
+                };
+                let Some(&(start, end)) = touched.first() else {
+                    left.push(piece.clone());
+                    continue;
+                };
+                let mut met = self_crossings(piece);
+                for (other, bounding) in board.iter().enumerate() {
+                    let other_half = bounding.element.stroke_width / 2.0;
+                    let near = half_width + other_half + pixel;
+                    let paths = bounding
+                        .strokes
+                        .iter()
+                        .enumerate()
+                        .filter(|(its, _)| other != index || *its != own)
+                        .map(|(_, stroke)| Boundary {
+                            path: stroke.flattened().0,
+                            closed: stroke.closed,
+                            half_width: other_half,
+                        })
+                        .chain(bounding.edges.iter().map(|edge| Boundary {
+                            path: edge.clone(),
+                            closed: true,
+                            half_width: 0.0,
+                        }));
+                    for boundary in paths {
+                        met.extend(crossings(piece, &boundary, near));
+                    }
+                }
+                let kept = trimmed_ranges(piece, (start + end) / 2.0, &met);
+                left.extend(split_ranges(piece, &kept, min_len));
+                trimmed = true;
+            }
+            if !trimmed {
+                continue;
+            }
+            let left = Left {
+                pieces: left,
+                areas: Vec::new(),
+            };
+            let (preview, keeper) = resolve(element, &left);
+            changes.push((
+                element.id.clone(),
+                CutEntry {
+                    stamp,
+                    left,
+                    preview,
+                    keeper,
+                },
+            ));
+        }
+        if changes.is_empty() {
+            return;
+        }
+        for (id, entry) in changes {
+            self.cutting.entries.insert(id, entry);
         }
         self.request_draw();
     }

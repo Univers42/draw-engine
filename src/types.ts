@@ -116,10 +116,11 @@ export const VERTICAL_ALIGNS: VerticalAlign[] = ["top", "middle", "bottom"];
 /**
  * What a sweep of the eraser does. `object` takes every element it touches, whole — the
  * oracle's eraser, and the default. `cut` takes only what is under the ring and leaves
- * the rest as pieces.
+ * the rest as pieces. `trim` takes the stretch of a stroke between the crossings either
+ * side of where it was touched.
  */
-export type EraserMode = "object" | "cut";
-export const ERASER_MODES: EraserMode[] = ["object", "cut"];
+export type EraserMode = "object" | "cut" | "trim";
+export const ERASER_MODES: EraserMode[] = ["object", "cut", "trim"];
 
 export type DrawTool =
   | "select"

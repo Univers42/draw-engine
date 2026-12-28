@@ -28,6 +28,10 @@ pub enum EraserMode {
     Object,
     /// Takes only what is under the ring, and leaves the rest as pieces. See `cut.rs`.
     Cut,
+    /// Takes the stretch of a stroke between the crossings either side of where it was
+    /// touched: the overhang past a junction, the span between two. See `cut.rs`,
+    /// `trim_along`.
+    Trim,
 }
 
 /// The narrowest the eraser gets, as a diameter in screen pixels.

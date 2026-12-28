@@ -527,7 +527,8 @@ impl WasmEngine {
     }
 
     /// Sets what a sweep of the eraser does — `"object"` takes elements whole, `"cut"`
-    /// only what is under the ring — and returns the mode the engine kept. A name it
+    /// only what is under the ring, `"trim"` a stroke back to its crossings — and returns
+    /// the mode the engine kept. A name it
     /// does not know changes nothing. See `DrawEngine::set_eraser_mode`.
     #[wasm_bindgen(js_name = setEraserMode)]
     pub fn set_eraser_mode(&self, mode: &str) -> String {
@@ -537,7 +538,7 @@ impl WasmEngine {
         self.eraser_mode()
     }
 
-    /// What a sweep of the eraser does: `"object"` or `"cut"`.
+    /// What a sweep of the eraser does: `"object"`, `"cut"` or `"trim"`.
     #[wasm_bindgen(js_name = eraserMode)]
     pub fn eraser_mode(&self) -> String {
         serde_json::to_string(&self.cell.borrow().engine.eraser_mode())

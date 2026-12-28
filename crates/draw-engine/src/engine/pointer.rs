@@ -53,17 +53,19 @@ impl DrawEngine {
                 let at = self.screen_to_world(sx, sy);
                 self.clear_erasing();
                 self.clear_cutting();
-                let cut = self.eraser_mode() == super::EraserMode::Cut;
-                self.interaction = Some(Interaction::Erase { last: at, cut });
-                if cut {
+                let mode = self.eraser_mode();
+                self.interaction = Some(Interaction::Erase { last: at, mode });
+                match mode {
                     // A click is a dab: it takes what is under the ring.
-                    self.cut_along(at, at);
-                } else {
-                    // The press marks what is under it whatever Alt says — a click erases
-                    // it, Alt held or not, as Excalidraw's pointer-up does. Alt then
-                    // governs the moves.
-                    self.alt_held = false;
-                    self.mark_along(at, at);
+                    super::EraserMode::Cut => self.cut_along(at, at),
+                    super::EraserMode::Trim => self.trim_along(at, at),
+                    super::EraserMode::Object => {
+                        // The press marks what is under it whatever Alt says — a click
+                        // erases it, Alt held or not, as Excalidraw's pointer-up does.
+                        // Alt then governs the moves.
+                        self.alt_held = false;
+                        self.mark_along(at, at);
+                    }
                 }
                 self.alt_held = duplicate;
             }

@@ -57,8 +57,12 @@ impl DrawEngine {
             Interaction::MultiLinearPress => self.commit_multi_point(),
             Interaction::CornerRadius { id, .. } => self.end_corner_radius(&id),
             Interaction::Freedraw { id, .. } => self.end_freedraw(&id),
-            Interaction::Erase { cut: true, .. } => self.commit_cut(),
-            Interaction::Erase { cut: false, .. } => self.erase_marked(),
+            Interaction::Erase {
+                mode: super::EraserMode::Object,
+                ..
+            } => self.erase_marked(),
+            // A cut and a trim are written the same way: what is left, as one step.
+            Interaction::Erase { .. } => self.commit_cut(),
             Interaction::Lasso { path, base } => {
                 // The engine decides what the loop caught, not the host: this is
                 // geometry, and every frontend on this engine must answer it the same.
