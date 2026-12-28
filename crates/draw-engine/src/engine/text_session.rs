@@ -228,7 +228,7 @@ impl DrawEngine {
     /// oracle's range is stored at neither — so its box and its font are handed over as
     /// they are at the default size, and `zoom` carries the rest. On screen that is the
     /// same editor exactly; it is the split between the two that a browser cares about.
-    /// The painter draws such a text the same way (`wasm::paint::paintable_font`).
+    /// The painter draws such a text the same way (`text::font::shaped`).
     pub fn text_edit_layout(&self) -> Option<TextEditLayout> {
         let session = self.text_session.as_ref()?;
         let element = self.scene.get(&session.id).filter(|el| !el.is_deleted)?;
