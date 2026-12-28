@@ -11,7 +11,9 @@
 //! `set_playback(frame, t)` once a frame with the time since the scene began, and
 //! `clear_playback` when the show is over.
 //!
-//! That clock is also what moves what has arrived (`scene/motion.rs`). A motion is a way
+//! A clock is also what moves what has arrived (`scene/motion.rs`): the scene's, or the
+//! show's own when the host gives one (`set_playback_at`), which runs on from scene to
+//! scene so that nothing starts its motion again when the camera moves on. A motion is a way
 //! of looking too: [`DrawEngine::set_playback`] keeps the moment, [`DrawEngine::motions_now`]
 //! says what every moving thing is doing at it, and nothing is written anywhere. At rest
 //! nothing moves.
@@ -98,7 +100,23 @@ impl DrawEngine {
     /// Shows the scene `frame_id` as it looks `t_ms` after it began: what has not begun
     /// is not drawn, what is under way is drawn so far. Nothing is written — no element
     /// changes, no step of history, no event.
+    ///
+    /// With no clock of the show's own: every motion's phase runs from `t_ms` too, and
+    /// so starts again with each scene ([`Self::set_playback_at`]).
     pub fn set_playback(&mut self, frame_id: &str, t_ms: f64) {
+        self.set_playback_at(frame_id, t_ms, None);
+    }
+
+    /// [`Self::set_playback`], told the **show's clock** as well: `show_ms` is the time
+    /// since the show began, running on through every scene and every flight between two.
+    ///
+    /// Two clocks, for two questions. `t_ms` is the scene's: what has been drawn, who has
+    /// arrived, and how long ago — an entrance, and a thing taking its motion up
+    /// (`scene/motion.rs` › `taken_up`). `show_ms` is what every looping motion's phase
+    /// runs from, so a cloud that was drifting in the scene before is where it had got
+    /// to, and has not jumped back, when the next one begins. `None` — and anything that
+    /// is not a number — is the scene's own clock, as it always was.
+    pub fn set_playback_at(&mut self, frame_id: &str, t_ms: f64, show_ms: Option<f64>) {
         let cues = scene_cues(self.scene.iter_ordered(), frame_id);
         let mut reveal = reveal_at(&cues, t_ms);
         // When each thing of this scene has arrived: what its motion is taken up from
@@ -129,7 +147,8 @@ impl DrawEngine {
         for frame in order {
             reveal.insert(frame.to_owned(), blank);
         }
-        self.motion_clock = t_ms;
+        self.scene_clock = t_ms;
+        self.motion_clock = show_ms.filter(|show| show.is_finite()).unwrap_or(t_ms);
         if self.playback_frame.as_deref() != Some(frame_id) {
             self.playback_frame = Some(frame_id.to_owned());
         }
@@ -154,6 +173,7 @@ impl DrawEngine {
 
     /// Ends the show: the scene is painted as it is, and nothing moves.
     pub fn clear_playback(&mut self) {
+        self.scene_clock = 0.0;
         self.motion_clock = 0.0;
         self.playback_frame = None;
         self.moving = false;
@@ -162,8 +182,9 @@ impl DrawEngine {
         self.show_reveal(HashMap::new(), false);
     }
 
-    /// The scene's clock: the `t_ms` of the last [`Self::set_playback`], which is what
-    /// every motion's phase runs from. Zero when nothing is being played.
+    /// The show's clock: what every motion's phase runs from. The `show_ms` of the last
+    /// [`Self::set_playback_at`], and the scene's own `t_ms` when none was given. Zero
+    /// when nothing is being played.
     ///
     /// For a host that wants to ask, and for the tests. **The painter does not read it**:
     /// it is handed what the clock comes to, `PaintView::motion` ([`Self::motions_now`]),
@@ -199,7 +220,8 @@ impl DrawEngine {
         let arrived = (self.playback_frame.as_deref() == Some(frame))
             .then(|| self.arrivals.get(&element.id))
             .flatten();
-        Some(arrived.map_or(f64::INFINITY, |end| (self.motion_clock - end).max(0.0)))
+        // By the scene's clock, never the show's: an arrival is a moment of its scene.
+        Some(arrived.map_or(f64::INFINITY, |end| (self.scene_clock - end).max(0.0)))
     }
 
     /// The scenes that have been told: the one being played and every one before it on
@@ -347,6 +369,9 @@ impl DrawEngine {
                         speed: speed.or(was.and_then(|was| was.speed)),
                         amount: amount.or(was.and_then(|was| was.amount)),
                         together: together.or(was.and_then(|was| was.together)),
+                        // Nothing here sets it: what a script or the panel's own row
+                        // wrote is kept through a change of kind, pace or amount.
+                        offset: was.and_then(|was| was.offset),
                     };
                     vec![motion.normalized()]
                 });

@@ -419,6 +419,13 @@ pub fn dashed(lines: &[Measured], pattern: &[f64], near: Rect) -> Vec<Vec<Pt>> {
 /// the first point, each next one is the control of a quadratic ending half way to the
 /// one after — written here as the cubic that is the same curve, for [`flatten`].
 pub fn smooth_closed_steps(outline: &[Pt]) -> Vec<Step> {
+    smooth_closed_steps_cornered(outline, &[])
+}
+
+/// [`smooth_closed_steps`], straight through the points `corners` marks, as the painter
+/// goes through them (`path_data::smooth_closed_corners_at`): a line into the corner and
+/// a line out of it to the half-way point.
+pub fn smooth_closed_steps_cornered(outline: &[Pt], corners: &[bool]) -> Vec<Step> {
     let Some(&first) = outline.first() else {
         return Vec::new();
     };
@@ -428,7 +435,12 @@ pub fn smooth_closed_steps(outline: &[Pt]) -> Vec<Step> {
     for i in 1..outline.len() {
         let control = outline[i];
         let end = mid(control, outline[(i + 1) % outline.len()]);
-        steps.push(quadratic(pen, control, end));
+        if corners.get(i).copied().unwrap_or(false) {
+            steps.push(Step::Line(control));
+            steps.push(Step::Line(end));
+        } else {
+            steps.push(quadratic(pen, control, end));
+        }
         pen = end;
     }
     steps

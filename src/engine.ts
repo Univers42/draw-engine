@@ -1071,8 +1071,9 @@ export class DrawEngine {
    * Sets how the selection moves once it has arrived, while its scene is played. `kind`
    * is the motion, and `null` takes it away; each of the rest is one thing to set, and
    * `null` (or left out) leaves it as it is. It replaces whatever motions the selection
-   * had with this one. One step, synced and saved like any edit. Nothing moves at rest:
-   * a motion shows only between `setPlayback` and `clearPlayback`.
+   * had with this one — keeping the `offset` of the one it had, which nothing here sets.
+   * One step, synced and saved like any edit. Nothing moves at rest: a motion shows only
+   * between `setPlayback` and `clearPlayback`.
    */
   setMotion(
     kind: MotionKind | null,
@@ -1100,9 +1101,16 @@ export class DrawEngine {
    * Shows the scene `frameId` as it looks `tMs` after it began: what has not begun is not
    * drawn, what is under way is drawn so far. A way of looking — nothing is written, no
    * step of undo is taken, nothing is synced. The host owns the clock.
+   *
+   * `showMs` is the show's own clock: the time since Play, running on through every scene
+   * and every flight between two. It is what a looping motion's phase runs from, so what
+   * was moving in the scene before is where it had got to when the next one begins. Left
+   * out, the scene's clock is used, and every motion starts again with its scene. What
+   * has been drawn, who has arrived and how far it has taken its motion up are always the
+   * scene's `tMs`.
    */
-  setPlayback(frameId: string, tMs: number): void {
-    this.inner.setPlayback(frameId, tMs);
+  setPlayback(frameId: string, tMs: number, showMs?: number): void {
+    this.inner.setPlayback(frameId, tMs, showMs);
   }
 
   /** Ends the show: the scene is painted as it is. */

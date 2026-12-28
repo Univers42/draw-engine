@@ -1070,11 +1070,13 @@ export const ENTER_KINDS = [
   "drop",
   "slide",
   "grow",
+  "scratch",
 ] as const;
 /**
  * Traced as it was drawn, faded in, popped in, or there from the scene's first moment —
  * or moved into its place, whole: built up from below, dropped from above, slid in from
- * the left, grown from its base.
+ * the left, grown from its base — or whole from the first moment and covered, and
+ * scratched out from under its cover by a scribble.
  */
 export type EnterKind = (typeof ENTER_KINDS)[number];
 
@@ -1101,6 +1103,8 @@ export const MOTION_KINDS = [
   "spin",
   "pulse",
   "boil",
+  "talk",
+  "blink",
 ] as const;
 export type MotionKind = (typeof MOTION_KINDS)[number];
 
@@ -1118,6 +1122,11 @@ export interface Motion {
   amount?: MotionAmount;
   /** The whole group moves as one body, rather than this element by itself. */
   together?: boolean;
+  /**
+   * How far into its cycle it already is when the clock starts: a share of one cycle,
+   * 0 to 1. Two legs with the same swing, one of them at 0.5, step. Absent is 0.
+   */
+  offset?: number;
 }
 
 /** An element's entrance as it is stored: every field optional, absent the default. */

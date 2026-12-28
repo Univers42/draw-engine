@@ -42,6 +42,9 @@ pub enum EnterKind {
     Slide,
     /// Grows from its base to its size, a little past it, and settles.
     Grow,
+    /// Whole from the first moment and covered: uncovered by a scribble going back and
+    /// forth across it, as a scratch card is. A group is uncovered as one.
+    Scratch,
     /// There from the scene's first moment; takes no time and delays nothing.
     None,
 }
@@ -167,6 +170,9 @@ pub const BUILD_MS: f64 = 420.0;
 pub const DROP_MS: f64 = 520.0;
 pub const SLIDE_MS: f64 = 420.0;
 pub const GROW_MS: f64 = 420.0;
+/// A thing scratched out from under its cover (`render/reveal.rs` › `scratch_marks`):
+/// nine passes of the scribble, long enough to see it go back and forth.
+pub const SCRATCH_MS: f64 = 700.0;
 /// A group that builds or drops, the whole of it: its pieces one after another, and a
 /// wall of many courses still up in about a second.
 pub const GROUP_BUILD_MS: f64 = 1100.0;
@@ -248,6 +254,7 @@ fn entrance_ms(element: &DrawElement, entrance: &Entrance) -> f64 {
         EnterKind::Drop => DROP_MS,
         EnterKind::Slide => SLIDE_MS,
         EnterKind::Grow => GROW_MS,
+        EnterKind::Scratch => SCRATCH_MS,
         EnterKind::Draw => draw_ms(element),
     };
     base * speed_factor(entrance.speed())
@@ -414,8 +421,8 @@ pub fn scene_cues<'a>(ordered: impl Iterator<Item = &'a DrawElement>, frame_id: 
                 }
                 clock
             } else {
-                // Faded, popped, slid or grown: all of it over the same moment, labels with
-                // their shapes.
+                // Faded, popped, slid, grown or scratched: all of it over the same moment,
+                // labels with their shapes.
                 let end = start + entrance_ms(unit[0], entrance);
                 cues.extend(members.map(|element| Cue {
                     id: element.id.clone(),

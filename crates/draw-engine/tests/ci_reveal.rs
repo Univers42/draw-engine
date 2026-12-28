@@ -449,3 +449,224 @@ fn a_turned_thing_grows_from_the_bottom_of_its_box_as_it_stands() {
     let (matrix, _) = arriving(&stone(std::f64::consts::FRAC_PI_2), EnterKind::Build, 0.0);
     assert_close(matrix[5], 104.0);
 }
+
+// Scratch: what a scribble has uncovered of a box at a moment, and whose box it is.
+
+/// Whether `point` is inside the convex quad `quad`, given in order round its edge.
+fn in_quad(quad: &[[f64; 2]; 4], point: [f64; 2]) -> bool {
+    let mut sign = 0.0_f64;
+    for i in 0..4 {
+        let (a, b) = (quad[i], quad[(i + 1) % 4]);
+        let cross = (b[0] - a[0]) * (point[1] - a[1]) - (b[1] - a[1]) * (point[0] - a[0]);
+        if cross.abs() < 1e-9 {
+            continue;
+        }
+        if sign == 0.0 {
+            sign = cross.signum();
+        } else if cross.signum() != sign {
+            return false;
+        }
+    }
+    true
+}
+
+/// How much of a `width` by `height` box the marks uncover, sampled on a grid.
+fn uncovered(marks: &[[[f64; 2]; 4]], width: f64, height: f64) -> f64 {
+    let mut hit = 0;
+    for i in 0..60 {
+        for j in 0..60 {
+            let point = [
+                (f64::from(i) + 0.5) / 60.0 * width,
+                (f64::from(j) + 0.5) / 60.0 * height,
+            ];
+            if marks.iter().any(|quad| in_quad(quad, point)) {
+                hit += 1;
+            }
+        }
+    }
+    f64::from(hit) / 3600.0
+}
+
+#[test]
+fn a_scribble_uncovers_a_box_in_nine_passes_back_and_forth() {
+    let (width, height) = (240.0, 150.0);
+    assert_eq!(SCRATCH_PASSES, 9);
+    assert!(
+        scratch_marks(width, height, 0.0).is_empty(),
+        "covered, at first"
+    );
+    assert!(scratch_marks(0.0, height, 0.5).is_empty());
+
+    // One mark a pass: the passes done, and the one under way.
+    for done in 0..9 {
+        let progress = (f64::from(done) + 0.5) / 9.0;
+        assert_eq!(
+            scratch_marks(width, height, progress).len(),
+            done as usize + 1,
+            "half-way through pass {done}"
+        );
+    }
+    assert_eq!(scratch_marks(width, height, 1.0).len(), 9);
+
+    // It uncovers a little at a time and never covers anything again.
+    let mut before = 0.0;
+    for step in 1..=36 {
+        let progress = f64::from(step) / 36.0;
+        let now = uncovered(&scratch_marks(width, height, progress), width, height);
+        assert!(
+            now >= before - 1e-9,
+            "at {progress} {now} is uncovered, less than the {before} before it"
+        );
+        assert!(
+            now - before < 0.15,
+            "from {before} to {now} in one thirty-sixth: a block, not a scribble"
+        );
+        before = now;
+    }
+    // Part-way, part of it is uncovered and the rest is not: a place, not a strength.
+    let half = uncovered(&scratch_marks(width, height, 0.5), width, height);
+    assert!((0.3..0.7).contains(&half), "half-way uncovers {half}");
+
+    // At the end the whole box is uncovered: every corner, and all of the grid.
+    let done = scratch_marks(width, height, 1.0);
+    for point in [
+        [0.0, 0.0],
+        [width, 0.0],
+        [0.0, height],
+        [width, height],
+        [width / 2.0, height / 2.0],
+    ] {
+        assert!(
+            done.iter().any(|quad| in_quad(quad, point)),
+            "{point:?} is still covered"
+        );
+    }
+    assert!((uncovered(&done, width, height) - 1.0).abs() < 1e-9);
+
+    // The pass under way reaches as far as it has got: twice as long at twice as far.
+    let reach = |quad: &[[f64; 2]; 4]| (quad[1][0] - quad[0][0]).hypot(quad[1][1] - quad[0][1]);
+    let early = scratch_marks(width, height, 0.2 / 9.0);
+    let later = scratch_marks(width, height, 0.4 / 9.0);
+    assert_close(reach(&later[0]), 2.0 * reach(&early[0]));
+
+    // One way, then back: early in the first pass and early in the second the scribble is
+    // at opposite sides of the box.
+    let (width, height) = (300.0, 300.0);
+    let centre_x = |quad: &[[f64; 2]; 4]| quad.iter().map(|p| p[0]).sum::<f64>() / 4.0;
+    let first = scratch_marks(width, height, 0.2 / 9.0);
+    let second = scratch_marks(width, height, 1.2 / 9.0);
+    let (a, b) = (centre_x(&first[0]), centre_x(&second[1]));
+    assert!(
+        (a - width / 2.0) * (b - width / 2.0) < 0.0,
+        "the first pass starts at x {a}, the second at x {b}: the same side"
+    );
+
+    // Each pass is a ninth of the way across and a little over, so no paper shows
+    // between two: the width of a mark, across its own length.
+    let whole = scratch_marks(width, height, 1.0);
+    let across = |quad: &[[f64; 2]; 4]| (quad[3][0] - quad[0][0]).hypot(quad[3][1] - quad[0][1]);
+    let widths: Vec<f64> = whole.iter().map(across).collect();
+    for w in &widths {
+        assert_close(*w, widths[0]);
+    }
+    let total: f64 = widths.iter().sum();
+    let (sin, cos) = (-0.6_f64).sin_cos();
+    let span = 2.0 * ((width / 2.0 * sin).abs() + (height / 2.0 * cos).abs());
+    assert!(
+        total > span && total < span * 1.3,
+        "nine marks {total} wide in all, across a box {span} across"
+    );
+}
+
+#[test]
+fn a_scratched_thing_does_not_travel_and_stands_in_its_place() {
+    use draw_engine::EnterKind;
+    assert!(!travels(EnterKind::Scratch));
+    for progress in [0.0, 0.3, 1.0] {
+        assert_eq!(
+            arrival(EnterKind::Scratch, progress, 80.0, 1.0),
+            Arrival::IN_PLACE
+        );
+    }
+    let stone = box_at(100.0, 200.0, 80.0, 60.0);
+    let coming = draw_engine::Reveal {
+        progress: 0.4,
+        kind: EnterKind::Scratch,
+    };
+    assert_eq!(
+        placed(&stone, None, Some(coming), None),
+        None,
+        "painted where it rests, under its cover"
+    );
+}
+
+fn in_scene(mut element: draw_engine::DrawElement, id: &str) -> draw_engine::DrawElement {
+    element.id = id.into();
+    element.frame_id = Some("scene".into());
+    element
+}
+
+/// The box a scribble crosses is the thing's own, and for a group the box of all of it:
+/// one scribble for the whole drawing.
+#[test]
+fn a_group_is_uncovered_over_the_box_of_all_of_it() {
+    use draw_engine::{EnterKind, Reveal};
+    use std::collections::HashMap;
+    let scratching = |ids: &[&str]| -> HashMap<String, Reveal> {
+        ids.iter()
+            .map(|id| {
+                (
+                    (*id).to_owned(),
+                    Reveal {
+                        progress: 0.5,
+                        kind: EnterKind::Scratch,
+                    },
+                )
+            })
+            .collect()
+    };
+    let grouped = |element: draw_engine::DrawElement, id: &str| {
+        let mut element = in_scene(element, id);
+        element.group_ids = vec!["card".into()];
+        element
+    };
+    let mut label = text_at(120.0, 110.0, 40.0, 20.0);
+    label.container_id = Some("b".into());
+    let scene = [
+        in_scene(box_at(0.0, 0.0, 50.0, 40.0), "alone"),
+        grouped(box_at(100.0, 100.0, 80.0, 60.0), "a"),
+        grouped(box_at(300.0, 220.0, 40.0, 30.0), "b"),
+        in_scene(label, "words"),
+        in_scene(box_at(600.0, 0.0, 50.0, 40.0), "drawn"),
+    ];
+    // Nothing being scratched: nothing to work out.
+    assert!(scratch_boxes(scene.iter(), &HashMap::new()).is_empty());
+    let mut reveal = scratching(&["alone", "a", "b", "words"]);
+    reveal.insert(
+        "drawn".into(),
+        Reveal {
+            progress: 0.5,
+            kind: EnterKind::Draw,
+        },
+    );
+    let boxes = scratch_boxes(scene.iter(), &reveal);
+    let mut ids: Vec<&str> = boxes.keys().map(String::as_str).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["a", "alone", "b", "words"]);
+
+    // By itself: its own box, and a margin a line's width and a little more round it.
+    let margin = SCRATCH_MARGIN_UNITS + scene[0].stroke_width;
+    let alone = boxes["alone"];
+    assert_close(alone.min_x, -margin);
+    assert_close(alone.min_y, -margin);
+    assert_close(alone.max_x, 50.0 + margin);
+    assert_close(alone.max_y, 40.0 + margin);
+    // A group: every member, and the label of one, has the box round all of them.
+    let card = boxes["a"];
+    assert_close(card.min_x, 100.0 - margin);
+    assert_close(card.min_y, 100.0 - margin);
+    assert_close(card.max_x, 340.0 + margin);
+    assert_close(card.max_y, 250.0 + margin);
+    assert_eq!(boxes["b"], card);
+    assert_eq!(boxes["words"], card);
+}

@@ -128,7 +128,7 @@ pub use scene::{
     ALLOWED_EMBED_HOSTS, DEFAULT_EMBED_HEIGHT, DEFAULT_EMBED_WIDTH, HOST_PANEL_HEIGHT,
     HOST_PANEL_SCHEME, HOST_PANEL_WIDTH, VIDEO_EMBED_HEIGHT, VIDEO_EMBED_WIDTH,
 };
-pub use scene::{speed_factor, BUILD_MS, DROP_MS, GROUP_BUILD_MS, GROW_MS, SLIDE_MS};
+pub use scene::{speed_factor, BUILD_MS, DROP_MS, GROUP_BUILD_MS, GROW_MS, SCRATCH_MS, SLIDE_MS};
 pub use selection::{
     elements_in_lasso, elements_in_marquee, elements_in_marquee_among, handle_local_point,
     hit_handle, marquee_rect, polygon_contains_point, resize_element, rotate_element, rotate_point,

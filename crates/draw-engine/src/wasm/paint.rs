@@ -15,7 +15,7 @@ use crate::render::default_arrowhead;
 use crate::render::opts::{dash_array, generate_rough_options};
 use crate::render::reveal::{
     brush_sweeps, ease_out, fill_box, laying_in, outline_progress, partial_outline, partial_points,
-    partial_text, placed, pop_scale, sketch_so_far, travels, Placed,
+    partial_text, placed, pop_scale, scratch_marks, sketch_so_far, travels, Placed,
 };
 use crate::render::scroll::{chrome_digest, layer_key, LayerKey};
 use crate::scene::element::StrokeStyle;
@@ -728,8 +728,11 @@ fn entrance_look(element: &DrawElement) -> (f64, f64) {
         EnterKind::Draw if !is_traced(element.kind) => (ease_out(reveal.progress), 1.0),
         // The four that move a thing into its place are whole here, and as strong as
         // `render/reveal.rs` › `placed` says: where each is at a moment, and how clear a
-        // built thing still is, come to `with_element_transform` through `PLACED`.
+        // built thing still is, come to `with_element_transform` through `PLACED`. And a
+        // scratched thing is whole and at full strength under its cover: what is seen of
+        // it is the scene loop's clip (`paint_elements_faded`), never a strength.
         EnterKind::Draw
+        | EnterKind::Scratch
         | EnterKind::None
         | EnterKind::Build
         | EnterKind::Drop
@@ -1436,17 +1439,46 @@ fn paint_elements_faded(
         // is what makes a frame read as a window onto a region rather than as a
         // rectangle drawn behind things. The engine decides which children need it.
         let clip = view.frame_clips.get(&element.id);
-        if let Some(bounds) = clip {
+        // Scratched out from under its cover: all of it is painted, and cut to where the
+        // scribble has been (`render/reveal.rs` › `scratch_marks`). The box the marks
+        // are laid across is the engine's — its own, or its group's.
+        let scratch = reveal
+            .filter(|reveal| reveal.kind == EnterKind::Scratch)
+            .and_then(|reveal| Some((view.scratch.get(&element.id)?, reveal.progress)));
+        let clipped = clip.is_some() || scratch.is_some();
+        if clipped {
             ctx.save();
             // Set under the plain device transform, because the previous element
             // left its own matrix on the context. A clip region is fixed in device
             // space once applied, so the element is free to set its own transform
             // afterwards without escaping it.
             let _ = ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
+        }
+        if let Some(bounds) = clip {
             let tl = crate::world_to_screen(view.camera, bounds.min_x, bounds.min_y);
             let br = crate::world_to_screen(view.camera, bounds.max_x, bounds.max_y);
             ctx.begin_path();
             ctx.rect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+            ctx.clip();
+        }
+        if let Some((bounds, progress)) = scratch {
+            // A second clip narrows the first: inside its scene, and where it is uncovered.
+            ctx.begin_path();
+            let marks = scratch_marks(
+                bounds.max_x - bounds.min_x,
+                bounds.max_y - bounds.min_y,
+                progress,
+            );
+            for mark in marks {
+                let on_screen = mark.map(|[x, y]| {
+                    crate::world_to_screen(view.camera, bounds.min_x + x, bounds.min_y + y)
+                });
+                ctx.move_to(on_screen[0].x, on_screen[0].y);
+                for corner in &on_screen[1..] {
+                    ctx.line_to(corner.x, corner.y);
+                }
+                ctx.close_path();
+            }
             ctx.clip();
         }
         // Faded while the eraser has it marked — or has marked the frame it is in, which
@@ -1487,7 +1519,7 @@ fn paint_elements_faded(
         if let Some(ghost) = view.onion.get(element.id.as_str()) {
             paint_onion(ctx, view, view_transform, element, ghost);
         }
-        if clip.is_some() {
+        if clipped {
             ctx.restore();
             // `restore` put the context's alpha, stroke, fill, dash and font back to what
             // they were before the clip, and the caches still hold what was set inside
@@ -2447,7 +2479,7 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
         // Far larger than the canvas: its outline clipped here, as a shape's is.
         if let Some(deep) = Deep::of(ctx, element) {
             let at_100: Vec<[f64; 2]> = points.iter().map(|p| [p[0] / unit, p[1] / unit]).collect();
-            let outline = crate::freehand::stroke_outline(
+            let (outline, corners) = crate::freehand::stroke_outline_corners(
                 &at_100,
                 element.stroke_width / unit,
                 crate::freehand::THINNING,
@@ -2470,7 +2502,10 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
                 matrix: through_unit,
                 ..deep
             }
-            .fill_outlines(ctx, crate::render::deep::smooth_closed_steps(&outline));
+            .fill_outlines(
+                ctx,
+                crate::render::deep::smooth_closed_steps_cornered(&outline, &corners),
+            );
             // `fill` put the context back to the matrix it was given: the stroke's own
             // is the one everything after this expects.
             let _ = ctx.set_transform(m[0], m[1], m[2], m[3], m[4], m[5]);
@@ -2534,19 +2569,13 @@ fn freehand_path(
     size_scale: f64,
     detail_scale: f64,
 ) -> Option<Path2d> {
-    let (shape, _) =
-        crate::render::path_data::freehand_outline(points, stroke_width, size_scale, detail_scale);
-    if shape.len() < 3 {
-        return None;
-    }
-    // Written as finely as the zoom it is built for can show (`decimals_for`): to
-    // hundredths, a short stroke seen at 100,000% was a staircase of thousand-pixel steps.
-    let level = crate::render::path_data::lod_level(detail_scale * size_scale);
-    Path2d::new_with_path_string(&crate::render::path_data::smooth_closed_outline_at(
-        &shape,
-        crate::render::path_data::decimals_for(level),
-    ))
-    .ok()
+    let data = crate::render::path_data::freehand_path_data(
+        points,
+        stroke_width,
+        size_scale,
+        detail_scale,
+    )?;
+    Path2d::new_with_path_string(&data).ok()
 }
 
 /// Draws a text element.

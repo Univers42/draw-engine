@@ -116,9 +116,16 @@ impl WasmEngine {
     }
 
     /// Shows the scene `frame_id` as it looks `t_ms` after it began. Writes nothing.
+    ///
+    /// `show_ms` is the show's own clock — the time since Play, running through every
+    /// scene and the flights between — and is what a looping motion's phase runs from.
+    /// Left out, the scene's clock is: every motion starts again with its scene.
     #[wasm_bindgen(js_name = setPlayback)]
-    pub fn set_playback(&self, frame_id: &str, t_ms: f64) {
-        self.cell.borrow_mut().engine.set_playback(frame_id, t_ms);
+    pub fn set_playback(&self, frame_id: &str, t_ms: f64, show_ms: Option<f64>) {
+        self.cell
+            .borrow_mut()
+            .engine
+            .set_playback_at(frame_id, t_ms, show_ms);
         self.flush();
     }
 

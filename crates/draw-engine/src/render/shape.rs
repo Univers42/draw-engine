@@ -214,6 +214,111 @@ fn scaled(mut drawable: Drawable, s: f64) -> Drawable {
 /// oracle's `simplify(points, 0.75)`.
 const FREEDRAW_FILL_TOLERANCE: f64 = 0.75;
 
+/// The runs of a line between its corners: each begins on a corner and ends on the next,
+/// which is where the one after it begins. A loop — its last point on its first — is
+/// taken round from its first corner, so no run crosses the place the pen happened to
+/// start; an open line's first and last points end a run as a corner does.
+pub fn runs_between_corners(points: &[[f64; 2]], corners: &[bool]) -> Vec<Vec<[f64; 2]>> {
+    let count = points.len();
+    if count < 2 {
+        return Vec::new();
+    }
+    let corner = |index: usize| corners.get(index).copied().unwrap_or(false);
+    let looped = count >= 4 && points[0] == points[count - 1];
+    // A loop's places, once each, starting from its first corner.
+    let (walk, closes): (Vec<usize>, bool) = match (0..count - 1).find(|index| corner(*index)) {
+        Some(first) if looped => (
+            (0..count)
+                .map(|step| (first + step) % (count - 1))
+                .collect(),
+            true,
+        ),
+        _ => ((0..count).collect(), false),
+    };
+    let last = walk.len() - 1;
+    let mut runs: Vec<Vec<[f64; 2]>> = Vec::new();
+    let mut run: Vec<[f64; 2]> = Vec::new();
+    for (step, &index) in walk.iter().enumerate() {
+        run.push(points[index]);
+        let ends = step == last || (step > 0 && corner(index));
+        if ends && run.len() >= 2 {
+            runs.push(std::mem::take(&mut run));
+            if step < last {
+                run.push(points[index]);
+            }
+        }
+    }
+    debug_assert!(
+        !closes
+            || runs.first().and_then(|run| run.first()) == runs.last().and_then(|run| run.last())
+    );
+    runs
+}
+
+/// The fill of a freehand loop that has corners: what `generator::curve` lays for a loop
+/// with none, a run at a time ([`runs_between_corners`]). Each run is a curve through its
+/// own points and nothing of the next one's, so two of them meet **at** the corner and
+/// the colour stays inside the line there.
+///
+/// Rough's own pieces, in rough's own order, from the element's seed: a solid colour is
+/// the softer single-pass curve (`roughness + fillShapeRoughnessGain`) of each run, the
+/// lot merged into one path; a pattern is hatched inside the flattened curves. No line of
+/// its own — the ink is the stroke's outline (`freehand.rs`).
+fn cornered_fill(points: &[[f64; 2]], corners: &[bool], o: Options) -> Option<Drawable> {
+    use draw_rough::points_on_curve::{curve_to_bezier, points_on_bezier_curves};
+    use draw_rough::{renderer, Ctx, FillStyle, OpSet};
+
+    let runs = runs_between_corners(points, corners);
+    if runs.is_empty() {
+        return None;
+    }
+    let mut c = Ctx::new(o);
+    let set = if c.o.fill_style == FillStyle::Solid {
+        c.o.disable_multi_stroke = true;
+        c.o.roughness = if o.roughness != 0.0 {
+            o.roughness + o.fill_shape_roughness_gain
+        } else {
+            0.0
+        };
+        // One path, merged as rough merges the passes of a shape it fills (`_mergedShape`):
+        // every move after the first is dropped, so a run goes on from where the one
+        // before it ended. Rough begins each run a little off the corner the last one
+        // ended a little off — two strays of one point — and joined by a line instead,
+        // both strays would be corners of the colour, and it would spill past the line
+        // twice as often.
+        let mut ops: Vec<Op> = Vec::new();
+        for run in &runs {
+            for op in renderer::curve(run, &mut c).ops {
+                if ops.is_empty() || !matches!(op, Op::Move(_)) {
+                    ops.push(op);
+                }
+            }
+        }
+        OpSet {
+            kind: OpSetKind::FillPath,
+            ops,
+        }
+    } else {
+        let flatness = Some((1.0 + c.o.roughness) / 2.0);
+        let mut polygon: Vec<[f64; 2]> = Vec::new();
+        for run in &runs {
+            let flat = if run.len() >= 3 {
+                points_on_bezier_curves(&curve_to_bezier(run, 0.0), 10.0, flatness)
+            } else {
+                run.clone()
+            };
+            // Where one run ends the next begins: once.
+            let skip = usize::from(polygon.last() == flat.first());
+            polygon.extend(flat.into_iter().skip(skip));
+        }
+        draw_rough::fillers::pattern_fill_polygons(&[polygon], &mut c)
+    };
+    (!set.ops.is_empty()).then(|| Drawable {
+        shape: "curve",
+        sets: vec![set],
+    })
+}
+
 fn unit_drawable(element: &DrawElement) -> Option<Drawable> {
     // Absolute: a negative extent means the element is mirrored on that axis, and the
     // mirror is a sign in the painter's transform, not a different shape. Generating from
@@ -303,12 +408,26 @@ fn unit_drawable(element: &DrawElement) -> Option<Drawable> {
             if !o.filled {
                 return None;
             }
-            let points = crate::render::path_data::simplify(
-                element.points.as_deref().unwrap_or(&[]),
+            // **Where ours departs from the oracle: a corner is kept.** A curve through
+            // the simplified points bulges past the ink at every corner of a loop made of
+            // straight runs — a house, a door — because the simplifying leaves little
+            // but the corners and a spline rounds each off by as much as its neighbours
+            // are far. So the points the line turns a corner at (`freehand::corners`,
+            // the same ones its ink keeps) are never simplified away, and the fill is
+            // laid along one curve for each run between two of them, meeting at the
+            // corner (`cornered_fill`). A loop with no corner is the oracle's, untouched.
+            let samples = element.points.as_deref().unwrap_or(&[]);
+            let corners = crate::freehand::corners(samples);
+            let (points, corners) = crate::render::path_data::simplify_keeping(
+                samples,
                 FREEDRAW_FILL_TOLERANCE,
+                &corners,
             );
             if points.len() < 3 {
                 return None;
+            }
+            if corners.contains(&true) {
+                return cornered_fill(&points, &corners, o);
             }
             let mut fill = generator::curve(&points, o);
             fill.sets.retain(|set| set.kind != OpSetKind::Path);

@@ -910,3 +910,116 @@ fn the_new_entrances_are_written_by_their_names_and_set_like_the_others() {
     );
     assert_close(engine.scene_plan()[0].draw_ms, DROP_MS);
 }
+
+// Scratch: a thing whole from the first moment and covered, uncovered by a scribble
+// (`docs/reference/playback.md` › "Scratched out"). What is uncovered at a moment is
+// `render/reveal.rs` › `scratch_marks`, in `ci_reveal.rs`.
+
+#[test]
+fn a_scratched_thing_takes_700_ms_whatever_it_is() {
+    assert_close(SCRATCH_MS, 700.0);
+    // A stroke of any length and a text of any: it is uncovered, not traced.
+    let mut words = text_at(0.0, 0.0, 300.0, 40.0);
+    words.text = Some("a very long line of words indeed".into());
+    for element in [
+        inside(box_at(0.0, 0.0, 100.0, 80.0), "a"),
+        stroke("a", 5000.0),
+        inside(words, "a"),
+    ] {
+        let elements = [
+            scene_frame(),
+            entering(element.clone(), entering_by(EnterKind::Scratch)),
+            inside(box_at(200.0, 0.0, 100.0, 80.0), "next"),
+        ];
+        let cues = scene_cues(elements.iter(), FRAME);
+        let a = cue(&cues, "a");
+        assert_eq!(a.kind, EnterKind::Scratch);
+        assert_close(a.start, 0.0);
+        assert_close(a.end, 700.0);
+        assert_close(cue(&cues, "next").start, 700.0 + CUE_GAP_MS);
+        // Part-way it is part-way, and it is a scratch that is under way.
+        let reveal = reveal_at(&cues, 350.0);
+        assert_close(reveal["a"].progress, 0.5);
+        assert_eq!(reveal["a"].kind, EnterKind::Scratch);
+
+        for (speed, factor) in [
+            (EnterSpeed::Slow, SLOW_FACTOR),
+            (EnterSpeed::Fast, FAST_FACTOR),
+        ] {
+            let paced = Entrance {
+                kind: Some(EnterKind::Scratch),
+                speed: Some(speed),
+                ..Entrance::default()
+            };
+            let elements = [scene_frame(), entering(element.clone(), paced)];
+            assert_close(
+                cues_end(&scene_cues(elements.iter(), FRAME)),
+                700.0 * factor,
+            );
+        }
+    }
+}
+
+/// A group that is scratched out is uncovered as one: every member, and a label on one,
+/// over the same moment — as a group that slides or grows goes together.
+#[test]
+fn a_group_is_scratched_out_as_one() {
+    let mut sign = grouped("b", 300.0, "card");
+    sign.kind = DrawElementType::Rectangle;
+    sign.points = None;
+    let mut words = text_at(0.0, 0.0, 80.0, 20.0);
+    words.text = Some("Hello".into());
+    words.container_id = Some("b".into());
+    let elements = [
+        scene_frame(),
+        entering(grouped("a", 900.0, "card"), entering_by(EnterKind::Scratch)),
+        sign,
+        inside(words, "words"),
+        grouped("c", 20.0, "card"),
+        inside(box_at(400.0, 0.0, 100.0, 80.0), "next"),
+    ];
+    let cues = scene_cues(elements.iter(), FRAME);
+    for id in ["a", "b", "words", "c"] {
+        let member = cue(&cues, id);
+        assert_eq!(member.kind, EnterKind::Scratch, "{id}");
+        assert_close_msg(member.start, 0.0, id);
+        assert_close_msg(member.end, SCRATCH_MS, id);
+    }
+    assert_close(cue(&cues, "next").start, SCRATCH_MS + CUE_GAP_MS);
+}
+
+/// The word on the wire, and through a scene document and back.
+#[test]
+fn scratch_is_written_as_the_contract_says() {
+    assert_eq!(
+        serde_json::to_value(EnterKind::Scratch).expect("a word"),
+        serde_json::json!("scratch")
+    );
+    let scene = vec![
+        scene_frame(),
+        entering(
+            inside(box_at(0.0, 0.0, 100.0, 80.0), "a"),
+            entering_by(EnterKind::Scratch),
+        ),
+    ];
+    let mut engine = engine_with_scene(scene);
+    let json = engine.export_json();
+    let document: serde_json::Value = serde_json::from_str(&json).expect("a JSON document");
+    assert_eq!(
+        document["elements"][1]["enter"],
+        serde_json::json!({ "kind": "scratch" })
+    );
+    let back = elements_from_json(&json).expect("the document it wrote");
+    assert_eq!(
+        back.iter().find(|el| el.id == "a").expect("a").enter,
+        Some(entering_by(EnterKind::Scratch))
+    );
+    // And the panel's row sets it, as it sets any other.
+    engine.select(vec!["a".into()]);
+    engine.set_entrance(Some(EnterKind::Draw), None, None);
+    engine.set_entrance(Some(EnterKind::Scratch), None, None);
+    assert_eq!(
+        engine.selection_style().enter.expect("a shape").kind,
+        Some(EnterKind::Scratch)
+    );
+}

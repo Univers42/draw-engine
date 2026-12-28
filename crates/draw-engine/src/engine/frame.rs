@@ -67,6 +67,11 @@ pub struct PaintView<'a> {
     /// when its line changes shape. What is not in it is painted as it always is. Empty
     /// unless a scene is playing, and in an export: at rest nothing moves.
     pub motion: std::collections::HashMap<String, crate::scene::motion::Moved>,
+    /// The box each thing being scratched out is uncovered over, in the world, by id
+    /// (`render/reveal.rs` › `scratch_boxes`): its own, or its group's. The painter lays
+    /// the scribble's marks across it and clips the thing to them. Empty unless a scene
+    /// with a scratch entrance under way is playing.
+    pub scratch: std::collections::HashMap<String, WorldBounds>,
     /// What is ghosted under each flipbook cel, by the cel's id: the cel before it, moved
     /// to lie where this one is (`flipbook.rs`). Empty unless the onion skin is on.
     pub onion: std::collections::HashMap<&'a str, super::OnionGhost<'a>>,
@@ -209,6 +214,7 @@ fn without_editor_chrome(view: &mut PaintView<'_>) {
     view.eraser_ring = None;
     view.reveal = no_reveal();
     view.motion = std::collections::HashMap::new();
+    view.scratch = std::collections::HashMap::new();
     view.onion = std::collections::HashMap::new();
 }
 
@@ -651,6 +657,7 @@ impl DrawEngine {
             reveal: &self.reveal,
             reveal_revision: self.reveal_revision,
             motion,
+            scratch: crate::render::reveal::scratch_boxes(self.scene.iter_ordered(), &self.reveal),
             onion: self.onion_ghosts(),
             flowchart_pending,
             selected,

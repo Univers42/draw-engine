@@ -70,20 +70,163 @@ const BRUSH_OVERLAP: f64 = 0.08;
 /// bands reach past the box, and the fill's own shape cuts them to it. Nothing at 0, and
 /// at 1 the whole box is under them.
 pub fn brush_sweeps(width: f64, height: f64, share: f64) -> Vec<[[f64; 2]; 4]> {
+    passes(
+        width,
+        height,
+        share,
+        BRUSH_SWEEPS,
+        BRUSH_SLANT,
+        BRUSH_OVERLAP,
+    )
+}
+
+/// How many passes of the scribble uncover a thing that is scratched out.
+pub const SCRATCH_PASSES: usize = 9;
+/// The slant of a pass, in radians: steeper than the marker's, a hand scratching quickly.
+const SCRATCH_SLANT: f64 = -0.6;
+/// How far a pass reaches over the one beside it, as a share of its width.
+const SCRATCH_OVERLAP: f64 = 0.1;
+
+/// What a scribble has uncovered of a box `width` by `height` at `progress` (0 to 1) of
+/// a scratch entrance: one four-cornered mark a pass, in the box's own coordinates.
+///
+/// [`SCRATCH_PASSES`] slanted passes side by side across the box, the first going out and
+/// the next coming back, each as wide as its share of the box and a little over; the pass
+/// under way reaches as far as it has got. The painter clips the **whole thing** to them —
+/// line, colour and label, all of it there from the first moment and covered — so what a
+/// pass has crossed is at full strength and the rest is paper. Nothing at 0, and at 1 the
+/// whole box is under them.
+pub fn scratch_marks(width: f64, height: f64, progress: f64) -> Vec<[[f64; 2]; 4]> {
+    passes(
+        width,
+        height,
+        progress,
+        SCRATCH_PASSES,
+        SCRATCH_SLANT,
+        SCRATCH_OVERLAP,
+    )
+}
+
+/// How far past its box a scratched thing is uncovered, in drawing units: a line is half
+/// its width outside the box of its points, and a sketched one strays a little further.
+pub const SCRATCH_MARGIN_UNITS: f64 = 6.0;
+
+/// The box each thing being scratched out is uncovered over, in the world, by id: what
+/// [`scratch_marks`] are laid across. Empty when `reveal` holds no scratch.
+///
+/// **A group is uncovered as one**: every member, and the label of each, is given the box
+/// round all of them as they stand, so one scribble crosses the whole drawing — not nine
+/// small ones each crossing a stroke of it. A group is the run of a scene's children that
+/// share their outermost group, the run an entrance is (`scene/playback.rs` ›
+/// `scene_cues`). The box is the one at rest, turned or not, and a little over
+/// ([`SCRATCH_MARGIN_UNITS`] times the largest member's unit, and its widest line), so
+/// the last pass leaves nothing of an edge still covered.
+pub fn scratch_boxes<'a>(
+    ordered: impl Iterator<Item = &'a DrawElement>,
+    reveal: &std::collections::HashMap<String, Reveal>,
+) -> std::collections::HashMap<String, crate::camera::WorldBounds> {
+    use std::collections::HashMap;
+    let mut boxes = HashMap::new();
+    if !reveal.values().any(|at| at.kind == EnterKind::Scratch) {
+        return boxes;
+    }
+    let scratched = |element: &DrawElement| {
+        reveal
+            .get(&element.id)
+            .is_some_and(|at| at.kind == EnterKind::Scratch)
+    };
+    // Each scene's children in array order, and the labels by the shape they are on.
+    let mut scenes: Vec<Vec<&DrawElement>> = Vec::new();
+    let mut scene_of: HashMap<&str, usize> = HashMap::new();
+    let mut labels: HashMap<&str, Vec<&DrawElement>> = HashMap::new();
+    for element in ordered.filter(|element| !element.is_deleted) {
+        let Some(frame) = element.frame_id.as_deref() else {
+            continue;
+        };
+        if let Some(shape) = element.container_id.as_deref() {
+            labels.entry(shape).or_default().push(element);
+            continue;
+        }
+        let index = *scene_of.entry(frame).or_insert_with(|| {
+            scenes.push(Vec::new());
+            scenes.len() - 1
+        });
+        scenes[index].push(element);
+    }
+    for own in &scenes {
+        let mut at = 0;
+        while at < own.len() {
+            let end = crate::scene::playback::unit_end(own, at);
+            let unit = &own[at..end];
+            at = end;
+            let all: Vec<&DrawElement> = unit
+                .iter()
+                .copied()
+                .chain(
+                    unit.iter()
+                        .filter_map(|member| labels.get(member.id.as_str()))
+                        .flatten()
+                        .copied(),
+                )
+                .collect();
+            if !all.iter().any(|member| scratched(member)) {
+                continue;
+            }
+            let mut bounds: Option<crate::camera::WorldBounds> = None;
+            let mut margin = 0.0_f64;
+            for member in &all {
+                let b = crate::scene::element_rotated_bounds(member);
+                bounds = Some(bounds.map_or(b, |a| crate::camera::WorldBounds {
+                    min_x: a.min_x.min(b.min_x),
+                    min_y: a.min_y.min(b.min_y),
+                    max_x: a.max_x.max(b.max_x),
+                    max_y: a.max_y.max(b.max_y),
+                }));
+                margin = margin.max(SCRATCH_MARGIN_UNITS * unit_of(member) + member.stroke_width);
+            }
+            let Some(bounds) = bounds else {
+                continue;
+            };
+            let padded = crate::camera::WorldBounds {
+                min_x: bounds.min_x - margin,
+                min_y: bounds.min_y - margin,
+                max_x: bounds.max_x + margin,
+                max_y: bounds.max_y + margin,
+            };
+            for member in all {
+                boxes.insert(member.id.clone(), padded);
+            }
+        }
+    }
+    boxes
+}
+
+/// `count` slanted bands side by side across a box `width` by `height`, the first `share`
+/// (0 to 1) of them gone over: the first going out and the next coming back, the one
+/// under way as far as it has got. One four-cornered band each, in the box's own
+/// coordinates. What a marker's sweeps and a scribble's passes both are.
+fn passes(
+    width: f64,
+    height: f64,
+    share: f64,
+    count: usize,
+    slant: f64,
+    overlap: f64,
+) -> Vec<[[f64; 2]; 4]> {
     let share = share.clamp(0.0, 1.0);
     if !(width > 0.0 && height > 0.0 && share > 0.0) {
         return Vec::new();
     }
-    let (sin, cos) = BRUSH_SLANT.sin_cos();
+    let (sin, cos) = slant.sin_cos();
     let (cx, cy) = (width / 2.0, height / 2.0);
     // The box's reach along a sweep and across it, from its middle.
     let along = (cx * cos).abs() + (cy * sin).abs();
     let across = (cx * sin).abs() + (cy * cos).abs();
     #[allow(clippy::cast_precision_loss)]
-    let sweeps = BRUSH_SWEEPS as f64;
+    let sweeps = count as f64;
     let band = 2.0 * across / sweeps;
     let done = share * sweeps;
-    (0..BRUSH_SWEEPS)
+    (0..count)
         .filter_map(|k| {
             #[allow(clippy::cast_precision_loss)]
             let k_f = k as f64;
@@ -91,8 +234,8 @@ pub fn brush_sweeps(width: f64, height: f64, share: f64) -> Vec<[[f64; 2]; 4]> {
             if part <= 0.0 {
                 return None;
             }
-            let v0 = -across + k_f * band - band * BRUSH_OVERLAP;
-            let v1 = -across + (k_f + 1.0) * band + band * BRUSH_OVERLAP;
+            let v0 = -across + k_f * band - band * overlap;
+            let v1 = -across + (k_f + 1.0) * band + band * overlap;
             let reach = 2.0 * along * part;
             let (u0, u1) = if k % 2 == 0 {
                 (-along, -along + reach)
@@ -197,7 +340,8 @@ impl Arrival {
 /// - **Grow**: in its place, at [`grow_scale`] of its size about its base.
 ///
 /// [`Arrival::IN_PLACE`] at 1 for every kind, and at any moment for the kinds that do not
-/// move a thing: a tracing, a fade and a pop are the painter's own (`entrance_look`).
+/// move a thing: a tracing, a fade and a pop are the painter's own (`entrance_look`), and
+/// a scratched thing stands where it rests under its cover ([`scratch_marks`]).
 pub fn arrival(kind: EnterKind, progress: f64, height: f64, unit: f64) -> Arrival {
     let progress = progress.clamp(0.0, 1.0);
     let left = 1.0 - ease_out(progress);
@@ -219,7 +363,11 @@ pub fn arrival(kind: EnterKind, progress: f64, height: f64, unit: f64) -> Arriva
             scale: grow_scale(progress),
             ..Arrival::IN_PLACE
         },
-        EnterKind::Draw | EnterKind::Fade | EnterKind::Pop | EnterKind::None => Arrival::IN_PLACE,
+        EnterKind::Draw
+        | EnterKind::Fade
+        | EnterKind::Pop
+        | EnterKind::Scratch
+        | EnterKind::None => Arrival::IN_PLACE,
     }
 }
 

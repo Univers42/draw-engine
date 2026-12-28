@@ -65,10 +65,14 @@ pub enum MotionKind {
     Pulse,
     /// The line boil of hand-drawn film. On anything that is not a line, nothing.
     Boil,
+    /// A mouth: it shuts and opens along its own upright, in bursts, as someone speaking.
+    Talk,
+    /// An eye: open, and shut for a moment every few seconds.
+    Blink,
 }
 
 /// Every kind, in the order the panel offers them.
-pub const MOTION_KINDS: [MotionKind; 10] = [
+pub const MOTION_KINDS: [MotionKind; 12] = [
     MotionKind::Sway,
     MotionKind::Bob,
     MotionKind::Drift,
@@ -79,6 +83,8 @@ pub const MOTION_KINDS: [MotionKind; 10] = [
     MotionKind::Spin,
     MotionKind::Pulse,
     MotionKind::Boil,
+    MotionKind::Talk,
+    MotionKind::Blink,
 ];
 
 /// How much a thing moves.
@@ -99,7 +105,7 @@ pub const MAX_MOTIONS: usize = 3;
 
 /// One motion of an element. Only the kind has to be said; every other field is optional
 /// and absent means the default, as an [`Entrance`](super::playback::Entrance)'s are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Motion {
     pub kind: MotionKind,
@@ -111,6 +117,11 @@ pub struct Motion {
     /// The whole group moves as one body, rather than this element by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub together: Option<bool>,
+    /// How far into its cycle it already is when the clock starts, as a share of one
+    /// cycle from 0 to 1 ([`cycle_ms`]): two legs with the same swing, one of them half a
+    /// cycle on, step. Absent is 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<f64>,
 }
 
 impl Motion {
@@ -121,6 +132,16 @@ impl Motion {
             speed: None,
             amount: None,
             together: None,
+            offset: None,
+        }
+    }
+
+    /// How far into its cycle it starts, from 0 to 1. What is not a number, and what is
+    /// outside that, is read as the nearest that is.
+    pub fn offset(&self) -> f64 {
+        match self.offset {
+            Some(offset) if offset.is_finite() => offset.clamp(0.0, 1.0),
+            _ => 0.0,
         }
     }
 
@@ -145,6 +166,7 @@ impl Motion {
             speed: self.speed.filter(|speed| *speed != EnterSpeed::Normal),
             amount: self.amount.filter(|amount| *amount != MotionAmount::Normal),
             together: self.together.filter(|together| *together),
+            offset: Some(self.offset()).filter(|offset| *offset != 0.0),
         }
     }
 }
@@ -207,6 +229,23 @@ pub const BOIL_UNITS: ByAmount = [0.5, 1.0, 2.0];
 pub const BOIL_SET_MS: f64 = 150.0;
 /// How many sets a boil cycles through, as a line traced three times over is.
 pub const BOIL_SETS: u32 = 3;
+/// How much of its height a talking mouth loses when it is widest open in the telling:
+/// `scale_y = 1 − share`.
+pub const TALK_SHARE: ByAmount = [0.35, 0.6, 0.8];
+/// One syllable: shut, open and shut again.
+pub const TALK_MS: f64 = 170.0;
+/// How many syllables are said, or left unsaid, together: a burst.
+pub const TALK_BURST: f64 = 3.0;
+/// Of every [`TALK_OUT_OF`] bursts, about this many are said and the rest are a pause.
+pub const TALK_SAID: u32 = 5;
+pub const TALK_OUT_OF: u32 = 7;
+/// From one blink to the next.
+pub const BLINK_MS: f64 = 3600.0;
+/// How long the eye takes to shut and open again: the end of each cycle. The same at
+/// every speed — a slow blinker blinks seldom, not slowly.
+pub const BLINK_SHUT_MS: f64 = 160.0;
+/// What is left of an eye's height when it is shut.
+pub const BLINK_SHUT: f64 = 0.08;
 /// How much later the tip of a bent stroke is than its joint, in radians of the swing.
 pub const BEND_LAG: f64 = 0.9;
 /// How the turning grows from the joint to the tip: under 1, so the stroke is already
@@ -227,6 +266,8 @@ pub fn cycle_ms(kind: MotionKind) -> f64 {
         MotionKind::Spin => SPIN_MS,
         MotionKind::Pulse => PULSE_MS,
         MotionKind::Boil => BOIL_SET_MS,
+        MotionKind::Talk => TALK_MS,
+        MotionKind::Blink => BLINK_MS,
     }
 }
 
@@ -236,6 +277,10 @@ pub fn cycle_ms(kind: MotionKind) -> f64 {
 /// on a line. A wave with no line to travel along is a bob in every way, its clock too
 /// ([`stiff`]) — it is back after a bob's 1,400 ms and not after this. Ask for the period
 /// of what it is made into.
+///
+/// **A mouth that talks is never back exactly**: it is shut again after every syllable,
+/// which is the cycle this gives for it, but which bursts it says is a hash of its seed
+/// and never comes round ([`talk_said`]).
 pub fn period_ms(motion: &Motion) -> f64 {
     let cycles = match motion.kind {
         MotionKind::Dance => 2.0,
@@ -245,11 +290,12 @@ pub fn period_ms(motion: &Motion) -> f64 {
     cycle_ms(motion.kind) * cycles * speed_factor(motion.speed())
 }
 
-/// How many cycles of `motion` have gone by at `t_ms` of the scene's clock. The phase runs
-/// from the scene's start and not from the element's arrival, so two things with the same
-/// motion move together.
+/// How many cycles of `motion` have gone by at `t_ms` of the clock, with the share of one
+/// it was told to start at ([`Motion::offset`]). The phase runs from the clock's start and
+/// not from the element's arrival, so two things with the same motion move together — and
+/// two with the same motion and half a cycle between them step.
 fn turns(motion: &Motion, t_ms: f64) -> f64 {
-    t_ms / (cycle_ms(motion.kind) * speed_factor(motion.speed()))
+    t_ms / (cycle_ms(motion.kind) * speed_factor(motion.speed())) + motion.offset()
 }
 
 /// How long a thing takes to take its motion up once it has arrived, in milliseconds.
@@ -358,6 +404,10 @@ pub struct Body {
     /// reaches to the right of its joint, or hangs from its top — and -1 when it reaches
     /// to the left. Only a flap reads it: a flap is quicker one way than the other.
     pub side: f64,
+    /// What its chance is drawn from: the element's seed, and for a group its first
+    /// member's. Only a mouth that talks reads it ([`talk_said`]): which bursts it says
+    /// is the same every time it is played.
+    pub seed: u32,
 }
 
 /// The point of `points` farthest from the first: the tip of a limb, wherever along the
@@ -395,6 +445,7 @@ impl Body {
             angle: element.angle,
             joint,
             side,
+            seed: element.seed,
         }
     }
 
@@ -422,6 +473,7 @@ impl Body {
             angle: 0.0,
             joint: None,
             side: 1.0,
+            seed: first.seed,
         })
     }
 
@@ -470,6 +522,59 @@ pub fn flap_beat(turns: f64) -> f64 {
     } else {
         (PI * (phase - FLAP_DOWN_SHARE) / (1.0 - FLAP_DOWN_SHARE)).cos()
     }
+}
+
+/// Whether a talking mouth says burst `burst` — a run of [`TALK_BURST`] syllables — or
+/// keeps shut through it: about [`TALK_SAID`] bursts in every [`TALK_OUT_OF`], by a hash
+/// of `seed` and the burst. So it speaks and pauses as speech does, and the same mouth
+/// says the same bursts every time it is played.
+pub fn talk_said(seed: u32, burst: i64) -> bool {
+    // Only a hash is made of it: which bits of a far-off burst are kept does not matter.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let burst = burst as u32;
+    let mut hash = seed ^ burst.wrapping_add(1).wrapping_mul(0x9e37_79b9);
+    hash ^= hash >> 16;
+    hash = hash.wrapping_mul(0x7feb_352d);
+    hash ^= hash >> 15;
+    hash = hash.wrapping_mul(0x846c_a68b);
+    hash ^= hash >> 16;
+    hash % TALK_OUT_OF < TALK_SAID
+}
+
+/// How far open a talking mouth is at `turns` syllables, from 0 to 1:
+/// `|sin(π·turns)|` through a burst that is said ([`talk_said`]) and 0 through one that
+/// is not. Shut at every whole syllable, so a pause begins and ends on a shut mouth.
+pub fn talk_open(seed: u32, turns: f64) -> f64 {
+    // Whole bursts, far inside what the integer holds for any clock a show has.
+    #[allow(clippy::cast_possible_truncation)]
+    let burst = (turns / TALK_BURST).floor() as i64;
+    if talk_said(seed, burst) {
+        (PI * turns).sin().abs()
+    } else {
+        0.0
+    }
+}
+
+/// How far shut a blinking eye is at `turns` cycles of `cycle` milliseconds each, from 0
+/// (open) to 1 (shut): nothing but for the last [`BLINK_SHUT_MS`] of each cycle, where it
+/// goes to 1 and back along half a sine.
+pub fn blink_shut(turns: f64, cycle: f64) -> f64 {
+    let into = turns.rem_euclid(1.0) * cycle - (cycle - BLINK_SHUT_MS);
+    if into <= 0.0 {
+        0.0
+    } else {
+        (PI * into / BLINK_SHUT_MS).sin().max(0.0)
+    }
+}
+
+/// A body made `share` as tall along its own upright, about the middle of its box, and
+/// as wide as it was: a mouth, an eye.
+fn shut_about_centre(body: &Body, share: f64) -> [f64; 6] {
+    let flat = [1.0, 0.0, 0.0, share, 0.0, 0.0];
+    about(
+        body.centre(),
+        mul(mul(turn(body.angle), flat), turn(-body.angle)),
+    )
 }
 
 /// How far through its turning a swing or a flap is at `turns` cycles, from -1 to 1.
@@ -585,6 +690,15 @@ fn rigid(motion: &Motion, body: &Body, unit: f64, t_ms: f64, taken: f64) -> [f64
             // it stands; then lifted.
             let stood = mul(mul(turn(body.angle + tilt), squash), turn(-body.angle));
             mul(shift(0.0, -hop), about(body.base(), stood))
+        }
+        MotionKind::Talk => {
+            let open = talk_open(body.seed, cycles) * taken;
+            shut_about_centre(body, 1.0 - at(TALK_SHARE, amount) * open)
+        }
+        MotionKind::Blink => {
+            let cycle = cycle_ms(MotionKind::Blink) * speed_factor(motion.speed());
+            let shut = blink_shut(cycles, cycle) * taken;
+            shut_about_centre(body, 1.0 - (1.0 - BLINK_SHUT) * shut)
         }
     }
 }

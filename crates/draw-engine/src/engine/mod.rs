@@ -299,9 +299,13 @@ pub struct DrawEngine {
     /// is being played all the same.
     playing: bool,
     /// The scene being played, and the moment of it on screen: the `t_ms` of the last
-    /// `set_playback`. What a motion's phase runs from (`scene/motion.rs`), and session
+    /// `set_playback`. What has been drawn and who has arrived are told by it; session
     /// state like the rest of playback.
     playback_frame: Option<String>,
+    scene_clock: f64,
+    /// The show's clock: what a motion's phase runs from (`scene/motion.rs`). The time
+    /// since the show began when the host says it (`set_playback_at`), and the scene's
+    /// own clock when it does not.
     motion_clock: f64,
     /// Whether anything on screen moves at that moment.
     moving: bool,
@@ -456,6 +460,7 @@ impl DrawEngine {
             reveal_revision: 0,
             playing: false,
             playback_frame: None,
+            scene_clock: 0.0,
             motion_clock: 0.0,
             moving: false,
             motion_shown: HashMap::new(),

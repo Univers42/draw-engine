@@ -430,6 +430,11 @@ fn a_period_later_it_is_where_it_began() {
     let b = crate_box();
     let t = 137.0;
     for kind in MOTION_KINDS {
+        // A mouth is shut again after each syllable but never says the same bursts over,
+        // and an eye is open through nearly all of its cycle: each has its own test below.
+        if matches!(kind, MotionKind::Talk | MotionKind::Blink) {
+            continue;
+        }
         for speed in [EnterSpeed::Slow, EnterSpeed::Normal, EnterSpeed::Fast] {
             let motion = paced(kind, speed);
             for element in [&arm, &b] {
@@ -1704,6 +1709,7 @@ fn a_motion_is_written_as_the_contract_says_and_never_for_a_still_element() {
         speed: Some(EnterSpeed::Fast),
         amount: Some(MotionAmount::Big),
         together: Some(true),
+        offset: None,
     };
     let scene = vec![
         scene_frame(),
@@ -1754,7 +1760,10 @@ fn a_motion_is_written_as_the_contract_says_and_never_for_a_still_element() {
         .collect();
     assert_eq!(
         words,
-        ["sway", "bob", "drift", "wave", "swing", "flap", "dance", "spin", "pulse", "boil"]
+        [
+            "sway", "bob", "drift", "wave", "swing", "flap", "dance", "spin", "pulse", "boil",
+            "talk", "blink"
+        ]
     );
     let words: Vec<String> = MOTION_AMOUNTS
         .iter()
@@ -1802,6 +1811,7 @@ fn a_motion_is_set_on_the_selection_as_one_step_and_a_default_is_not_stored() {
         speed: Some(EnterSpeed::Slow),
         amount: Some(MotionAmount::Big),
         together: None,
+        offset: None,
     };
     assert_eq!(motion_of(&engine, "a"), Some(vec![slow_big_sway]));
     assert_eq!(motion_of(&engine, "b"), Some(vec![slow_big_sway]));
@@ -1832,6 +1842,7 @@ fn a_motion_is_set_on_the_selection_as_one_step_and_a_default_is_not_stored() {
             speed: Some(EnterSpeed::Slow),
             amount: Some(MotionAmount::Big),
             together: Some(true),
+            offset: None,
         }])
     );
     assert_eq!(
@@ -1934,6 +1945,25 @@ fn setting_a_motion_replaces_a_scripts_list_and_a_mixed_selection_reads_as_mixed
 
 // ---- Taking a motion up ---------------------------------------------------------------
 
+/// A moment of the clock at which `kind` has `element` somewhere other than at rest. Any
+/// moment does for most; an eye is open but for the end of each cycle, and a mouth is
+/// shut through the bursts it does not say.
+fn a_moment_it_moves(kind: MotionKind, element: &DrawElement) -> f64 {
+    match kind {
+        MotionKind::Blink => BLINK_MS - BLINK_SHUT_MS / 2.0,
+        MotionKind::Talk => {
+            let burst = (0..64)
+                .find(|burst| talk_said(element.seed, *burst))
+                .expect("a mouth that says something in its first sixty-four bursts");
+            // Half-way through the first syllable of it: wide open.
+            #[allow(clippy::cast_precision_loss)]
+            let syllables = burst as f64 * TALK_BURST + 0.5;
+            syllables * TALK_MS
+        }
+        _ => 777.0,
+    }
+}
+
 /// A thing does not snap into its motion: the moment it arrives it is where it was drawn,
 /// whatever the clock says, and it takes the motion up over [`SETTLE_MS`].
 #[test]
@@ -1951,7 +1981,7 @@ fn a_thing_takes_its_motion_up_and_does_not_snap_into_it() {
                 moving(inside(element.clone(), "a"), &[Motion::new(kind)]),
             ];
             // No motion is at rest at this moment of the clock.
-            let t = 777.0;
+            let t = a_moment_it_moves(kind, element);
             let full = scene_motion(scene.iter(), |_| true, t);
             let Some(whole) = full.get("a") else {
                 // A boil on a thing with no line: nothing to take up.
@@ -2105,4 +2135,469 @@ fn a_group_takes_its_motion_up_from_when_the_last_of_it_arrived() {
     let at = scene_motion_since(scene.iter(), since, t);
     assert_matrix(at["body"].matrix, shifted(0.0, -3.0), "the body");
     assert_matrix(at["wing"].matrix, shifted(0.0, -3.0), "the wing");
+}
+
+// Offset, talk and blink: what two legs, a mouth and an eye need
+// (`docs/reference/motion.md` › "On the other beat", "A mouth and an eye").
+
+fn on_beat(kind: MotionKind, offset: f64) -> Motion {
+    Motion {
+        offset: Some(offset),
+        ..Motion::new(kind)
+    }
+}
+
+/// An offset is a share of the motion's cycle it is already through when the clock
+/// starts: `turns(motion, t) + offset`.
+#[test]
+fn an_offset_starts_a_motion_that_share_of_its_cycle_on() {
+    let arm = limb(300.0, 120.0, 80.0, 9);
+    let b = crate_box();
+    let t = 137.0;
+    for kind in MOTION_KINDS {
+        for speed in [EnterSpeed::Slow, EnterSpeed::Normal, EnterSpeed::Fast] {
+            let plain = paced(kind, speed);
+            for share in [0.25, 0.5, 1.0] {
+                let ahead = Motion {
+                    offset: Some(share),
+                    ..plain
+                };
+                for element in [&arm, &b] {
+                    // A share of the cycle of what the motion is **made into**: a wave
+                    // with no line to travel along is a bob, on the bob's clock.
+                    let made_into = if element.points.is_none() {
+                        stiff(&plain).map_or(kind, |instead| instead.kind)
+                    } else {
+                        kind
+                    };
+                    let cycle = cycle_ms(made_into) * speed_factor(speed);
+                    let why = format!("{kind:?} {speed:?}, {share} of a cycle on");
+                    let now = moved(&moving(element.clone(), &[ahead]), None, t);
+                    let later = moved(&moving(element.clone(), &[plain]), None, t + share * cycle);
+                    assert_matrix(now.matrix, later.matrix, &why);
+                    match (&now.points, &later.points) {
+                        (Some(now), Some(later)) => {
+                            for (a, b) in now.iter().zip(later) {
+                                assert_at(*a, *b, &why);
+                            }
+                        }
+                        (None, None) => {}
+                        _ => panic!("{why}: bent with the offset and not without"),
+                    }
+                }
+            }
+        }
+    }
+
+    // Two legs with the same swing, one of them half a cycle on, step: where one is
+    // forward the other is as far back. A stick, so it swings stiffly about its top.
+    let leg = limb(100.0, 200.0, 80.0, 2);
+    let hip = [100.0, 200.0];
+    let quarter = SWING_MS / 4.0;
+    assert_matrix(
+        matrix_of(&leg, Motion::new(MotionKind::Swing), quarter),
+        turned_about(hip, 20.0),
+        "the leg on the beat",
+    );
+    assert_matrix(
+        matrix_of(&leg, on_beat(MotionKind::Swing, 0.5), quarter),
+        turned_about(hip, -20.0),
+        "the leg on the other beat",
+    );
+    // A quarter of a cycle on, a bob starts at the top of its rise.
+    assert_matrix(
+        matrix_of(&b, on_beat(MotionKind::Bob, 0.25), 0.0),
+        shifted(0.0, -6.0),
+        "a bob a quarter on",
+    );
+
+    // What is not a share of a cycle is read as the nearest that is, and nothing said is 0.
+    assert_close(Motion::new(MotionKind::Bob).offset(), 0.0);
+    assert_close(on_beat(MotionKind::Bob, 0.5).offset(), 0.5);
+    assert_close(on_beat(MotionKind::Bob, 7.0).offset(), 1.0);
+    assert_close(on_beat(MotionKind::Bob, -3.0).offset(), 0.0);
+    assert_close(on_beat(MotionKind::Bob, f64::NAN).offset(), 0.0);
+}
+
+/// A default is never stored: an offset of nothing is not written, and one that is said
+/// is written as the contract has it and read back.
+#[test]
+fn an_offset_is_written_when_it_is_said_and_never_as_nothing() {
+    assert_eq!(on_beat(MotionKind::Swing, 0.0).normalized().offset, None);
+    assert_eq!(
+        on_beat(MotionKind::Swing, 0.5).normalized().offset,
+        Some(0.5)
+    );
+    assert_eq!(
+        on_beat(MotionKind::Swing, 7.0).normalized().offset,
+        Some(1.0)
+    );
+    assert_eq!(
+        on_beat(MotionKind::Swing, f64::NAN).normalized().offset,
+        None
+    );
+
+    let scene = vec![
+        scene_frame(),
+        moving(
+            inside(box_at(0.0, 0.0, 100.0, 80.0), "a"),
+            &[
+                on_beat(MotionKind::Swing, 0.5),
+                Motion::new(MotionKind::Blink),
+            ],
+        ),
+    ];
+    let json = engine_with_scene(scene).export_json();
+    let document: serde_json::Value = serde_json::from_str(&json).expect("a JSON document");
+    let written = document["elements"]
+        .as_array()
+        .expect("elements")
+        .iter()
+        .find(|element| element["id"] == "a")
+        .expect("the element")
+        .clone();
+    assert_eq!(
+        written["motion"],
+        serde_json::json!([{ "kind": "swing", "offset": 0.5 }, { "kind": "blink" }])
+    );
+    assert_eq!(json.matches("\"offset\":").count(), 1, "{json}");
+    let back = elements_from_json(&json).expect("the document it wrote");
+    let a = back.iter().find(|el| el.id == "a").expect("a");
+    assert_eq!(
+        a.motion,
+        Some(vec![
+            on_beat(MotionKind::Swing, 0.5),
+            Motion::new(MotionKind::Blink)
+        ])
+    );
+}
+
+/// The panel's rows set a kind, a pace, an amount: none of them says the beat, and none
+/// of them takes it away.
+#[test]
+fn setting_a_motion_keeps_the_beat_it_was_on() {
+    let scene = vec![
+        scene_frame(),
+        moving(
+            inside(box_at(0.0, 0.0, 100.0, 80.0), "leg"),
+            &[on_beat(MotionKind::Swing, 0.5)],
+        ),
+        inside(box_at(200.0, 0.0, 100.0, 80.0), "other"),
+    ];
+    let mut engine = engine_with_scene(scene);
+    engine.select(vec!["leg".into(), "other".into()]);
+    engine.set_motion(Some(MotionKind::Flap), Some(EnterSpeed::Fast), None, None);
+    assert_eq!(
+        motion_of(&engine, "leg"),
+        Some(vec![Motion {
+            speed: Some(EnterSpeed::Fast),
+            ..on_beat(MotionKind::Flap, 0.5)
+        }]),
+        "the leg is still on the other beat"
+    );
+    assert_eq!(
+        motion_of(&engine, "other"),
+        Some(vec![paced(MotionKind::Flap, EnterSpeed::Fast)]),
+        "and what had none is given none"
+    );
+    // Taking the motion away takes its beat with it.
+    engine.set_motion(None, None, None, None);
+    assert_eq!(motion_of(&engine, "leg"), None);
+}
+
+/// The first burst a mouth with this seed says, and the first it does not.
+fn bursts_of(seed: u32) -> (f64, f64) {
+    let said = (0..64)
+        .find(|burst| talk_said(seed, *burst))
+        .expect("it says something");
+    let unsaid = (0..64)
+        .find(|burst| !talk_said(seed, *burst))
+        .expect("it pauses somewhere");
+    #[allow(clippy::cast_precision_loss)]
+    (said as f64, unsaid as f64)
+}
+
+/// `talk`: a mouth. `scale_y = 1 − A·|sin(π·turns)|` about the middle of its box through
+/// a burst it says, and shut — as drawn — through one it does not.
+#[test]
+fn a_mouth_opens_and_shuts_a_syllable_at_a_time_in_bursts() {
+    use MotionAmount::{Big, Normal, Small};
+    let mut mouth = crate_box();
+    mouth.seed = 20_240_611;
+    let (said, unsaid) = bursts_of(mouth.seed);
+    let syllable = |burst: f64, into: f64| (burst * TALK_BURST + into) * TALK_MS;
+    assert_close(TALK_MS, 170.0);
+    assert_close(cycle_ms(MotionKind::Talk), 170.0);
+    assert_close(period_ms(&Motion::new(MotionKind::Talk)), 170.0);
+
+    // Half-way through a syllable it is as far as it goes: 35%, 60%, 80% of its height
+    // gone, about its middle, and as wide as it was.
+    for (amount, share) in [(Small, 0.35), (Normal, 0.6), (Big, 0.8)] {
+        assert_matrix(
+            matrix_of(&mouth, sized(MotionKind::Talk, amount), syllable(said, 0.5)),
+            scaled_about(CENTRE, 1.0, 1.0 - share),
+            format!("a mouth talking {amount:?}"),
+        );
+    }
+    // A quarter through, `sin(π/4)` of that; and the second and third syllables of the
+    // burst are said like the first.
+    let part = 1.0 - 0.6 * std::f64::consts::FRAC_1_SQRT_2;
+    for into in [0.25, 0.75, 1.25, 2.75] {
+        assert_matrix(
+            matrix_of(&mouth, Motion::new(MotionKind::Talk), syllable(said, into)),
+            scaled_about(CENTRE, 1.0, part),
+            format!("{into} syllables into a burst"),
+        );
+    }
+    // Shut at every whole syllable, so a pause begins and ends on a shut mouth.
+    for whole in 0..24 {
+        assert_matrix(
+            matrix_of(
+                &mouth,
+                Motion::new(MotionKind::Talk),
+                f64::from(whole) * TALK_MS,
+            ),
+            STILL,
+            format!("after {whole} syllables"),
+        );
+    }
+    // And shut all through a burst it does not say.
+    for into in [0.25, 0.5, 1.5, 2.75] {
+        assert_matrix(
+            matrix_of(&mouth, sized(MotionKind::Talk, Big), syllable(unsaid, into)),
+            STILL,
+            format!("{into} syllables into a pause"),
+        );
+    }
+
+    // About five bursts in seven are said, the same ones every time, and another mouth
+    // says others.
+    let count = (0..7000)
+        .filter(|burst| talk_said(mouth.seed, *burst))
+        .count();
+    assert!(
+        (4700..=5300).contains(&count),
+        "{count} bursts of 7000 said: not five in seven"
+    );
+    assert!((0..64).all(|burst| talk_said(mouth.seed, burst) == talk_said(mouth.seed, burst)));
+    assert!(
+        (0..64).any(|burst| talk_said(mouth.seed, burst) != talk_said(mouth.seed + 1, burst)),
+        "two mouths pause at the very same bursts"
+    );
+
+    // Fast is half the syllable: wide open after 42.5 ms of a said burst.
+    assert_matrix(
+        matrix_of(
+            &mouth,
+            paced(MotionKind::Talk, EnterSpeed::Fast),
+            syllable(said, 0.5) * FAST_FACTOR,
+        ),
+        scaled_about(CENTRE, 1.0, 0.4),
+        "a mouth talking fast",
+    );
+
+    // Along its own upright: a mouth on a head turned a quarter round shuts sideways.
+    let mut turned = mouth.clone();
+    turned.angle = std::f64::consts::FRAC_PI_2;
+    assert_matrix(
+        matrix_of(&turned, Motion::new(MotionKind::Talk), syllable(said, 0.5)),
+        scaled_about(CENTRE, 0.4, 1.0),
+        "a mouth turned a quarter round",
+    );
+
+    // Stiff on anything: a stroke's points are not moved, and it is something to a group.
+    let mut line = limb(100.0, 200.0, 80.0, 9);
+    line.seed = mouth.seed;
+    let talking = moved(
+        &moving(line, &[Motion::new(MotionKind::Talk)]),
+        None,
+        syllable(said, 0.5),
+    );
+    assert!(talking.points.is_none(), "a talking line keeps its shape");
+    assert!(!talking.is_still());
+    assert_eq!(
+        stiff(&Motion::new(MotionKind::Talk)),
+        Some(Motion::new(MotionKind::Talk))
+    );
+}
+
+/// `blink`: an eye. As drawn but for the last 160 ms of each 3,600, where it dips to 8%
+/// of its height and back along half a sine.
+#[test]
+fn an_eye_is_open_but_for_the_end_of_each_cycle() {
+    let eye = crate_box();
+    let blink = Motion::new(MotionKind::Blink);
+    assert_close(BLINK_MS, 3600.0);
+    assert_close(BLINK_SHUT_MS, 160.0);
+    assert_close(BLINK_SHUT, 0.08);
+    assert_close(period_ms(&blink), 3600.0);
+
+    for open in [0.0, 1.0, 1000.0, 3439.0, 3440.0, 3600.0, 4000.0] {
+        assert_matrix(
+            matrix_of(&eye, blink, open),
+            STILL,
+            format!("open at {open}"),
+        );
+    }
+    // Shut in the middle of those 160 ms, in every cycle.
+    for cycle in [1.0, 2.0, 5.0] {
+        assert_matrix(
+            matrix_of(&eye, blink, cycle * 3600.0 - 80.0),
+            scaled_about(CENTRE, 1.0, 0.08),
+            format!("shut at the end of cycle {cycle}"),
+        );
+    }
+    // Half a sine: a quarter of the way in, and as far from the end, it is `sin(π/4)` shut.
+    let part = 1.0 - 0.92 * std::f64::consts::FRAC_1_SQRT_2;
+    for t in [3600.0 - 120.0, 3600.0 - 40.0] {
+        assert_matrix(
+            matrix_of(&eye, blink, t),
+            scaled_about(CENTRE, 1.0, part),
+            format!("part shut at {t}"),
+        );
+    }
+    // Amount does nothing: an eye shuts or it does not.
+    for amount in [MotionAmount::Small, MotionAmount::Big] {
+        assert_matrix(
+            matrix_of(&eye, sized(MotionKind::Blink, amount), 3520.0),
+            scaled_about(CENTRE, 1.0, 0.08),
+            format!("{amount:?}"),
+        );
+    }
+    // Slow is a blink less often, not a slower one: every 6,480 ms, and still 160 long.
+    let slow = paced(MotionKind::Blink, EnterSpeed::Slow);
+    assert_close(period_ms(&slow), 6480.0);
+    assert_matrix(matrix_of(&eye, slow, 3520.0), STILL, "slow, at 3520");
+    assert_matrix(matrix_of(&eye, slow, 6480.0 - 170.0), STILL, "slow, before");
+    assert_matrix(
+        matrix_of(&eye, slow, 6480.0 - 80.0),
+        scaled_about(CENTRE, 1.0, 0.08),
+        "slow, shut",
+    );
+    // The eye of a second thing, half a cycle on, blinks at another time.
+    let other = on_beat(MotionKind::Blink, 0.5);
+    assert_matrix(
+        matrix_of(&eye, other, 3520.0),
+        STILL,
+        "the other eye at 3520",
+    );
+    assert_matrix(
+        matrix_of(&eye, other, 1800.0 - 80.0),
+        scaled_about(CENTRE, 1.0, 0.08),
+        "the other eye, shut",
+    );
+    // Stiff on anything.
+    let line = limb(100.0, 200.0, 80.0, 9);
+    let blinking = moved(&moving(line, &[blink]), None, 3520.0);
+    assert!(blinking.points.is_none() && !blinking.is_still());
+}
+
+/// The show's clock (`set_playback_at`): what every loop's phase runs from. The scene's
+/// own clock still says what has been drawn, who has arrived and how long ago.
+#[test]
+fn the_shows_clock_runs_the_loops_and_the_scenes_clock_the_arrivals() {
+    let cloud = moving(
+        entering_none(inside(crate_box(), "cloud")),
+        &[Motion::new(MotionKind::Drift)],
+    );
+    let scene = vec![scene_frame(), cloud.clone()];
+    let mut engine = engine_with_scene(scene);
+    let before = engine.export_json();
+
+    // With no clock of the show's, the scene's is the one: as it always was.
+    let t = 5000.0;
+    engine.set_playback(FRAME, t);
+    assert_close(engine.motion_clock_ms(), t);
+    assert_eq!(engine.motions_now()["cloud"], moved(&cloud, None, t));
+    engine.set_playback_at(FRAME, t, None);
+    assert_close(engine.motion_clock_ms(), t);
+
+    // Told the show's clock, the cloud is where *that* has it — the same moment of the
+    // scene, and another picture.
+    let show = 3.0 * DRIFT_MS + DRIFT_MS / 4.0;
+    engine.take_dirty();
+    engine.set_playback_at(FRAME, t, Some(show));
+    assert_close(engine.motion_clock_ms(), show);
+    assert_matrix(
+        engine.motions_now()["cloud"].matrix,
+        shifted(40.0, 0.0),
+        "a quarter of a drift by the show's clock",
+    );
+    assert_ne!(engine.motions_now()["cloud"], moved(&cloud, None, t));
+    assert!(
+        engine.take_dirty(),
+        "the same scene moment, another picture"
+    );
+    // The same two clocks again are the same picture.
+    engine.set_playback_at(FRAME, t, Some(show));
+    assert!(!engine.take_dirty());
+    // What is not a number is no clock: the scene's is used.
+    engine.set_playback_at(FRAME, t, Some(f64::NAN));
+    assert_close(engine.motion_clock_ms(), t);
+    assert_eq!(engine.export_json(), before, "and nothing was written");
+
+    // The next scene, at its first moment: the cloud of the scene before is still moving,
+    // from where the show's clock has it, and has not gone back to where its drift begins.
+    let mut second = scene_frame();
+    second.id = "second".into();
+    second.x = 2000.0;
+    let mut engine = engine_with_scene(vec![scene_frame(), cloud.clone(), second]);
+    engine.set_playback_at("second", 0.0, Some(show));
+    assert_matrix(
+        engine.motions_now()["cloud"].matrix,
+        shifted(40.0, 0.0),
+        "the cloud of the scene before, as the next one begins",
+    );
+    engine.set_playback("second", 0.0);
+    assert_matrix(
+        engine.motions_now()["cloud"].matrix,
+        STILL,
+        "and with no show clock it starts again",
+    );
+}
+
+fn entering_none(mut element: DrawElement) -> DrawElement {
+    element.enter = Some(Entrance {
+        kind: Some(EnterKind::None),
+        ..Entrance::default()
+    });
+    element
+}
+
+/// An entrance and the taking up of a motion are moments of the **scene**: the show's
+/// clock, however far on, neither draws a thing sooner nor has it moving before it has
+/// taken its motion up.
+#[test]
+fn the_shows_clock_neither_draws_a_thing_nor_takes_its_motion_up() {
+    let bobbing = moving(
+        inside(box_at(0.0, 0.0, 100.0, 80.0), "a"),
+        &[Motion::new(MotionKind::Bob)],
+    );
+    let mut engine = engine_with_scene(vec![scene_frame(), bobbing.clone()]);
+    // A moment of the show at which a bob is at the top of its rise.
+    let show = 70_000.0 + BOB_MS / 4.0;
+
+    // Half-way through being drawn, by the scene's clock: still coming in, and not moving.
+    engine.set_playback_at(FRAME, SHAPE_DRAW_MS / 2.0, Some(show));
+    assert_close(engine.playback_reveal()["a"].progress, 0.5);
+    assert!(engine.motions_now().is_empty(), "not arrived, not moving");
+
+    // The moment it arrives it is exactly where it was drawn, whatever the show's clock.
+    engine.set_playback_at(FRAME, SHAPE_DRAW_MS, Some(show));
+    assert!(!engine.playback_reveal().contains_key("a"), "arrived");
+    assert_matrix(engine.motions_now()["a"].matrix, STILL, "as it arrives");
+    // Half the settle later it has taken up half of it; and all of it once settled.
+    engine.set_playback_at(FRAME, SHAPE_DRAW_MS + SETTLE_MS / 2.0, Some(show));
+    assert_matrix(
+        engine.motions_now()["a"].matrix,
+        shifted(0.0, -3.0),
+        "half taken up",
+    );
+    engine.set_playback_at(FRAME, SHAPE_DRAW_MS + SETTLE_MS, Some(show));
+    assert_matrix(
+        engine.motions_now()["a"].matrix,
+        shifted(0.0, -6.0),
+        "taken up",
+    );
+    assert_eq!(engine.motions_now()["a"], moved(&bobbing, None, show));
 }

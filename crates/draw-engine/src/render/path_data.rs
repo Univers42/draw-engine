@@ -71,10 +71,50 @@ pub fn simplify(points: &[[f64; 2]], tolerance: f64) -> Vec<[f64; 2]> {
     if points.len() <= 2 || tolerance <= 0.0 {
         return points.to_vec();
     }
+    points
+        .iter()
+        .zip(kept(points, tolerance, &[]))
+        .filter_map(|(p, kept)| kept.then_some(*p))
+        .collect()
+}
+
+/// [`simplify`], with the points `corners` marks never dropped: a corner is the one point
+/// of a run that the line has to go through (`freehand::corners`). What is kept, and
+/// which of it is a corner. With nothing marked it keeps exactly what [`simplify`] keeps.
+///
+/// Each stretch between two corners is simplified by itself. That can keep other points
+/// than [`simplify`] would have between them — which of a run's points stand for it
+/// depends on where the run is taken to begin — and never one further than `tolerance`
+/// from the line.
+pub fn simplify_keeping(
+    points: &[[f64; 2]],
+    tolerance: f64,
+    corners: &[bool],
+) -> (Vec<[f64; 2]>, Vec<bool>) {
+    let corner = |index: usize| corners.get(index).copied().unwrap_or(false);
+    if points.len() <= 2 || tolerance <= 0.0 {
+        return (points.to_vec(), (0..points.len()).map(corner).collect());
+    }
+    kept(points, tolerance, corners)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, kept)| *kept)
+        .map(|(index, _)| (points[index], corner(index)))
+        .unzip()
+}
+
+/// Which of `points` Ramer-Douglas-Peucker keeps: the ends, everything `always` marks,
+/// and whatever strays further than `tolerance` from the line through what is kept.
+fn kept(points: &[[f64; 2]], tolerance: f64, always: &[bool]) -> Vec<bool> {
     let mut keep = vec![false; points.len()];
     keep[0] = true;
     keep[points.len() - 1] = true;
-    let mut stack = vec![(0usize, points.len() - 1)];
+    for (index, marked) in always.iter().enumerate().take(points.len()) {
+        keep[index] |= *marked;
+    }
+    // One stretch between each two points kept from the start.
+    let fixed: Vec<usize> = (0..points.len()).filter(|index| keep[*index]).collect();
+    let mut stack: Vec<(usize, usize)> = fixed.windows(2).map(|pair| (pair[0], pair[1])).collect();
     let limit = tolerance * tolerance;
     while let Some((first, last)) = stack.pop() {
         let (a, b) = (points[first], points[last]);
@@ -97,11 +137,7 @@ pub fn simplify(points: &[[f64; 2]], tolerance: f64) -> Vec<[f64; 2]> {
             }
         }
     }
-    points
-        .iter()
-        .zip(keep)
-        .filter_map(|(p, kept)| kept.then_some(*p))
-        .collect()
+    keep
 }
 
 fn squared_distance_to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
@@ -166,6 +202,19 @@ pub fn smooth_closed_outline(outline: &[[f64; 2]]) -> String {
 /// [`smooth_closed_outline`] written to `decimals` decimals: what a path built for a zoom
 /// past 100% needs ([`decimals_for`]).
 pub fn smooth_closed_outline_at(outline: &[[f64; 2]], decimals: u32) -> String {
+    smooth_closed_corners_at(outline, &[], decimals)
+}
+
+/// [`smooth_closed_outline_at`], with the points `corners` marks **gone through** and not
+/// rounded off: the line runs straight into a corner and straight out of it, to the
+/// half-way point the next curve starts from. With nothing marked it is
+/// [`smooth_closed_outline_at`], character for character.
+///
+/// A curve through the half-way points rounds every point off by as much as its
+/// neighbours are far: nothing on a dense outline, and from the middle of one side to the
+/// middle of the next on one simplified down to its corners — a square drawn as a
+/// cushion. So where the line turns a corner (`freehand::corners`), it is a corner.
+pub fn smooth_closed_corners_at(outline: &[[f64; 2]], corners: &[bool], decimals: u32) -> String {
     let mut out = String::with_capacity(outline.len() * 24);
     let Some(first) = outline.first() else {
         return out;
@@ -176,10 +225,17 @@ pub fn smooth_closed_outline_at(outline: &[[f64; 2]], decimals: u32) -> String {
         let current = outline[i];
         let next = outline[(i + 1) % outline.len()];
         let mid = [(current[0] + next[0]) / 2.0, (current[1] + next[1]) / 2.0];
-        out.push('Q');
-        point(&mut out, current, decimals);
-        out.push(' ');
-        point(&mut out, mid, decimals);
+        if corners.get(i).copied().unwrap_or(false) {
+            out.push('L');
+            point(&mut out, current, decimals);
+            out.push('L');
+            point(&mut out, mid, decimals);
+        } else {
+            out.push('Q');
+            point(&mut out, current, decimals);
+            out.push(' ');
+            point(&mut out, mid, decimals);
+        }
     }
     out.push('Z');
     out
@@ -236,6 +292,29 @@ pub fn freehand_outline(
     size_scale: f64,
     detail_scale: f64,
 ) -> (Vec<[f64; 2]>, f64) {
+    let shape = freehand_shape(points, stroke_width, size_scale, detail_scale);
+    (shape.outline, shape.scale)
+}
+
+/// What a freehand stroke is filled from: its outline, which points of that are corners,
+/// and the scale the outline is drawn at ([`freehand_outline`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FreehandShape {
+    pub outline: Vec<[f64; 2]>,
+    /// As long as `outline`: the points the line goes through and does not round off.
+    pub corners: Vec<bool>,
+    pub scale: f64,
+}
+
+/// [`freehand_outline`], with its corners (`freehand::corners`): the two points of each,
+/// one on each side of the line, are never simplified away, so both sides keep the corner
+/// at the same place and the line is as wide round it as it is along a side.
+pub fn freehand_shape(
+    points: &[[f64; 2]],
+    stroke_width: f64,
+    size_scale: f64,
+    detail_scale: f64,
+) -> FreehandShape {
     let scale = if size_scale.is_finite() && size_scale > 0.0 {
         size_scale
     } else {
@@ -250,19 +329,61 @@ pub fn freehand_outline(
             .collect::<Vec<_>>()
             .into()
     };
-    let outline =
-        crate::freehand::stroke_outline(&unit, stroke_width / scale, crate::freehand::THINNING);
+    let (outline, corners) = crate::freehand::stroke_outline_corners(
+        &unit,
+        stroke_width / scale,
+        crate::freehand::THINNING,
+    );
     if outline.len() < 3 {
-        return (Vec::new(), scale);
+        return FreehandShape {
+            outline: Vec::new(),
+            corners: Vec::new(),
+            scale,
+        };
     }
-    let simplified = simplify(&outline, lod_tolerance(lod_level(detail_scale * scale)));
+    let (simplified, kept_corners) = simplify_keeping(
+        &outline,
+        lod_tolerance(lod_level(detail_scale * scale)),
+        &corners,
+    );
     // A stroke so small it simplifies away entirely still has to show up as something.
-    let shape = if simplified.len() >= 3 {
-        simplified
+    if simplified.len() >= 3 {
+        FreehandShape {
+            outline: simplified,
+            corners: kept_corners,
+            scale,
+        }
     } else {
-        outline
-    };
-    (shape, scale)
+        FreehandShape {
+            outline,
+            corners,
+            scale,
+        }
+    }
+}
+
+/// The path a freehand stroke's ink is filled from, as path data in the units of the
+/// stroke it stands for at 100% — the painter scales the canvas by `size_scale` — or
+/// `None` for a stroke with no outline to fill. Smoothed through its half-way points and
+/// straight through its corners ([`smooth_closed_corners_at`]), and written as finely as
+/// the zoom it is built for can show ([`decimals_for`]): to hundredths, a short stroke
+/// seen at 100,000% was a staircase of thousand-pixel steps.
+pub fn freehand_path_data(
+    points: &[[f64; 2]],
+    stroke_width: f64,
+    size_scale: f64,
+    detail_scale: f64,
+) -> Option<String> {
+    let shape = freehand_shape(points, stroke_width, size_scale, detail_scale);
+    if shape.outline.len() < 3 {
+        return None;
+    }
+    let level = lod_level(detail_scale * size_scale);
+    Some(smooth_closed_corners_at(
+        &shape.outline,
+        &shape.corners,
+        decimals_for(level),
+    ))
 }
 
 /// The cache key of [`freehand_outline`]: everything it is made from.
