@@ -104,10 +104,10 @@ pub use scene::{
     BUCKET_FILL_REGION_MATCH_TOLERANCE, LINE_CONFIRM_THRESHOLD,
 };
 pub use scene::{
-    cues_end, resolved_hold_ms, resolved_transition, reveal_at, scene_cues, Cue, EnterKind,
-    EnterSpeed, Entrance, Reveal, SceneTiming, SceneTransition, CUE_GAP_MS, DEFAULT_HOLD_MS,
-    DRAW_MS_PER_UNIT, FADE_MS, FAST_FACTOR, MAX_DRAW_MS, MAX_HOLD_MS, MIN_DRAW_MS, POP_MS,
-    SHAPE_DRAW_MS, SLOW_FACTOR, TEXT_MS_PER_CHAR,
+    cues_end, resolved_hold_ms, resolved_transition, reveal_at, scene_cues, scene_order, Cue,
+    EnterKind, EnterSpeed, Entrance, Reveal, SceneTiming, SceneTransition, CUE_GAP_MS,
+    DEFAULT_HOLD_MS, DRAW_MS_PER_UNIT, FADE_MS, FAST_FACTOR, MAX_DRAW_MS, MAX_HOLD_MS, MIN_DRAW_MS,
+    POP_MS, SHAPE_DRAW_MS, SLOW_FACTOR, TEXT_MS_PER_CHAR,
 };
 pub use scene::{
     default_frame_name, element_contains_frame, element_in_frame_bounds, element_intersects_frame,

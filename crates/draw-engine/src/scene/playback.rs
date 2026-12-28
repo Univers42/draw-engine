@@ -146,8 +146,6 @@ pub const FAST_FACTOR: f64 = 0.5;
 pub const DEFAULT_HOLD_MS: f64 = 1200.0;
 /// The longest a scene can be told to stay: ten minutes.
 pub const MAX_HOLD_MS: u32 = 600_000;
-/// The part of its shape's entrance a label fades in over: the last of it.
-const LABEL_SHARE: f64 = 0.35;
 
 /// One element's place on a scene's timeline, in milliseconds from the scene's start.
 #[derive(Clone, Debug, PartialEq)]
@@ -247,6 +245,7 @@ pub fn scene_cues<'a>(ordered: impl Iterator<Item = &'a DrawElement>, frame_id: 
     // When the next element that waits its turn begins, and when the last one that did began.
     let mut next_start = 0.0_f64;
     let mut previous_start = 0.0_f64;
+    let mut labels: Vec<Cue> = Vec::new();
     for element in children
         .iter()
         .filter(|element| element.container_id.is_none())
@@ -254,13 +253,18 @@ pub fn scene_cues<'a>(ordered: impl Iterator<Item = &'a DrawElement>, frame_id: 
         let entrance = element.enter.as_ref().unwrap_or(&default);
         let duration = entrance_ms(element, entrance);
         let kind = entrance.kind();
+        let label = children
+            .iter()
+            .find(|label| label.container_id.as_deref() == Some(element.id.as_str()));
         if kind == EnterKind::None {
-            cues.push(Cue {
-                id: element.id.clone(),
-                start: 0.0,
-                end: 0.0,
-                kind,
-            });
+            for id in std::iter::once(&element.id).chain(label.map(|label| &label.id)) {
+                cues.push(Cue {
+                    id: id.clone(),
+                    start: 0.0,
+                    end: 0.0,
+                    kind,
+                });
+            }
             continue;
         }
         let start = if entrance.with() {
@@ -269,36 +273,59 @@ pub fn scene_cues<'a>(ordered: impl Iterator<Item = &'a DrawElement>, frame_id: 
             next_start
         };
         let end = start + duration;
-        previous_start = start;
-        next_start = next_start.max(end + CUE_GAP_MS);
         cues.push(Cue {
             id: element.id.clone(),
             start,
             end,
             kind,
         });
-    }
-    // A label is part of its shape: it fades in as the shape finishes, never a step of its own.
-    let labels: Vec<Cue> = children
-        .iter()
-        .filter_map(|label| {
-            let container = label.container_id.as_deref()?;
-            let of = cues.iter().find(|cue| cue.id == container)?;
-            let (start, kind) = if of.kind == EnterKind::None {
-                (0.0, EnterKind::None)
+        // A label is **written**: letter by letter once its shape is drawn, as a text on
+        // its own is — a speech bubble, then what is said in it. It used to fade in under
+        // the end of the outline, which is the one thing a hand never does. Under a shape
+        // that fades or pops in there is nothing to write after: it does as its shape does.
+        let mut done = end;
+        if let Some(label) = label {
+            let written = kind == EnterKind::Draw
+                && label
+                    .text
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty());
+            let cue = if written {
+                Cue {
+                    id: label.id.clone(),
+                    start: end,
+                    end: end + entrance_ms(label, entrance),
+                    kind: EnterKind::Draw,
+                }
             } else {
-                (of.end - (of.end - of.start) * LABEL_SHARE, EnterKind::Fade)
+                Cue {
+                    id: label.id.clone(),
+                    start,
+                    end,
+                    kind,
+                }
             };
-            Some(Cue {
-                id: label.id.clone(),
-                start,
-                end: of.end,
-                kind,
-            })
-        })
-        .collect();
+            done = cue.end;
+            labels.push(cue);
+        }
+        previous_start = start;
+        next_start = next_start.max(done + CUE_GAP_MS);
+    }
     cues.extend(labels);
     cues
+}
+
+/// The scenes in the order they are played: by the step the path gave each, then, for the
+/// frames nobody placed, in the order they were made. The host's `slidesFromScene`
+/// (`apps/web/src/lib/draw-chrome/presentation.ts`), which orders the slides; here for
+/// the one thing the engine has to know of it — which scenes come after the one on screen.
+pub fn scene_order<'a>(ordered: impl Iterator<Item = &'a DrawElement>) -> Vec<&'a str> {
+    let mut frames: Vec<&DrawElement> = ordered
+        .filter(|element| !element.is_deleted && crate::scene::is_frame(element))
+        .collect();
+    // Stable, so frames with no step keep the order they were made in.
+    frames.sort_by_key(|frame| frame.path_step.map_or(u64::MAX, u64::from));
+    frames.into_iter().map(|frame| frame.id.as_str()).collect()
 }
 
 /// When the last element has arrived: how long the scene takes to draw.

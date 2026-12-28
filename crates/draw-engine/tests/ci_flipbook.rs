@@ -216,9 +216,20 @@ fn a_cel_is_shown_whole_when_played_and_takes_only_its_hold() {
     assert_eq!(one.transition, SceneTransition::Cut);
 
     engine.set_playback("one", 0.0);
+    // Nothing it holds is still coming in. The frames themselves are out of the picture,
+    // as in any scene that is played (`ci_playback.rs`).
+    let scene = engine.get_scene();
+    let frames: Vec<&str> = scene
+        .iter()
+        .filter(|element| element.kind == DrawElementType::Frame)
+        .map(|element| element.id.as_str())
+        .collect();
     assert!(
-        engine.playback_reveal().is_empty(),
-        "at its first moment nothing is still coming in"
+        engine
+            .playback_reveal()
+            .keys()
+            .all(|id| frames.contains(&id.as_str())),
+        "at its first moment nothing it holds is still coming in"
     );
 
     // And it can be told to draw in again, like any scene.

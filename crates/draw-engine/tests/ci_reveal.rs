@@ -184,10 +184,10 @@ fn an_outline_leads_its_fill_and_a_pop_grows_to_its_size() {
     assert_close(outline_progress(OUTLINE_SHARE), 1.0);
     assert_close(outline_progress(1.0), 1.0);
 
-    assert_close(fill_alpha(FILL_FROM), 0.0);
-    assert_close(fill_alpha(1.0), 1.0);
+    assert_close(fill_progress(FILL_FROM), 0.0);
+    assert_close(fill_progress(1.0), 1.0);
     assert!(
-        fill_alpha(OUTLINE_SHARE) > 0.0,
+        fill_progress(OUTLINE_SHARE) > 0.0,
         "the fill is already showing as the outline closes, so no shape is a block with no edge"
     );
 
