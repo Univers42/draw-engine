@@ -298,6 +298,21 @@ pub struct DrawEngine {
     /// a flipbook cel is shown whole, so nothing of it is ever "still coming in", and it
     /// is being played all the same.
     playing: bool,
+    /// The scene being played, and the moment of it on screen: the `t_ms` of the last
+    /// `set_playback`. What a motion's phase runs from (`scene/motion.rs`), and session
+    /// state like the rest of playback.
+    playback_frame: Option<String>,
+    motion_clock: f64,
+    /// Whether anything on screen moves at that moment.
+    moving: bool,
+    /// What was moving on screen in the last moment shown, and what each was doing
+    /// (`playback.rs` › `set_playback`). Kept only to tell whether the next moment is
+    /// another picture: a moment that leaves every mover where it was is not painted
+    /// again. The painter is not handed this — it asks afresh, of the scene as it is.
+    motion_shown: HashMap<String, crate::scene::motion::Moved>,
+    /// When each element of the scene being played has arrived, in the scene's clock: the
+    /// end of its entrance. What its motion is taken up from. Empty at rest.
+    arrivals: HashMap<String, f64>,
     /// Whether the cel before is ghosted under each cel (`flipbook.rs`). A way of looking,
     /// like the grid: session state, in no scene and no save.
     onion_skin: bool,
@@ -440,6 +455,11 @@ impl DrawEngine {
             reveal: HashMap::new(),
             reveal_revision: 0,
             playing: false,
+            playback_frame: None,
+            motion_clock: 0.0,
+            moving: false,
+            motion_shown: HashMap::new(),
+            arrivals: HashMap::new(),
             onion_skin: false,
             alt_held: false,
             ctrl_held: false,

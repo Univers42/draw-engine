@@ -59,8 +59,14 @@ pub struct PaintView<'a> {
     /// What is still coming in while a scene is played, by id: not drawn at 0, drawn so
     /// far in between. What has arrived is not in it. Empty unless a scene is playing.
     pub reveal: &'a std::collections::HashMap<String, crate::scene::playback::Reveal>,
-    /// Changes whenever `reveal` does. The painter keys its cached layer on it.
+    /// Changes whenever `reveal` does, and at every new moment while something on screen
+    /// moves. The painter keys its cached layer on it.
     pub reveal_revision: u64,
+    /// What every moving element is doing at the moment being played, by id
+    /// (`scene/motion.rs` › `Moved`): a matrix to put in front of its own, and its points
+    /// when its line changes shape. What is not in it is painted as it always is. Empty
+    /// unless a scene is playing, and in an export: at rest nothing moves.
+    pub motion: std::collections::HashMap<String, crate::scene::motion::Moved>,
     /// What is ghosted under each flipbook cel, by the cel's id: the cel before it, moved
     /// to lie where this one is (`flipbook.rs`). Empty unless the onion skin is on.
     pub onion: std::collections::HashMap<&'a str, super::OnionGhost<'a>>,
@@ -202,6 +208,7 @@ fn without_editor_chrome(view: &mut PaintView<'_>) {
     view.erasing = no_marks();
     view.eraser_ring = None;
     view.reveal = no_reveal();
+    view.motion = std::collections::HashMap::new();
     view.onion = std::collections::HashMap::new();
 }
 
@@ -308,6 +315,47 @@ impl DrawEngine {
             }
         }
         (frame_clips, frame_names)
+    }
+
+    /// Adds to `clips` the edge of its scene for everything the show has moved from where
+    /// it rests: what is in `motion`, and what is travelling in — built, dropped, slid or
+    /// grown (`render/reveal.rs` › `travels`).
+    ///
+    /// [`Self::frame_chrome`] clips a child only when it pokes out of its frame **as it
+    /// is stored**, and that is the one thing the show changes: a cloud wholly inside its
+    /// scene drifts past the edge, and a sign that slides in starts outside the window it
+    /// slides into. A frame is a window onto a region, moving or not, so each of them is
+    /// cut off at it for as long as the show has it somewhere else — and not a frame
+    /// longer: at rest, and once it has arrived and stands still, it costs no clip.
+    ///
+    /// Only on screen (`paint_view`). An export is the drawing as it is, and none of the
+    /// show is in it.
+    fn clip_what_the_show_moves(
+        &self,
+        clips: &mut std::collections::HashMap<String, WorldBounds>,
+        motion: &std::collections::HashMap<String, crate::scene::motion::Moved>,
+    ) {
+        let travelling = self
+            .reveal
+            .iter()
+            .filter(|(_, reveal)| {
+                reveal.progress > 0.0 && crate::render::reveal::travels(reveal.kind)
+            })
+            .map(|(id, _)| id);
+        for id in motion.keys().chain(travelling) {
+            if clips.contains_key(id) {
+                continue;
+            }
+            let frame = self
+                .scene
+                .get(id)
+                .and_then(|element| element.frame_id.as_deref())
+                .and_then(|frame| self.scene.get(frame))
+                .filter(|frame| crate::scene::is_frame(frame) && !frame.is_deleted);
+            if let Some(frame) = frame {
+                clips.insert(id.clone(), crate::scene::frame_clip_bounds(frame));
+            }
+        }
     }
 
     /// The scene as a whole-scene export paints it: framed by `frame` rather than by the
@@ -496,7 +544,9 @@ impl DrawEngine {
             Some(super::Interaction::CornerRadius { corner, .. }) => Some(*corner),
             _ => None,
         };
-        let (frame_clips, frame_names) = self.frame_chrome(&visible);
+        let (mut frame_clips, frame_names) = self.frame_chrome(&visible);
+        let motion = self.motions_now();
+        self.clip_what_the_show_moves(&mut frame_clips, &motion);
 
         // What peers are doing right now, painted in place of what is committed: a shape
         // moves on every screen while it is being moved. See `peers.rs`.
@@ -600,6 +650,7 @@ impl DrawEngine {
             erasing_revision: self.erasing_revision,
             reveal: &self.reveal,
             reveal_revision: self.reveal_revision,
+            motion,
             onion: self.onion_ghosts(),
             flowchart_pending,
             selected,

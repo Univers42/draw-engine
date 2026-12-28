@@ -10,12 +10,18 @@
 //! The host owns the clock, as it does for the presentation's flight: it calls
 //! `set_playback(frame, t)` once a frame with the time since the scene began, and
 //! `clear_playback` when the show is over.
+//!
+//! That clock is also what moves what has arrived (`scene/motion.rs`). A motion is a way
+//! of looking too: [`DrawEngine::set_playback`] keeps the moment, [`DrawEngine::motions_now`]
+//! says what every moving thing is doing at it, and nothing is written anywhere. At rest
+//! nothing moves.
 
 use std::collections::HashMap;
 
 use serde::Serialize;
 
 use crate::engine::DrawEngine;
+use crate::scene::motion::{scene_motion_since, Motion, MotionAmount, MotionKind, Moved};
 use crate::scene::playback::{
     cues_end, resolved_hold_ms, resolved_transition, reveal_at, scene_cues, scene_order, EnterKind,
     EnterSpeed, Entrance, Reveal, SceneTransition, MAX_HOLD_MS,
@@ -41,6 +47,19 @@ pub struct EnterFacts {
     pub kind: Option<EnterKind>,
     pub speed: Option<EnterSpeed>,
     pub with: Option<bool>,
+    /// How the selection moves once it has arrived (`scene/motion.rs`): the kind everything
+    /// selected shares. `None` when nothing selected moves — and when they differ, which
+    /// [`Self::motion_mixed`] tells apart. The panel sets one motion on a thing, so this
+    /// is the first of each: a second or a third is a script's, and is not shown.
+    pub motion: Option<MotionKind>,
+    /// Its speed, amount and whether the whole group moves as one, each `None` when the
+    /// selection differs on it. What is still reads as the defaults a motion would have.
+    pub motion_speed: Option<EnterSpeed>,
+    pub motion_amount: Option<MotionAmount>,
+    pub motion_together: Option<bool>,
+    /// Whether the selection moves in more than one way, a still thing among moving ones
+    /// included: Still is not pressed, and neither is any kind.
+    pub motion_mixed: bool,
 }
 
 /// The selected frames' timing as scenes, resolved: what nothing set means reads back as
@@ -80,7 +99,11 @@ impl DrawEngine {
     /// is not drawn, what is under way is drawn so far. Nothing is written — no element
     /// changes, no step of history, no event.
     pub fn set_playback(&mut self, frame_id: &str, t_ms: f64) {
-        let mut reveal = reveal_at(&scene_cues(self.scene.iter_ordered(), frame_id), t_ms);
+        let cues = scene_cues(self.scene.iter_ordered(), frame_id);
+        let mut reveal = reveal_at(&cues, t_ms);
+        // When each thing of this scene has arrived: what its motion is taken up from
+        // (`scene/motion.rs` › `taken_up`).
+        self.arrivals = cues.into_iter().map(|cue| (cue.id, cue.end)).collect();
         let blank = Reveal {
             progress: 0.0,
             kind: EnterKind::None,
@@ -106,12 +129,128 @@ impl DrawEngine {
         for frame in order {
             reveal.insert(frame.to_owned(), blank);
         }
-        self.show_reveal(reveal, true);
+        self.motion_clock = t_ms;
+        if self.playback_frame.as_deref() != Some(frame_id) {
+            self.playback_frame = Some(frame_id.to_owned());
+        }
+        let shown = self.show_reveal(reveal, true);
+        // What has arrived can still be moving (`scene/motion.rs`), and then the same
+        // reveal at another moment can be another picture. It is one exactly when what
+        // moves on screen is somewhere else than it was in the picture before — so what
+        // each mover is doing is worked out here and compared, and a moment that leaves
+        // every one of them where it was is not painted again. A scene of still things is
+        // painted once and kept, as it always was; so is the same moment asked for twice;
+        // and so is a boil for the 150 ms it holds one set, which at sixty moments a
+        // second is nine moments of one picture.
+        let moving = self.movers_on_screen();
+        let moved = moving != self.motion_shown;
+        self.moving = !moving.is_empty();
+        self.motion_shown = moving;
+        if moved && !shown {
+            self.reveal_revision = self.reveal_revision.wrapping_add(1);
+            self.request_draw();
+        }
     }
 
-    /// Ends the show: the scene is painted as it is.
+    /// Ends the show: the scene is painted as it is, and nothing moves.
     pub fn clear_playback(&mut self) {
+        self.motion_clock = 0.0;
+        self.playback_frame = None;
+        self.moving = false;
+        self.motion_shown = HashMap::new();
+        self.arrivals = HashMap::new();
         self.show_reveal(HashMap::new(), false);
+    }
+
+    /// The scene's clock: the `t_ms` of the last [`Self::set_playback`], which is what
+    /// every motion's phase runs from. Zero when nothing is being played.
+    ///
+    /// For a host that wants to ask, and for the tests. **The painter does not read it**:
+    /// it is handed what the clock comes to, `PaintView::motion` ([`Self::motions_now`]),
+    /// and works out nothing from a time.
+    pub fn motion_clock_ms(&self) -> f64 {
+        self.motion_clock
+    }
+
+    /// Whether anything on screen is moving at the moment being shown: an element of the
+    /// scene being played or of an earlier one, arrived, with a motion that does something
+    /// to it. Never at rest.
+    ///
+    /// Like [`Self::motion_clock_ms`], a question for a host and for the tests; nothing in
+    /// the engine or the painter decides by it. It does not say the next moment is a new
+    /// picture — a boiling line is moving all through a set it holds still for.
+    pub fn moving_now(&self) -> bool {
+        self.moving
+    }
+
+    /// How long ago `element` arrived in the show, in milliseconds, and `None` while it has
+    /// not: it is in a scene of `told` — the one being played and those before it — and is
+    /// not still coming in. In the scene being played that is the time since its entrance
+    /// ended; in an earlier one it has been there for as long as anyone need know.
+    fn arrived_since(
+        &self,
+        element: &DrawElement,
+        told: &std::collections::HashSet<&str>,
+    ) -> Option<f64> {
+        let frame = element.frame_id.as_deref()?;
+        if !told.contains(frame) || self.reveal.contains_key(&element.id) {
+            return None;
+        }
+        let arrived = (self.playback_frame.as_deref() == Some(frame))
+            .then(|| self.arrivals.get(&element.id))
+            .flatten();
+        Some(arrived.map_or(f64::INFINITY, |end| (self.motion_clock - end).max(0.0)))
+    }
+
+    /// The scenes that have been told: the one being played and every one before it on
+    /// the path. Empty when nothing is being played.
+    fn scenes_told(&self) -> std::collections::HashSet<&str> {
+        let Some(playing) = self.playback_frame.as_deref().filter(|_| self.playing) else {
+            return std::collections::HashSet::new();
+        };
+        let order = scene_order(self.scene.iter_ordered());
+        match order.iter().position(|id| *id == playing) {
+            Some(at) => order[..=at].iter().copied().collect(),
+            None => std::collections::HashSet::new(),
+        }
+    }
+
+    /// [`Self::motions_now`] for what is on screen: what the picture of this moment has
+    /// moving in it. On screen by its box at rest, as the painter culls it
+    /// (`docs/reference/motion.md` › "Known limits"): what moves out of sight is nobody's
+    /// picture.
+    fn movers_on_screen(&self) -> HashMap<String, Moved> {
+        let mut moving = self.motions_now();
+        if moving.is_empty() {
+            return moving;
+        }
+        let visible = crate::camera::visible_world_rect(self.camera, self.width, self.height);
+        moving.retain(|id, _| {
+            self.scene.get(id).is_some_and(|element| {
+                crate::render::bounds::intersects_viewport(element, &visible)
+            })
+        });
+        moving
+    }
+
+    /// What every moving element is doing at the moment being shown, by id: one matrix
+    /// each, and its points when its line changes shape (`scene/motion.rs` ›
+    /// `scene_motion`). Empty when nothing is being played — at rest nothing moves — and
+    /// what is not in it is painted as it always is.
+    ///
+    /// Worked out when asked, so it is always of the scene as it is: a motion set while a
+    /// scene is held is the next picture's. What [`Self::set_playback`] keeps of it is only
+    /// for telling one moment's picture from the next, and is never what is painted.
+    pub fn motions_now(&self) -> HashMap<String, Moved> {
+        let told = self.scenes_told();
+        if told.is_empty() {
+            return HashMap::new();
+        }
+        scene_motion_since(
+            self.scene.iter_ordered(),
+            |element| self.arrived_since(element, &told),
+            self.motion_clock,
+        )
     }
 
     /// What is still coming in, by id — empty when nothing is being played, and for a
@@ -125,15 +264,17 @@ impl DrawEngine {
         self.playing
     }
 
-    fn show_reveal(&mut self, reveal: HashMap<String, Reveal>, playing: bool) {
+    /// Whether it was a new picture.
+    fn show_reveal(&mut self, reveal: HashMap<String, Reveal>, playing: bool) -> bool {
         // The same moment is the same picture: the layer it was painted into is kept.
         if reveal == self.reveal && playing == self.playing {
-            return;
+            return false;
         }
         self.reveal = reveal;
         self.playing = playing;
         self.reveal_revision = self.reveal_revision.wrapping_add(1);
         self.request_draw();
+        true
     }
 
     /// What of the selection can enter: everything but the frames, which are the scenes.
@@ -180,6 +321,47 @@ impl DrawEngine {
         }
     }
 
+    /// Sets how the selection moves once it has arrived: `kind` is the motion, and `None`
+    /// takes it away. Each of the rest is one thing to set when `Some` and is left as it
+    /// was when `None`, as [`Self::set_entrance`] reads its own. One step of undo, synced
+    /// and saved like any edit.
+    ///
+    /// It **replaces** the element's motions with this one. The panel sets one; a script
+    /// may write up to three in the document, and setting one here says what it is now.
+    /// What the defaults already say is not stored.
+    pub fn set_motion(
+        &mut self,
+        kind: Option<MotionKind>,
+        speed: Option<EnterSpeed>,
+        amount: Option<MotionAmount>,
+        together: Option<bool>,
+    ) {
+        let changed: Vec<DrawElement> = self
+            .entering_selection()
+            .into_iter()
+            .filter_map(|element| {
+                let was = element.motion.as_ref().and_then(|list| list.first());
+                let next = kind.map(|kind| {
+                    let motion = Motion {
+                        kind,
+                        speed: speed.or(was.and_then(|was| was.speed)),
+                        amount: amount.or(was.and_then(|was| was.amount)),
+                        together: together.or(was.and_then(|was| was.together)),
+                    };
+                    vec![motion.normalized()]
+                });
+                (next != element.motion).then(|| {
+                    let mut patched = element.clone();
+                    patched.motion = next;
+                    patched
+                })
+            })
+            .collect();
+        if !changed.is_empty() {
+            self.apply_patches(changed);
+        }
+    }
+
     /// Sets how long the selected scenes stay and how they give way, as [`Self::set_entrance`]
     /// sets an entrance. A hold is capped at [`MAX_HOLD_MS`].
     pub fn set_scene_timing(&mut self, hold: Option<u32>, transition: Option<SceneTransition>) {
@@ -216,10 +398,32 @@ impl DrawEngine {
         }
         let default = Entrance::default();
         let of = |element: &&DrawElement| element.enter.clone().unwrap_or_else(|| default.clone());
+        // The one motion the panel shows of each: its first.
+        let moving = |element: &&DrawElement| {
+            element
+                .motion
+                .as_ref()
+                .and_then(|list| list.first())
+                .copied()
+        };
+        let motion = shared(
+            entering
+                .iter()
+                .map(|element| moving(element).map(|m| m.kind)),
+        );
+        // What is still reads as a motion with nothing said would: only its speed, its
+        // amount and its `together` are read off this, never its kind.
+        let unsaid = Motion::new(MotionKind::Sway);
+        let or_unsaid = |element: &&DrawElement| moving(element).unwrap_or(unsaid);
         Some(EnterFacts {
             kind: shared(entering.iter().map(|element| of(element).kind())),
             speed: shared(entering.iter().map(|element| of(element).speed())),
             with: shared(entering.iter().map(|element| of(element).with())),
+            motion: motion.flatten(),
+            motion_speed: shared(entering.iter().map(|element| or_unsaid(element).speed())),
+            motion_amount: shared(entering.iter().map(|element| or_unsaid(element).amount())),
+            motion_together: shared(entering.iter().map(|element| or_unsaid(element).together())),
+            motion_mixed: motion.is_none(),
         })
     }
 

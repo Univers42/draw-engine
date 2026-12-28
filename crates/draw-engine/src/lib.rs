@@ -69,6 +69,11 @@ pub use render::{
     text_anchor_x, DrawTheme, GridSettings, DEFAULT_GRID_SIZE, DEFAULT_GRID_STEP, FONT_FAMILY,
     TEXT_LINE_HEIGHT,
 };
+pub use scene::motion::{
+    group_motion, moved, moved_since, period_ms, rigid_matrix, scene_motion, scene_motion_since,
+    scene_movers, stiff, taken_up, Body, GroupMotion, Motion, MotionAmount, MotionKind, Moved,
+    MAX_MOTIONS, MOTION_AMOUNTS, MOTION_KINDS,
+};
 pub use scene::{
     apply_style_patch, attach_point, bindable_at, bump_version, create_element,
     create_element_default, default_element_style, element_bounds, element_center,
@@ -120,6 +125,7 @@ pub use scene::{
     ALLOWED_EMBED_HOSTS, DEFAULT_EMBED_HEIGHT, DEFAULT_EMBED_WIDTH, HOST_PANEL_HEIGHT,
     HOST_PANEL_SCHEME, HOST_PANEL_WIDTH, VIDEO_EMBED_HEIGHT, VIDEO_EMBED_WIDTH,
 };
+pub use scene::{speed_factor, BUILD_MS, DROP_MS, GROUP_BUILD_MS, GROW_MS, SLIDE_MS};
 pub use selection::{
     elements_in_lasso, elements_in_marquee, elements_in_marquee_among, handle_local_point,
     hit_handle, marquee_rect, polygon_contains_point, resize_element, rotate_element, rotate_point,

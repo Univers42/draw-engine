@@ -515,6 +515,12 @@ pub struct DrawElement {
     /// the next. `None` on everything else, and on a frame nobody has timed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scene: Option<crate::scene::playback::SceneTiming>,
+    /// What this element keeps doing once it has arrived, while its scene is played
+    /// (`scene/motion.rs`): at most three motions, applied in order. `None` on everything
+    /// nobody has set moving, and on every element saved before motion existed. At rest
+    /// nothing reads it: bounds, hit testing and selection never see a motion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<Vec<crate::scene::motion::Motion>>,
     /// The image itself, as a `data:` URL.
     ///
     /// Carried on the element rather than keyed into a separate file store, which is
@@ -680,6 +686,7 @@ pub fn create_element(
         path_step: None,
         enter: None,
         scene: None,
+        motion: None,
         data_url: None,
         embed_url: None,
         locked: None,

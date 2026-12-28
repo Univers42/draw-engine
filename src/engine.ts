@@ -26,6 +26,7 @@ import type {
   DrawTheme,
   DrawTool,
   EditOutcome,
+  EnterSpeed,
   Entrance,
   EraserMode,
   FigureParams,
@@ -33,6 +34,8 @@ import type {
   FlowchartDirection,
   FlowchartShape,
   GridSettings,
+  MotionAmount,
+  MotionKind,
   PngExport,
   RestoreOutcome,
   ScenePlan,
@@ -1053,6 +1056,22 @@ export class DrawEngine {
    */
   setEntrance(patch: Entrance): void {
     this.inner.setEntrance(JSON.stringify(patch));
+  }
+
+  /**
+   * Sets how the selection moves once it has arrived, while its scene is played. `kind`
+   * is the motion, and `null` takes it away; each of the rest is one thing to set, and
+   * `null` (or left out) leaves it as it is. It replaces whatever motions the selection
+   * had with this one. One step, synced and saved like any edit. Nothing moves at rest:
+   * a motion shows only between `setPlayback` and `clearPlayback`.
+   */
+  setMotion(
+    kind: MotionKind | null,
+    speed: EnterSpeed | null = null,
+    amount: MotionAmount | null = null,
+    together: boolean | null = null,
+  ): void {
+    this.inner.setMotion(JSON.stringify({ kind, speed, amount, together }));
   }
 
   /** Sets how long the selected scenes stay (`hold`, milliseconds) and how they give way. */

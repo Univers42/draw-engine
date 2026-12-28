@@ -8,6 +8,7 @@ pub mod figure;
 pub mod frame;
 pub mod geometry;
 pub mod image;
+pub mod motion;
 pub mod outline_distance;
 pub mod path_cut;
 pub mod playback;

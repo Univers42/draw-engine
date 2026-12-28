@@ -14,6 +14,11 @@
 
 use draw_rough::ops::{Op, OpSet, OpSetKind};
 
+use crate::scene::motion::{element_matrix, mul, Moved, STILL};
+use crate::scene::playback::{EnterKind, Reveal};
+use crate::scene::DrawElement;
+use crate::text::layout::unit_of;
+
 /// The part of an entrance spent tracing the outline; the rest lets the fill finish.
 pub const OUTLINE_SHARE: f64 = 0.7;
 /// Where in an entrance the fill begins to show.
@@ -109,6 +114,211 @@ pub fn ease_out(progress: f64) -> f64 {
 /// The scale a popped element is drawn at, about its centre.
 pub fn pop_scale(progress: f64) -> f64 {
     POP_FROM + (1.0 - POP_FROM) * ease_out(progress)
+}
+
+// The four entrances that **move** a thing into its place: it is whole and opaque, as a
+// faded or popped thing is, and it travels. Every length is in drawing units and is
+// multiplied by the element's `unit_of`, as every other length is.
+
+/// How far below its own height a built thing starts, in units: clear of where it will
+/// stand, so the first thing seen of it is its top edge coming up.
+pub const BUILD_RISE_UNITS: f64 = 24.0;
+/// The share of a build that also brings the thing from clear to opaque, so that it does
+/// not show under the ground it rises through.
+pub const BUILD_CLEAR_SHARE: f64 = 0.25;
+/// How far above its place a dropped thing starts, in units.
+pub const DROP_UNITS: f64 = 260.0;
+/// The share of a drop spent falling; the rest is the bounce.
+pub const DROP_LANDS_AT: f64 = 0.6;
+/// How high the one bounce goes, as a share of the fall.
+pub const DROP_BOUNCE: f64 = 0.12;
+/// How far to the left of its place a slid thing starts, in units.
+pub const SLIDE_UNITS: f64 = 320.0;
+/// How far past its size a grown thing goes before it settles.
+pub const GROW_OVERSHOOT: f64 = 0.06;
+/// Where in a grow it is at its largest.
+pub const GROW_PEAK_AT: f64 = 0.7;
+
+/// How much of its fall a dropped thing has made at `progress`: 0 where it starts, 1 in
+/// its place. It falls as a thing falls, quicker all the way down, lands at
+/// [`DROP_LANDS_AT`], and bounces once — up by [`DROP_BOUNCE`] of the fall and back.
+pub fn drop_fall(progress: f64) -> f64 {
+    let progress = progress.clamp(0.0, 1.0);
+    if progress < DROP_LANDS_AT {
+        let fallen = progress / DROP_LANDS_AT;
+        fallen * fallen
+    } else {
+        let bounce = (progress - DROP_LANDS_AT) / (1.0 - DROP_LANDS_AT);
+        1.0 - DROP_BOUNCE * 4.0 * bounce * (1.0 - bounce)
+    }
+}
+
+/// The size a grown thing is drawn at, about its base: from nothing up to
+/// [`GROW_OVERSHOOT`] past its own at [`GROW_PEAK_AT`], then back to exactly its own.
+pub fn grow_scale(progress: f64) -> f64 {
+    let progress = progress.clamp(0.0, 1.0);
+    let peak = 1.0 + GROW_OVERSHOOT;
+    if progress < GROW_PEAK_AT {
+        peak * ease_out(progress / GROW_PEAK_AT)
+    } else {
+        let settled = (progress - GROW_PEAK_AT) / (1.0 - GROW_PEAK_AT);
+        peak - GROW_OVERSHOOT * settled * settled * (3.0 - 2.0 * settled)
+    }
+}
+
+/// Where a thing that moves into its place is at a moment of its entrance: how far from
+/// its place, in the world; the size it is drawn at, about the middle of its bottom edge;
+/// and the factor its own opacity is multiplied by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Arrival {
+    pub dx: f64,
+    pub dy: f64,
+    pub scale: f64,
+    pub alpha: f64,
+}
+
+impl Arrival {
+    /// Arrived: exactly in its place, at its size, at its own opacity.
+    pub const IN_PLACE: Self = Self {
+        dx: 0.0,
+        dy: 0.0,
+        scale: 1.0,
+        alpha: 1.0,
+    };
+}
+
+/// Where a thing `height` tall that enters by `kind` is at `progress`, `unit` being what a
+/// length in drawing units is multiplied by for it.
+///
+/// - **Build**: below its place by its own height and [`BUILD_RISE_UNITS`], rising and
+///   easing out; clear at first and opaque by [`BUILD_CLEAR_SHARE`].
+/// - **Drop**: above its place by [`DROP_UNITS`], falling as [`drop_fall`] says.
+/// - **Slide**: to the left of its place by [`SLIDE_UNITS`], easing out.
+/// - **Grow**: in its place, at [`grow_scale`] of its size about its base.
+///
+/// [`Arrival::IN_PLACE`] at 1 for every kind, and at any moment for the kinds that do not
+/// move a thing: a tracing, a fade and a pop are the painter's own (`entrance_look`).
+pub fn arrival(kind: EnterKind, progress: f64, height: f64, unit: f64) -> Arrival {
+    let progress = progress.clamp(0.0, 1.0);
+    let left = 1.0 - ease_out(progress);
+    match kind {
+        EnterKind::Build => Arrival {
+            dy: (height.abs() + BUILD_RISE_UNITS * unit) * left,
+            alpha: (progress / BUILD_CLEAR_SHARE).min(1.0),
+            ..Arrival::IN_PLACE
+        },
+        EnterKind::Drop => Arrival {
+            dy: -DROP_UNITS * unit * (1.0 - drop_fall(progress)),
+            ..Arrival::IN_PLACE
+        },
+        EnterKind::Slide => Arrival {
+            dx: -SLIDE_UNITS * unit * left,
+            ..Arrival::IN_PLACE
+        },
+        EnterKind::Grow => Arrival {
+            scale: grow_scale(progress),
+            ..Arrival::IN_PLACE
+        },
+        EnterKind::Draw | EnterKind::Fade | EnterKind::Pop | EnterKind::None => Arrival::IN_PLACE,
+    }
+}
+
+/// [`arrival`] for `element`, worked out: the matrix that goes **in front of** its own
+/// transform, in world space, and the factor for its opacity. The identity and 1 once it
+/// has arrived.
+///
+/// **"Its box" is the box as it stands, turned or not, for all of it.** Its height is that
+/// box's, so a built thing starts wholly below its place; and its base is the middle of
+/// that box's bottom edge, so a grown thing comes up from the ground under it whichever
+/// way it is turned. Read off its own upright instead, the base of a thing on its side is
+/// the middle of its left edge and of one on its head the middle of its top — it grew
+/// sideways, or downwards from the ceiling. An entrance is about the page, not about the
+/// thing: a motion's pivot is the other way about, and is the thing's own (`Body::base`).
+///
+/// A label is on its shape and has the shape's cue (`scene/playback.rs`): ask for the
+/// **shape's** arrival and move the label by it, or the words rise by their own height
+/// while the stone rises by its own.
+pub fn arriving(element: &DrawElement, kind: EnterKind, progress: f64) -> ([f64; 6], f64) {
+    let stands = crate::scene::element_rotated_bounds(element);
+    let at = arrival(
+        kind,
+        progress,
+        stands.max_y - stands.min_y,
+        unit_of(element),
+    );
+    let (bx, by) = ((stands.min_x + stands.max_x) / 2.0, stands.max_y);
+    // Scaled about its base, then carried to where it is.
+    let about_base = [
+        at.scale,
+        0.0,
+        0.0,
+        at.scale,
+        bx * (1.0 - at.scale),
+        by * (1.0 - at.scale),
+    ];
+    (
+        mul([1.0, 0.0, 0.0, 1.0, at.dx, at.dy], about_base),
+        at.alpha,
+    )
+}
+
+/// Whether an entrance of `kind` **moves** a thing into its place — built, dropped, slid
+/// or grown — rather than tracing, fading or popping it where it stands. What travels can
+/// be anywhere on its way, so it is what the painter asks [`placed`] about and what its
+/// scene cuts off at the edge (`engine/frame.rs`).
+pub fn travels(kind: EnterKind) -> bool {
+    matches!(
+        kind,
+        EnterKind::Build | EnterKind::Drop | EnterKind::Slide | EnterKind::Grow
+    )
+}
+
+/// Where the painter puts an element that the show has moved from where it rests: by its
+/// motion (`scene/motion.rs`), by an entrance that travels, or by both.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placed {
+    /// What the show does to it, in world space: its motion in front of its entrance.
+    /// Whatever is cut round the element in the world — the gap in an arrow under its
+    /// label — is moved by this, so the gap stays under the words.
+    pub lead: [f64; 6],
+    /// From the element's own coordinates to the world: `lead` in front of its own
+    /// transform **at rest**. What the painter sets in place of the element's own matrix.
+    pub matrix: [f64; 6],
+    /// The factor its own opacity is multiplied by.
+    pub alpha: f64,
+}
+
+/// [`Placed`] for `element` at a moment of the show, or `None` when the show leaves it
+/// where it rests — nearly every element of every frame, which the painter then draws
+/// exactly as it always has.
+///
+/// `reveal` is how far in it is, when it is still coming in, and `moved` what its motion
+/// is doing to it, when it has one. `shape` is the shape `element` is the label of: a
+/// label has its piece's cue and travels as far as its piece does, not as far as its own
+/// height would take it ([`arriving`]).
+///
+/// The matrix is always of the element at rest. A line whose points a motion has displaced
+/// is drawn from those points under this very matrix — worked out from the displaced copy
+/// instead, a turned line would turn about a middle that moves with its own wave.
+pub fn placed(
+    element: &DrawElement,
+    shape: Option<&DrawElement>,
+    reveal: Option<Reveal>,
+    moved: Option<&Moved>,
+) -> Option<Placed> {
+    let travelling = reveal.filter(|reveal| travels(reveal.kind));
+    if travelling.is_none() && moved.is_none() {
+        return None;
+    }
+    let (way, alpha) = travelling.map_or((STILL, 1.0), |reveal| {
+        arriving(shape.unwrap_or(element), reveal.kind, reveal.progress)
+    });
+    let lead = moved.map_or(way, |moved| mul(moved.matrix, way));
+    Some(Placed {
+        lead,
+        matrix: mul(lead, element_matrix(element)),
+        alpha,
+    })
 }
 
 fn lerp(a: [f64; 2], b: [f64; 2], t: f64) -> [f64; 2] {

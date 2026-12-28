@@ -1,10 +1,11 @@
-//! Playback, for the host: what each scene takes, a moment of one on screen, and the two
-//! edits that set an entrance and a scene's timing. See `engine/playback.rs`.
+//! Playback, for the host: what each scene takes, a moment of one on screen, and the
+//! edits that set an entrance, a motion and a scene's timing. See `engine/playback.rs`.
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use wasm_bindgen::prelude::*;
 
 use super::WasmEngine;
+use crate::scene::motion::{MotionAmount, MotionKind};
 use crate::scene::playback::{EnterKind, EnterSpeed, SceneTransition};
 
 /// What `setEntrance` takes: each field present is one thing to set.
@@ -16,6 +17,31 @@ struct EntrancePatch {
     speed: Option<EnterSpeed>,
     #[serde(default)]
     with: Option<bool>,
+}
+
+/// What `setMotion` takes. `kind` has to be **said**: `null` takes the motion away, and a
+/// patch that leaves it out is malformed rather than a way to clear one by accident. Each
+/// of the rest present is one thing to set, as an entrance's are.
+#[derive(Deserialize)]
+struct MotionPatch {
+    #[serde(deserialize_with = "said")]
+    kind: Option<MotionKind>,
+    #[serde(default)]
+    speed: Option<EnterSpeed>,
+    #[serde(default)]
+    amount: Option<MotionAmount>,
+    #[serde(default)]
+    together: Option<bool>,
+}
+
+/// An optional value whose field must be present: serde reads a missing `Option` as
+/// `None` by itself, and a field read through a function of its own is required.
+fn said<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
 }
 
 /// What `setSceneTiming` takes, likewise. `hold` is in milliseconds.
@@ -41,6 +67,24 @@ impl WasmEngine {
                 .borrow_mut()
                 .engine
                 .set_entrance(patch.kind, patch.speed, patch.with);
+            self.flush();
+        }
+    }
+
+    /// Sets how the selection moves once it has arrived, from a JSON object of `kind`,
+    /// `speed`, `amount` and `together`. `kind` is the motion, and `null` takes it away;
+    /// each of the rest is one thing to set, and is left as it was when absent or `null`.
+    /// It replaces whatever motions the selection had with this one. One step. A
+    /// malformed patch — an unknown word, or no `kind` at all — changes nothing.
+    #[wasm_bindgen(js_name = setMotion)]
+    pub fn set_motion(&self, json: &str) {
+        if let Ok(patch) = serde_json::from_str::<MotionPatch>(json) {
+            self.cell.borrow_mut().engine.set_motion(
+                patch.kind,
+                patch.speed,
+                patch.amount,
+                patch.together,
+            );
             self.flush();
         }
     }

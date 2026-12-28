@@ -15,10 +15,11 @@ use crate::render::default_arrowhead;
 use crate::render::opts::{dash_array, generate_rough_options};
 use crate::render::reveal::{
     brush_sweeps, ease_out, fill_box, laying_in, outline_progress, partial_outline, partial_points,
-    partial_text, pop_scale, sketch_so_far,
+    partial_text, placed, pop_scale, sketch_so_far, travels, Placed,
 };
 use crate::render::scroll::{chrome_digest, layer_key, LayerKey};
 use crate::scene::element::StrokeStyle;
+use crate::scene::motion::{element_matrix, mul};
 use crate::scene::playback::{EnterKind, Reveal};
 use crate::scene::{DrawElement, DrawElementType};
 use crate::selection::{selection_corners_padded, selection_handles, HandleKind};
@@ -262,8 +263,11 @@ fn replay(ctx: &CanvasRenderingContext2d, element: &DrawElement) {
         replay_traced(ctx, element, progress);
         return;
     }
+    if FRESH.with(std::cell::Cell::get) {
+        replay_fresh(ctx, element);
+        return;
+    }
     let fingerprint = shape_fingerprint(element);
-    let fill_weight = element.stroke_width / 2.0;
 
     PATHS_USED.with(|used| used.borrow_mut().insert(fingerprint));
 
@@ -289,27 +293,54 @@ fn replay(ctx: &CanvasRenderingContext2d, element: &DrawElement) {
         };
 
         for (kind, path) in paths {
-            match kind {
-                OpSetKind::Path => {
-                    set_stroke(ctx, &element.stroke_color);
-                    set_line_width_cached(ctx, element.stroke_width);
-                    set_dash_cached(ctx, dash_array(element));
-                    ctx.stroke_with_path(path);
-                }
-                OpSetKind::FillPath => {
-                    set_fill(ctx, &element.background_color);
-                    set_dash_cached(ctx, None);
-                    ctx.fill_with_path_2d(path);
-                }
-                OpSetKind::FillSketch => {
-                    set_stroke(ctx, &element.background_color);
-                    set_line_width_cached(ctx, fill_weight);
-                    set_dash_cached(ctx, None);
-                    ctx.stroke_with_path(path);
-                }
-            }
+            draw_set(ctx, element, *kind, path);
         }
     });
+}
+
+/// Draws one op set of `element` as rough's own canvas would: see [`replay`].
+fn draw_set(ctx: &CanvasRenderingContext2d, element: &DrawElement, kind: OpSetKind, path: &Path2d) {
+    match kind {
+        OpSetKind::Path => {
+            set_stroke(ctx, &element.stroke_color);
+            set_line_width_cached(ctx, element.stroke_width);
+            set_dash_cached(ctx, dash_array(element));
+            ctx.stroke_with_path(path);
+        }
+        OpSetKind::FillPath => {
+            set_fill(ctx, &element.background_color);
+            set_dash_cached(ctx, None);
+            ctx.fill_with_path_2d(path);
+        }
+        OpSetKind::FillSketch => {
+            set_stroke(ctx, &element.background_color);
+            set_line_width_cached(ctx, element.stroke_width / 2.0);
+            set_dash_cached(ctx, None);
+            ctx.stroke_with_path(path);
+        }
+    }
+}
+
+/// [`replay`] for a line a motion has changed the shape of (`scene/motion.rs` ›
+/// `Moved::deformed`): water, the boil of a hand-drawn line, an arm that whips. `element`
+/// is the copy with the displaced points, and everything drawn of it — its line, and the
+/// colour inside a loop — is generated from those points here, so ink and colour move
+/// together.
+///
+/// Built afresh and kept nowhere, for the reason [`replay_traced`] is. Both caches are
+/// keyed by what the geometry is, and this geometry is another one at every moment of the
+/// show: kept, a wave would leave sixty shapes and sixty paths a second behind it, each
+/// drawn once. So neither [`SHAPES`] nor [`PATHS`] is asked, or told.
+///
+/// The seed is the element's own, so rough's hand is the same hand from one moment to the
+/// next and only the points move under it.
+fn replay_fresh(ctx: &CanvasRenderingContext2d, element: &DrawElement) {
+    let Some(drawable) = crate::render::shape::element_drawable(element) else {
+        return;
+    };
+    for (kind, path) in build_paths(&drawable) {
+        draw_set(ctx, element, kind, &path);
+    }
 }
 
 /// [`replay`] for an element still being traced as its scene is played: its outline so
@@ -469,9 +500,15 @@ fn with_element_transform(
     body: impl FnOnce(),
 ) {
     let (entering, scale) = entrance_look(element);
-    set_alpha_cached(ctx, own_alpha(element) * entering);
+    // Where the show has put it, when it has put it anywhere but where it rests: its
+    // motion and an entrance that travels, as one matrix in place of its own
+    // (`render/reveal.rs` › `placed`). Nothing here is worked out; it is asked for.
+    let shown = PLACED.with(std::cell::Cell::get);
+    let travelling = shown.map_or(1.0, |shown| shown.alpha);
+    set_alpha_cached(ctx, own_alpha(element) * entering * travelling);
 
-    let mut m = mul(view, element_matrix(element));
+    let own = shown.map_or_else(|| element_matrix(element), |shown| shown.matrix);
+    let mut m = mul(view, own);
     if (scale - 1.0).abs() > f64::EPSILON {
         // About the middle of its own box, so it grows where it stands.
         let (cx, cy) = (element.width.abs() / 2.0, element.height.abs() / 2.0);
@@ -527,52 +564,16 @@ fn entrance_look(element: &DrawElement) -> (f64, f64) {
         EnterKind::Fade => (ease_out(reveal.progress), 1.0),
         EnterKind::Pop => (ease_out(reveal.progress), pop_scale(reveal.progress)),
         EnterKind::Draw if !is_traced(element.kind) => (ease_out(reveal.progress), 1.0),
-        EnterKind::Draw | EnterKind::None => (1.0, 1.0),
+        // The four that move a thing into its place are whole here, and as strong as
+        // `render/reveal.rs` › `placed` says: where each is at a moment, and how clear a
+        // built thing still is, come to `with_element_transform` through `PLACED`.
+        EnterKind::Draw
+        | EnterKind::None
+        | EnterKind::Build
+        | EnterKind::Drop
+        | EnterKind::Slide
+        | EnterKind::Grow => (1.0, 1.0),
     }
-}
-
-/// An element's own transform — mirror, position, rotation — from its local space to the
-/// world.
-fn element_matrix(element: &DrawElement) -> [f64; 6] {
-    // Shapes only: a line or arrow carries its mirror in its points, so the sign of its
-    // width means nothing and applying it would reverse the element a second time.
-    let (sx, sy) = crate::scene::geometry::mirror_signs(element);
-
-    // Element-local: mirror, then translate to the origin, and rotate about the centre
-    // if turned.
-    if element.angle == 0.0 {
-        [sx, 0.0, 0.0, sy, element.x, element.y]
-    } else {
-        // The pivot in the element's own coordinates, and the same pivot in world space.
-        // For a shape this is the middle of its box, as before. For a line or arrow it is
-        // the middle of its *points*: reading it as `x + width / 2` put the pivot outside
-        // a leftward arrow altogether, so turning one swung it around a point past its
-        // own tip.
-        let (lcx, lcy) = crate::scene::geometry::local_center(element);
-        let centre = crate::scene::geometry::rotation_center(element);
-        let (sin, cos) = element.angle.sin_cos();
-        // T(centre) * R * S(sx, sy) * T(-local centre)
-        [
-            sx * cos,
-            sx * sin,
-            -sy * sin,
-            sy * cos,
-            centre.x - sx * cos * lcx + sy * sin * lcy,
-            centre.y - sx * sin * lcx - sy * cos * lcy,
-        ]
-    }
-}
-
-/// Multiplies two 2x3 affine transforms in Canvas2D's `[a, b, c, d, e, f]` order.
-fn mul(p: [f64; 6], q: [f64; 6]) -> [f64; 6] {
-    [
-        p[0] * q[0] + p[2] * q[1],
-        p[1] * q[0] + p[3] * q[1],
-        p[0] * q[2] + p[2] * q[3],
-        p[1] * q[2] + p[3] * q[3],
-        p[0] * q[4] + p[2] * q[5] + p[4],
-        p[1] * q[4] + p[3] * q[5] + p[5],
-    ]
 }
 
 /// The canvas state the painter believes is currently set.
@@ -614,6 +615,18 @@ thread_local! {
     /// playing. Set per element by the scene loop and read where an element is drawn, as
     /// [`ERASE_FADE`] is, so no painting function takes the playback as a parameter.
     static REVEAL: std::cell::Cell<Option<Reveal>> = const { std::cell::Cell::new(None) };
+
+    /// Where the show has put the element being painted, when that is not where it rests:
+    /// moved by its motion, travelling in, or both (`render/reveal.rs` › `placed`). `None`
+    /// for everything else — which is everything, whenever no scene is being played. Set
+    /// per element by the scene loop and read where an element sets its transform, as
+    /// [`REVEAL`] is.
+    static PLACED: std::cell::Cell<Option<Placed>> = const { std::cell::Cell::new(None) };
+
+    /// Whether the element being painted is a copy whose points a motion has displaced
+    /// (`scene/motion.rs` › `Moved::deformed`). Its geometry is this moment's alone, so
+    /// it is generated afresh and no cache is asked or told: see [`replay_fresh`].
+    static FRESH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 
     /// Whether every colour set on the context goes through the dark-mode filter first.
     ///
@@ -1243,7 +1256,29 @@ fn paint_elements_faded(
                 .is_some_and(|frame| view.erasing.contains(frame));
         ERASE_FADE.with(|fade| fade.set(if marked { READY_TO_ERASE_OPACITY } else { 1.0 }));
         REVEAL.with(|playing| playing.set(reveal));
-        paint_element(ctx, view_transform, element, view);
+        // While a scene is played, what has arrived may be moving and what is coming in
+        // may be travelling. Where each is, is asked for and never worked out here; a
+        // line whose shape its motion has changed is painted from a copy with the points
+        // it has at this moment. At rest neither map holds anything, and nothing is asked.
+        let moved = view.motion.get(&element.id);
+        let reshaped = moved.and_then(|moved| moved.deformed(element));
+        if moved.is_some() || reveal.is_some() {
+            // A label travels as its piece does: it is asked about with its shape.
+            let shape = reveal
+                .filter(|reveal| travels(reveal.kind))
+                .and(element.container_id.as_deref())
+                .and_then(|container| view.scene.get(container));
+            PLACED.with(|shown| shown.set(placed(element, shape, reveal, moved)));
+            FRESH.with(|fresh| fresh.set(reshaped.is_some()));
+        }
+        paint_element(
+            ctx,
+            view_transform,
+            reshaped.as_ref().unwrap_or(element),
+            view,
+        );
+        PLACED.with(|shown| shown.set(None));
+        FRESH.with(|fresh| fresh.set(false));
         // A flipbook cel: the cel before it, ghosted on its paper and under what it holds
         // — the frame is painted first, its children after (`engine/flipbook.rs`).
         if let Some(ghost) = view.onion.get(element.id.as_str()) {
@@ -1912,7 +1947,12 @@ fn paint_linear_around(
     let hole = crate::render::label_hole(label);
     let reach = crate::render::label_cut_reach(element);
     ctx.save();
-    let _ = ctx.set_transform(view[0], view[1], view[2], view[3], view[4], view[5]);
+    // In the world — and, while a scene is played, wherever the show has carried the
+    // arrow: its label rides it (`scene/motion.rs`), so the gap goes with the words.
+    let world = PLACED
+        .with(std::cell::Cell::get)
+        .map_or(view, |shown| mul(view, shown.lead));
+    let _ = ctx.set_transform(world[0], world[1], world[2], world[3], world[4], world[5]);
     ctx.begin_path();
     ctx.rect(reach.x, reach.y, reach.width, reach.height);
     ctx.move_to(hole.x, hole.y);
@@ -2066,14 +2106,20 @@ fn paint_arrowheads(ctx: &CanvasRenderingContext2d, element: &DrawElement, backg
     // The body's own rough curve was just drawn by `replay` — its ops are what
     // `getArrowheadPoints` reads a head's tip and direction from, not the element's raw
     // points (see the module doc on `crate::render::arrowheads`).
-    let ops: Vec<Op> = SHAPES
-        .with(|shapes| {
+    let ops: Vec<Op> = if FRESH.with(std::cell::Cell::get) {
+        // An arrow whose line a motion has reshaped: the same line [`replay_fresh`] drew,
+        // generated again from the same points and the same seed, and kept nowhere.
+        crate::render::shape::element_drawable(element)
+            .map(|drawable| curve_path_ops(&drawable).to_vec())
+    } else {
+        SHAPES.with(|shapes| {
             shapes
                 .borrow_mut()
                 .get(element)
                 .map(|drawable| curve_path_ops(drawable).to_vec())
         })
-        .unwrap_or_default();
+    }
+    .unwrap_or_default();
     if ops.is_empty() {
         return;
     }
@@ -2127,15 +2173,14 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
         if traced.len() < 2 {
             return;
         }
-        with_element_transform(ctx, view, element, || {
-            set_fill(ctx, &element.stroke_color);
-            if let Some(path) = freehand_path(&traced, element.stroke_width, unit, detail) {
-                if unit != 1.0 {
-                    let _ = ctx.scale(unit, unit);
-                }
-                ctx.fill_with_path_2d(&path);
-            }
-        });
+        fill_stroke_fresh(ctx, view, element, &traced, unit, detail);
+        return;
+    }
+    // A stroke its motion has reshaped (`Moved::deformed`): these points are this moment's
+    // alone. Not cached, for the reason a traced one is not — the cache is keyed on the
+    // points, and a stroke that waves would leave a path behind it at every frame.
+    if FRESH.with(std::cell::Cell::get) {
+        fill_stroke_fresh(ctx, view, element, points, unit, detail);
         return;
     }
     let key = crate::render::path_data::freehand_key(points, element.stroke_width, unit, detail);
@@ -2159,6 +2204,27 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
                 ctx.fill_with_path_2d(path);
             }
         });
+    });
+}
+
+/// Fills the ink of a freehand stroke through `points`, built for this frame and kept
+/// nowhere: a stroke so far while it is traced, or one a motion has reshaped.
+fn fill_stroke_fresh(
+    ctx: &CanvasRenderingContext2d,
+    view: [f64; 6],
+    element: &DrawElement,
+    points: &[[f64; 2]],
+    unit: f64,
+    detail: f64,
+) {
+    with_element_transform(ctx, view, element, || {
+        set_fill(ctx, &element.stroke_color);
+        if let Some(path) = freehand_path(points, element.stroke_width, unit, detail) {
+            if unit != 1.0 {
+                let _ = ctx.scale(unit, unit);
+            }
+            ctx.fill_with_path_2d(&path);
+        }
     });
 }
 

@@ -33,6 +33,15 @@ pub enum EnterKind {
     Fade,
     /// Fades in while growing to its size.
     Pop,
+    /// Rises into its place from below, whole and opaque: a course of stone laid on the
+    /// one under it. A group that builds, builds piece by piece.
+    Build,
+    /// Falls into its place from above and bounces once. A group drops piece by piece.
+    Drop,
+    /// Comes in from the left.
+    Slide,
+    /// Grows from its base to its size, a little past it, and settles.
+    Grow,
     /// There from the scene's first moment; takes no time and delays nothing.
     None,
 }
@@ -150,6 +159,17 @@ pub const TEXT_MS_PER_CHAR: f64 = 30.0;
 pub const GROUP_DRAW_MS: f64 = 450.0;
 pub const FADE_MS: f64 = 350.0;
 pub const POP_MS: f64 = 280.0;
+// The four entrances that move a thing into its place (`render/reveal.rs` › `arrival`).
+// No episode to measure these off — the series draws everything — so they are set beside
+// a shape's 450 ms: long enough to see the thing travel, short enough not to hold a scene.
+pub const BUILD_MS: f64 = 420.0;
+/// Longer than the others: the fall and then the bounce.
+pub const DROP_MS: f64 = 520.0;
+pub const SLIDE_MS: f64 = 420.0;
+pub const GROW_MS: f64 = 420.0;
+/// A group that builds or drops, the whole of it: its pieces one after another, and a
+/// wall of many courses still up in about a second.
+pub const GROUP_BUILD_MS: f64 = 1100.0;
 pub const SLOW_FACTOR: f64 = 1.8;
 pub const FAST_FACTOR: f64 = 0.5;
 /// How long a finished scene stays, when its frame says nothing.
@@ -209,7 +229,9 @@ fn draw_ms(element: &DrawElement) -> f64 {
     }
 }
 
-fn speed_factor(speed: EnterSpeed) -> f64 {
+/// What a duration at normal speed is multiplied by at `speed`. An entrance's, and a
+/// motion's period (`scene/motion.rs`): one meaning for Slow and Fast everywhere.
+pub fn speed_factor(speed: EnterSpeed) -> f64 {
     match speed {
         EnterSpeed::Slow => SLOW_FACTOR,
         EnterSpeed::Normal => 1.0,
@@ -222,6 +244,10 @@ fn entrance_ms(element: &DrawElement, entrance: &Entrance) -> f64 {
         EnterKind::None => return 0.0,
         EnterKind::Fade => FADE_MS,
         EnterKind::Pop => POP_MS,
+        EnterKind::Build => BUILD_MS,
+        EnterKind::Drop => DROP_MS,
+        EnterKind::Slide => SLIDE_MS,
+        EnterKind::Grow => GROW_MS,
         EnterKind::Draw => draw_ms(element),
     };
     base * speed_factor(entrance.speed())
@@ -233,6 +259,21 @@ fn has_words(label: &DrawElement) -> bool {
         .text
         .as_deref()
         .is_some_and(|text| !text.trim().is_empty())
+}
+
+/// Where the unit that begins at `own[at]` ends: one element, or the run of siblings after
+/// it that share its outermost group. `own` is a scene's children in array order, without
+/// their labels. An entrance is one unit ([`scene_cues`]), and so is a body that moves as
+/// one (`scene/motion.rs` › `group_motion`): the two must cut a scene the same way.
+pub(crate) fn unit_end(own: &[&DrawElement], at: usize) -> usize {
+    let group = own[at].group_ids.last();
+    let mut end = at + 1;
+    if group.is_some() {
+        while end < own.len() && own[end].group_ids.last() == group {
+            end += 1;
+        }
+    }
+    end
 }
 
 /// The timeline of the scene `frame_id`: a cue for each live child, in the order
@@ -283,13 +324,7 @@ pub fn scene_cues<'a>(ordered: impl Iterator<Item = &'a DrawElement>, frame_id: 
         .collect();
     let mut at = 0;
     while at < own.len() {
-        let group = own[at].group_ids.last();
-        let mut end_of_unit = at + 1;
-        if group.is_some() {
-            while end_of_unit < own.len() && own[end_of_unit].group_ids.last() == group {
-                end_of_unit += 1;
-            }
-        }
+        let end_of_unit = unit_end(&own, at);
         let unit = &own[at..end_of_unit];
         at = end_of_unit;
 
@@ -314,51 +349,82 @@ pub fn scene_cues<'a>(ordered: impl Iterator<Item = &'a DrawElement>, frame_id: 
         } else {
             next_start
         };
-        let done = if kind == EnterKind::Draw {
-            // One after another, end to end. A label with nothing to write takes no time.
-            let timed: Vec<(&DrawElement, f64)> = members
-                .map(|element| {
-                    let silent = element.container_id.is_some() && !has_words(element);
-                    let ms = if silent {
-                        0.0
-                    } else {
-                        entrance_ms(element, entrance)
-                    };
-                    (element, ms)
-                })
-                .collect();
-            let total: f64 = timed.iter().map(|(_, ms)| ms).sum();
-            // A group has one short entrance for the whole of it, and is never slower
-            // than its members one after another would be.
-            let whole = if unit.len() > 1 {
-                total.min(GROUP_DRAW_MS * speed_factor(entrance.speed()))
+        let done =
+            if kind == EnterKind::Draw {
+                // One after another, end to end. A label with nothing to write takes no time.
+                let timed: Vec<(&DrawElement, f64)> = members
+                    .map(|element| {
+                        let silent = element.container_id.is_some() && !has_words(element);
+                        let ms = if silent {
+                            0.0
+                        } else {
+                            entrance_ms(element, entrance)
+                        };
+                        (element, ms)
+                    })
+                    .collect();
+                let total: f64 = timed.iter().map(|(_, ms)| ms).sum();
+                // A group has one short entrance for the whole of it, and is never slower
+                // than its members one after another would be.
+                let whole = if unit.len() > 1 {
+                    total.min(GROUP_DRAW_MS * speed_factor(entrance.speed()))
+                } else {
+                    total
+                };
+                let scale = if total > 0.0 { whole / total } else { 0.0 };
+                let mut clock = start;
+                for (element, ms) in timed {
+                    let end = clock + ms * scale;
+                    cues.push(Cue {
+                        id: element.id.clone(),
+                        start: clock,
+                        end,
+                        kind,
+                    });
+                    clock = end;
+                }
+                clock
+            } else if matches!(kind, EnterKind::Build | EnterKind::Drop) {
+                // Piece by piece, in the author's order — the bottom course first — each with
+                // an equal share: a piece moves into place, it is not traced, so its length
+                // says nothing about how long it takes. A group has one entrance for the
+                // whole of it and is never slower than its pieces one after another would be.
+                let each = entrance_ms(unit[0], entrance);
+                #[allow(clippy::cast_precision_loss)]
+                let pieces = unit.len() as f64;
+                let whole = if unit.len() > 1 {
+                    (each * pieces).min(GROUP_BUILD_MS * speed_factor(entrance.speed()))
+                } else {
+                    each
+                };
+                let share = whole / pieces;
+                let mut clock = start;
+                for element in unit {
+                    let end = clock + share;
+                    // A label rides the piece it is written on.
+                    cues.extend(std::iter::once(*element).chain(label_of(element)).map(
+                        |element| Cue {
+                            id: element.id.clone(),
+                            start: clock,
+                            end,
+                            kind,
+                        },
+                    ));
+                    clock = end;
+                }
+                clock
             } else {
-                total
-            };
-            let scale = if total > 0.0 { whole / total } else { 0.0 };
-            let mut clock = start;
-            for (element, ms) in timed {
-                let end = clock + ms * scale;
-                cues.push(Cue {
+                // Faded, popped, slid or grown: all of it over the same moment, labels with
+                // their shapes.
+                let end = start + entrance_ms(unit[0], entrance);
+                cues.extend(members.map(|element| Cue {
                     id: element.id.clone(),
-                    start: clock,
+                    start,
                     end,
                     kind,
-                });
-                clock = end;
-            }
-            clock
-        } else {
-            // Faded or popped: all of it over the same moment, labels with their shapes.
-            let end = start + entrance_ms(unit[0], entrance);
-            cues.extend(members.map(|element| Cue {
-                id: element.id.clone(),
-                start,
-                end,
-                kind,
-            }));
-            end
-        };
+                }));
+                end
+            };
         previous_start = start;
         next_start = next_start.max(done + CUE_GAP_MS);
     }

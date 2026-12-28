@@ -667,3 +667,246 @@ fn two_groups_are_two_entrances_and_a_bubble_is_written_inside_its_own() {
     assert_close(words.start, bubble.end);
     assert!(words.end - tail.start <= GROUP_DRAW_MS + 1e-9);
 }
+
+// More than one way to arrive: the four entrances that move a thing into its place
+// (`docs/reference/playback.md`). Whole and opaque, as a faded or popped thing is.
+
+fn entering_by(kind: EnterKind) -> Entrance {
+    Entrance {
+        kind: Some(kind),
+        ..Entrance::default()
+    }
+}
+
+#[test]
+fn a_thing_that_builds_drops_slides_or_grows_takes_its_own_time() {
+    for (kind, ms) in [
+        (EnterKind::Build, 420.0),
+        (EnterKind::Drop, 520.0),
+        (EnterKind::Slide, 420.0),
+        (EnterKind::Grow, 420.0),
+    ] {
+        // A stroke of any length: it is moved into place, not traced.
+        for element in [
+            inside(box_at(0.0, 0.0, 100.0, 80.0), "a"),
+            stroke("a", 5000.0),
+        ] {
+            let elements = [
+                scene_frame(),
+                entering(element.clone(), entering_by(kind)),
+                inside(box_at(200.0, 0.0, 100.0, 80.0), "next"),
+            ];
+            let cues = scene_cues(elements.iter(), FRAME);
+            let a = cue(&cues, "a");
+            assert_eq!(a.kind, kind);
+            assert_close_msg(a.start, 0.0, format!("{kind:?}"));
+            assert_close_msg(a.end, ms, format!("{kind:?}"));
+            assert_close_msg(
+                cue(&cues, "next").start,
+                ms + CUE_GAP_MS,
+                format!("{kind:?}"),
+            );
+
+            for (speed, factor) in [
+                (EnterSpeed::Slow, SLOW_FACTOR),
+                (EnterSpeed::Fast, FAST_FACTOR),
+            ] {
+                let paced = Entrance {
+                    kind: Some(kind),
+                    speed: Some(speed),
+                    ..Entrance::default()
+                };
+                let elements = [scene_frame(), entering(element.clone(), paced)];
+                let cues = scene_cues(elements.iter(), FRAME);
+                assert_close_msg(cues_end(&cues), ms * factor, format!("{kind:?} {speed:?}"));
+            }
+        }
+    }
+    assert_close(BUILD_MS, 420.0);
+    assert_close(DROP_MS, 520.0);
+    assert_close(SLIDE_MS, 420.0);
+    assert_close(GROW_MS, 420.0);
+    assert_close(GROUP_BUILD_MS, 1100.0);
+}
+
+/// "Build the pyramid, piece by piece": a group that builds goes member by member, in
+/// the author's order — the bottom course first — each with an equal share, the whole of
+/// it in `GROUP_BUILD_MS`. The same for one that drops.
+#[test]
+fn a_group_that_builds_goes_member_by_member_within_the_groups_time() {
+    for kind in [EnterKind::Build, EnterKind::Drop] {
+        // Courses of very different lengths: a piece is moved, so its length says nothing.
+        let elements = [
+            scene_frame(),
+            entering(grouped("base", 900.0, "pyramid"), entering_by(kind)),
+            grouped("second", 600.0, "pyramid"),
+            grouped("third", 300.0, "pyramid"),
+            grouped("cap", 20.0, "pyramid"),
+            inside(box_at(400.0, 0.0, 100.0, 80.0), "next"),
+        ];
+        let cues = scene_cues(elements.iter(), FRAME);
+        let order = ["base", "second", "third", "cap"];
+        let share = GROUP_BUILD_MS / 4.0;
+        let mut clock = 0.0;
+        for id in order {
+            let piece = cue(&cues, id);
+            assert_eq!(piece.kind, kind);
+            assert_close_msg(piece.start, clock, format!("{kind:?} {id}"));
+            assert_close_msg(piece.end - piece.start, share, format!("{kind:?} {id}"));
+            clock = piece.end;
+        }
+        assert_close(clock, GROUP_BUILD_MS);
+        assert_close(cue(&cues, "next").start, GROUP_BUILD_MS + CUE_GAP_MS);
+
+        // Part-way: the bottom course is in place while the top one has not begun.
+        let reveal = reveal_at(&cues, share * 1.5);
+        assert!(
+            !reveal.contains_key("base"),
+            "the bottom course has arrived"
+        );
+        assert_close(reveal["second"].progress, 0.5);
+        assert_eq!(reveal["second"].kind, kind);
+        assert_close(reveal["cap"].progress, 0.0);
+
+        // Its speed is the first member's, as a drawn group's is.
+        let slow = Entrance {
+            kind: Some(kind),
+            speed: Some(EnterSpeed::Slow),
+            ..Entrance::default()
+        };
+        let elements = [
+            scene_frame(),
+            entering(grouped("base", 900.0, "pyramid"), slow),
+            grouped("second", 600.0, "pyramid"),
+            grouped("third", 300.0, "pyramid"),
+            grouped("cap", 20.0, "pyramid"),
+        ];
+        assert_close(
+            cues_end(&scene_cues(elements.iter(), FRAME)),
+            GROUP_BUILD_MS * SLOW_FACTOR,
+        );
+    }
+}
+
+#[test]
+fn a_group_that_builds_is_never_slower_than_its_pieces_one_by_one() {
+    for (kind, each) in [(EnterKind::Build, BUILD_MS), (EnterKind::Drop, DROP_MS)] {
+        // Two pieces: one after the other they are quicker than the group's whole time.
+        let elements = [
+            scene_frame(),
+            entering(grouped("a", 900.0, "wall"), entering_by(kind)),
+            grouped("b", 900.0, "wall"),
+        ];
+        let cues = scene_cues(elements.iter(), FRAME);
+        assert_close(cue(&cues, "a").end, each);
+        assert_close(cue(&cues, "b").start, each);
+        assert_close(cues_end(&cues), each * 2.0);
+    }
+    const { assert!(DROP_MS * 2.0 < GROUP_BUILD_MS) };
+    // And many pieces are still up in the group's time, where one by one they took far longer.
+    const { assert!(BUILD_MS * 6.0 > GROUP_BUILD_MS * 2.0) };
+}
+
+/// A group that slides or grows does so as one, every member over the same moment, as a
+/// group that fades does.
+#[test]
+fn a_group_that_slides_or_grows_goes_together() {
+    for (kind, ms) in [(EnterKind::Slide, SLIDE_MS), (EnterKind::Grow, GROW_MS)] {
+        let elements = [
+            scene_frame(),
+            entering(grouped("a", 900.0, "cart"), entering_by(kind)),
+            grouped("b", 300.0, "cart"),
+            grouped("c", 20.0, "cart"),
+            inside(box_at(400.0, 0.0, 100.0, 80.0), "next"),
+        ];
+        let cues = scene_cues(elements.iter(), FRAME);
+        for id in ["a", "b", "c"] {
+            let member = cue(&cues, id);
+            assert_eq!(member.kind, kind);
+            assert_close_msg(member.start, 0.0, format!("{kind:?} {id}"));
+            assert_close_msg(member.end, ms, format!("{kind:?} {id}"));
+        }
+        assert_close(cue(&cues, "next").start, ms + CUE_GAP_MS);
+    }
+}
+
+/// A label is on its piece: it rises, falls, slides or grows with it, over the same
+/// moment — it is not written afterwards, as it is on a shape that is drawn.
+#[test]
+fn a_label_moves_into_place_with_its_shape() {
+    for kind in [
+        EnterKind::Build,
+        EnterKind::Drop,
+        EnterKind::Slide,
+        EnterKind::Grow,
+    ] {
+        let mut stone = entering(
+            inside(box_at(0.0, 0.0, 200.0, 100.0), "stone"),
+            entering_by(kind),
+        );
+        stone.group_ids = vec!["wall".into()];
+        let mut words = inside(text_at(20.0, 30.0, 100.0, 25.0), "words");
+        words.text = Some("Giza".into());
+        words.group_ids = vec!["wall".into()];
+        stone.bound_text_id = Some("words".into());
+        words.container_id = Some("stone".into());
+        let elements = [scene_frame(), stone, words, grouped("top", 100.0, "wall")];
+        let cues = scene_cues(elements.iter(), FRAME);
+        let (stone, words) = (cue(&cues, "stone"), cue(&cues, "words"));
+        assert_eq!(words.kind, kind);
+        assert_close_msg(words.start, stone.start, format!("{kind:?}"));
+        assert_close_msg(words.end, stone.end, format!("{kind:?}"));
+        // The label is no piece of its own: two pieces, not three.
+        let top = cue(&cues, "top");
+        if matches!(kind, EnterKind::Build | EnterKind::Drop) {
+            assert_close_msg(top.start, stone.end, format!("{kind:?}"));
+            assert_close_msg(
+                top.end - top.start,
+                stone.end - stone.start,
+                format!("{kind:?}"),
+            );
+        } else {
+            assert_close_msg(top.start, stone.start, format!("{kind:?}"));
+        }
+    }
+}
+
+#[test]
+fn the_new_entrances_are_written_by_their_names_and_set_like_the_others() {
+    let words: Vec<String> = [
+        EnterKind::Build,
+        EnterKind::Drop,
+        EnterKind::Slide,
+        EnterKind::Grow,
+    ]
+    .iter()
+    .map(|kind| {
+        serde_json::to_value(kind)
+            .expect("a word")
+            .as_str()
+            .expect("a word")
+            .to_owned()
+    })
+    .collect();
+    assert_eq!(words, ["build", "drop", "slide", "grow"]);
+    let read: EnterKind = serde_json::from_str("\"build\"").expect("the contract's word");
+    assert_eq!(read, EnterKind::Build);
+
+    let mut engine = engine_with_scene(vec![
+        scene_frame(),
+        inside(box_at(0.0, 0.0, 100.0, 80.0), "a"),
+    ]);
+    engine.select(vec!["a".into()]);
+    engine.set_entrance(Some(EnterKind::Drop), None, None);
+    assert_eq!(
+        engine.selection_style().enter.expect("a shape").kind,
+        Some(EnterKind::Drop)
+    );
+    let document: serde_json::Value =
+        serde_json::from_str(&engine.export_json()).expect("a JSON document");
+    assert_eq!(
+        document["elements"][1]["enter"],
+        serde_json::json!({ "kind": "drop" })
+    );
+    assert_close(engine.scene_plan()[0].draw_ms, DROP_MS);
+}

@@ -367,6 +367,11 @@ export interface DrawElement extends DrawElementStyle {
   pathStep?: number;
   /** How this element comes in when its scene is played; absent is traced, after the one before. */
   enter?: Entrance;
+  /**
+   * How this element keeps moving once it has arrived, while its scene is played: at most
+   * `MAX_MOTIONS`, applied in the order listed. Absent on everything nobody set moving.
+   */
+  motion?: Motion[];
   /** A frame's timing as a scene; absent is the default hold and the flight. */
   scene?: SceneTiming;
   version: number;
@@ -1046,8 +1051,21 @@ export const EMPTY_SELECTION_STYLE: SelectionStyle = {
  * Playback: a scene is a frame, and its children enter one after another in the order
  * they were drawn (`crates/draw-engine/src/scene/playback.rs`). No oracle.
  */
-export const ENTER_KINDS = ["draw", "fade", "pop", "none"] as const;
-/** Traced as it was drawn, faded in, popped in, or there from the scene's first moment. */
+export const ENTER_KINDS = [
+  "draw",
+  "fade",
+  "pop",
+  "none",
+  "build",
+  "drop",
+  "slide",
+  "grow",
+] as const;
+/**
+ * Traced as it was drawn, faded in, popped in, or there from the scene's first moment —
+ * or moved into its place, whole: built up from below, dropped from above, slid in from
+ * the left, grown from its base.
+ */
 export type EnterKind = (typeof ENTER_KINDS)[number];
 
 export const ENTER_SPEEDS = ["slow", "normal", "fast"] as const;
@@ -1056,6 +1074,41 @@ export type EnterSpeed = (typeof ENTER_SPEEDS)[number];
 export const SCENE_TRANSITIONS = ["fly", "cut", "fade"] as const;
 /** The camera flies to the next scene, the next scene is simply there, or through the background. */
 export type SceneTransition = (typeof SCENE_TRANSITIONS)[number];
+
+/**
+ * Motion: what an element that has arrived keeps doing while its scene is played
+ * (`crates/draw-engine/src/scene/motion.rs`). No oracle. In the order the panel offers
+ * them; the contract's lists (`packages/contract/src/element.ts`) mirror these.
+ */
+export const MOTION_KINDS = [
+  "sway",
+  "bob",
+  "drift",
+  "wave",
+  "swing",
+  "flap",
+  "dance",
+  "spin",
+  "pulse",
+  "boil",
+] as const;
+export type MotionKind = (typeof MOTION_KINDS)[number];
+
+export const MOTION_AMOUNTS = ["small", "normal", "big"] as const;
+export type MotionAmount = (typeof MOTION_AMOUNTS)[number];
+
+/** The most motions one element is moved by: the panel sets one, a script may write three. */
+export const MAX_MOTIONS = 3;
+
+/** One motion as it is stored: only the kind has to be said, absent is the default. */
+export interface Motion {
+  kind: MotionKind;
+  /** Slow is 1.8 times the period, fast half of it: an entrance's own factors. */
+  speed?: EnterSpeed;
+  amount?: MotionAmount;
+  /** The whole group moves as one body, rather than this element by itself. */
+  together?: boolean;
+}
 
 /** An element's entrance as it is stored: every field optional, absent the default. */
 export interface Entrance {
@@ -1080,6 +1133,19 @@ export interface EnterFacts {
   kind: EnterKind | null;
   speed: EnterSpeed | null;
   with: boolean | null;
+  /**
+   * How the selection moves once it has arrived: the kind everything selected shares.
+   * `null` when nothing selected moves, and when they differ — `motionMixed` tells the two
+   * apart. The first motion of each: a second or a third is a script's, and is not shown.
+   */
+  motion: MotionKind | null;
+  /** `null` for a selection that differs on it. What is still reads as `"normal"`. */
+  motionSpeed: EnterSpeed | null;
+  motionAmount: MotionAmount | null;
+  /** Whether the whole group moves as one; `false` for what is still. */
+  motionTogether: boolean | null;
+  /** The selection moves in more than one way, a still thing among moving ones included. */
+  motionMixed: boolean;
 }
 
 /** The selected scenes' timing, resolved: `null` for mixed. `hold` is in milliseconds. */

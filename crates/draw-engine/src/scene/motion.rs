@@ -1,0 +1,1182 @@
+//! Motion: what a thing that has arrived keeps doing while its scene is played.
+//!
+//! **No oracle.** Excalidraw animates nothing; this is a design of this project's own, the
+//! other half of playback (`scene/playback.rs`). An entrance is how a thing arrives; a
+//! motion is what it does once it has — a cloud that drifts, a wing that flaps, water that
+//! moves like water. `docs/reference/motion.md`.
+//!
+//! **A motion is a way of looking, exactly as playback is.** Nothing here writes to an
+//! element: a motion is a function of the element as it is stored and of the scene's clock,
+//! so the same moment is the same picture on every machine, and at rest — no scene being
+//! played — nothing moves at all. Bounds, hit testing and selection never see it.
+//!
+//! Pure: no engine, no clock, no canvas. The painter is left with nothing to decide. It
+//! asks [`scene_motion`] what every moving thing is doing at a moment and is handed, for
+//! each, one matrix and — when the line itself changes shape — its points:
+//!
+//! - a **rigid** motion is a transform about a pivot ([`rigid_matrix`]);
+//! - a **deforming** one moves the points of a stroke, a line or an arrow
+//!   ([`displaced_points`]): water, the boil of a hand-drawn line, an arm that whips.
+//!
+//! Every matrix is in **world** space and in Canvas2D's `[a, b, c, d, e, f]` order: it goes
+//! in front of the element's own transform ([`Moved::transform`]), so a thing that bobs
+//! rises up the page whichever way it is turned, and every member of a group that moves as
+//! one is handed the very same matrix.
+//!
+//! Every length is in drawing units for an element with no `size_scale` and is multiplied
+//! by [`unit_of`] — the rule every other length follows (`docs/reference/dynamic-size.md`).
+//! An angle and a percentage are not lengths and are not scaled.
+
+use std::collections::HashMap;
+use std::f64::consts::{PI, TAU};
+
+use serde::{Deserialize, Serialize};
+
+use super::element::DrawElement;
+use super::geometry::{
+    element_bounds, element_rotated_bounds, is_path_a_loop_within, is_point_based, is_transparent,
+    local_center, mirror_signs, rotation_center, LINE_CONFIRM_THRESHOLD,
+};
+use super::playback::{speed_factor, unit_end, EnterSpeed};
+use crate::camera::WorldBounds;
+use crate::text::layout::unit_of;
+
+/// How a thing moves once it has arrived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MotionKind {
+    /// Turns back and forth about the bottom of its box: a tree, a flag, a flower.
+    Sway,
+    /// Rises and falls.
+    Bob,
+    /// Travels sideways and back: a cloud.
+    Drift,
+    /// Water: a crest travels along the line. On anything that is not a line, a bob.
+    Wave,
+    /// Turns back and forth about its joint: an arm, a leg, a tail.
+    Swing,
+    /// Like a swing, quicker, and faster down than up: a wing.
+    Flap,
+    /// Hops, tilts from side to side and squashes as it lands.
+    Dance,
+    /// Turns round, steadily.
+    Spin,
+    /// Grows and shrinks.
+    Pulse,
+    /// The line boil of hand-drawn film. On anything that is not a line, nothing.
+    Boil,
+}
+
+/// Every kind, in the order the panel offers them.
+pub const MOTION_KINDS: [MotionKind; 10] = [
+    MotionKind::Sway,
+    MotionKind::Bob,
+    MotionKind::Drift,
+    MotionKind::Wave,
+    MotionKind::Swing,
+    MotionKind::Flap,
+    MotionKind::Dance,
+    MotionKind::Spin,
+    MotionKind::Pulse,
+    MotionKind::Boil,
+];
+
+/// How much a thing moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MotionAmount {
+    Small,
+    Normal,
+    Big,
+}
+
+pub const MOTION_AMOUNTS: [MotionAmount; 3] =
+    [MotionAmount::Small, MotionAmount::Normal, MotionAmount::Big];
+
+/// The most motions one element is moved by. The contract refuses a longer list; one that
+/// reached here anyway is read as its first three.
+pub const MAX_MOTIONS: usize = 3;
+
+/// One motion of an element. Only the kind has to be said; every other field is optional
+/// and absent means the default, as an [`Entrance`](super::playback::Entrance)'s are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Motion {
+    pub kind: MotionKind,
+    /// Slow is 1.8 times the period and fast half of it: the entrance's own factors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<EnterSpeed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<MotionAmount>,
+    /// The whole group moves as one body, rather than this element by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub together: Option<bool>,
+}
+
+impl Motion {
+    /// `kind` with nothing else said.
+    pub fn new(kind: MotionKind) -> Self {
+        Self {
+            kind,
+            speed: None,
+            amount: None,
+            together: None,
+        }
+    }
+
+    pub fn speed(&self) -> EnterSpeed {
+        self.speed.unwrap_or(EnterSpeed::Normal)
+    }
+
+    pub fn amount(&self) -> MotionAmount {
+        self.amount.unwrap_or(MotionAmount::Normal)
+    }
+
+    pub fn together(&self) -> bool {
+        self.together.unwrap_or(false)
+    }
+
+    /// This motion as it is stored: with whatever the defaults already say left out, so
+    /// two motions that move alike are written alike.
+    #[must_use]
+    pub fn normalized(self) -> Self {
+        Self {
+            kind: self.kind,
+            speed: self.speed.filter(|speed| *speed != EnterSpeed::Normal),
+            amount: self.amount.filter(|amount| *amount != MotionAmount::Normal),
+            together: self.together.filter(|together| *together),
+        }
+    }
+}
+
+/// A value for each amount: small, normal, big.
+pub type ByAmount = [f64; 3];
+
+fn at(table: ByAmount, amount: MotionAmount) -> f64 {
+    match amount {
+        MotionAmount::Small => table[0],
+        MotionAmount::Normal => table[1],
+        MotionAmount::Big => table[2],
+    }
+}
+
+// The tables. Chosen by eye against the series the look is modelled on
+// (`docs/reference/stories.md`): small enough that a still drawing stays a drawing, large
+// enough to be seen at the size a scene is played at.
+
+/// How far a swaying thing turns each way, in degrees.
+pub const SWAY_DEG: ByAmount = [3.0, 6.0, 12.0];
+pub const SWAY_MS: f64 = 2400.0;
+/// How far a bobbing thing rises and falls, in units.
+pub const BOB_UNITS: ByAmount = [3.0, 6.0, 12.0];
+pub const BOB_MS: f64 = 1400.0;
+/// How far a drifting thing travels each way, in units.
+pub const DRIFT_UNITS: ByAmount = [20.0, 40.0, 80.0];
+pub const DRIFT_MS: f64 = 9000.0;
+/// One turn of a spinning thing. Its amount scales nothing: a turn is a turn.
+pub const SPIN_MS: f64 = 8000.0;
+/// How much a pulsing thing grows and shrinks, as a share of its size.
+pub const PULSE_SHARE: ByAmount = [0.03, 0.06, 0.12];
+pub const PULSE_MS: f64 = 1600.0;
+/// How far a swinging thing turns each way, in degrees.
+pub const SWING_DEG: ByAmount = [10.0, 20.0, 35.0];
+pub const SWING_MS: f64 = 900.0;
+/// How far a flapping thing turns each way, in degrees.
+pub const FLAP_DEG: ByAmount = [16.0, 28.0, 44.0];
+pub const FLAP_MS: f64 = 360.0;
+/// The share of a flap spent on the way down: under half, so the stroke that lifts the
+/// bird is the quick one and the wing comes back up at its leisure.
+pub const FLAP_DOWN_SHARE: f64 = 0.35;
+/// How high a dancing thing hops, in units.
+pub const DANCE_HOP_UNITS: ByAmount = [6.0, 12.0, 22.0];
+/// How far it tilts each way, in degrees.
+pub const DANCE_TILT_DEG: ByAmount = [4.0, 8.0, 14.0];
+/// How much shorter, and wider, it is at the moment it lands.
+pub const DANCE_SQUASH: f64 = 0.04;
+/// One hop. The dance is back where it began after two: it leans one way on one hop and
+/// the other on the next.
+pub const DANCE_HOP_MS: f64 = 640.0;
+/// How far a waving line's points rise and fall, in units.
+pub const WAVE_UNITS: ByAmount = [1.5, 3.0, 6.0];
+/// From one crest to the next along the line, in units.
+pub const WAVE_LENGTH: f64 = 90.0;
+pub const WAVE_MS: f64 = 1800.0;
+/// How far a boiling line's points stray, in units.
+pub const BOIL_UNITS: ByAmount = [0.5, 1.0, 2.0];
+/// How long one set of a boil is held: the line is redrawn "on fours" and a bit.
+pub const BOIL_SET_MS: f64 = 150.0;
+/// How many sets a boil cycles through, as a line traced three times over is.
+pub const BOIL_SETS: u32 = 3;
+/// How much later the tip of a bent stroke is than its joint, in radians of the swing.
+pub const BEND_LAG: f64 = 0.9;
+/// How the turning grows from the joint to the tip: under 1, so the stroke is already
+/// turning a little way out and the bend is spread along it rather than kept for the tip.
+pub const BEND_POWER: f64 = 0.6;
+
+/// One cycle of `kind` at normal speed, in milliseconds: a sway there and back, a turn of
+/// a spin, one hop of a dance, one set of a boil.
+pub fn cycle_ms(kind: MotionKind) -> f64 {
+    match kind {
+        MotionKind::Sway => SWAY_MS,
+        MotionKind::Bob => BOB_MS,
+        MotionKind::Drift => DRIFT_MS,
+        MotionKind::Wave => WAVE_MS,
+        MotionKind::Swing => SWING_MS,
+        MotionKind::Flap => FLAP_MS,
+        MotionKind::Dance => DANCE_HOP_MS,
+        MotionKind::Spin => SPIN_MS,
+        MotionKind::Pulse => PULSE_MS,
+        MotionKind::Boil => BOIL_SET_MS,
+    }
+}
+
+/// After how long `motion` is back exactly where it began, at its own speed.
+///
+/// Of the motion **as it is said**: a wave's is the 1,800 ms its crest takes to come round
+/// on a line. A wave with no line to travel along is a bob in every way, its clock too
+/// ([`stiff`]) — it is back after a bob's 1,400 ms and not after this. Ask for the period
+/// of what it is made into.
+pub fn period_ms(motion: &Motion) -> f64 {
+    let cycles = match motion.kind {
+        MotionKind::Dance => 2.0,
+        MotionKind::Boil => f64::from(BOIL_SETS),
+        _ => 1.0,
+    };
+    cycle_ms(motion.kind) * cycles * speed_factor(motion.speed())
+}
+
+/// How many cycles of `motion` have gone by at `t_ms` of the scene's clock. The phase runs
+/// from the scene's start and not from the element's arrival, so two things with the same
+/// motion move together.
+fn turns(motion: &Motion, t_ms: f64) -> f64 {
+    t_ms / (cycle_ms(motion.kind) * speed_factor(motion.speed()))
+}
+
+/// How long a thing takes to take its motion up once it has arrived, in milliseconds.
+pub const SETTLE_MS: f64 = 400.0;
+
+/// How much of its motion a thing has taken up `since_ms` after it arrived, from 0 to 1.
+///
+/// A thing is drawn where it rests, and the clock its motion runs from did not wait for
+/// it: the moment it arrives, a bob is some way up and a sway some way over. Set off at
+/// once it would jump there in one frame. So for [`SETTLE_MS`] its reach grows from nothing
+/// to what was said — every length, every angle, every share of its size is multiplied by
+/// this — easing in and out along a smooth step. The phase is still the scene's clock all
+/// the while, so what it joins is already in time with everything else that moves.
+pub fn taken_up(since_ms: f64) -> f64 {
+    let share = (since_ms / SETTLE_MS).clamp(0.0, 1.0);
+    share * share * (3.0 - 2.0 * share)
+}
+
+/// The transform that changes nothing.
+pub const STILL: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+/// Multiplies two 2x3 affine transforms in Canvas2D's `[a, b, c, d, e, f]` order: `q` is
+/// applied first, then `p`. The one the painter multiplies with (`wasm/paint.rs`), here
+/// and not there so that the maths of a motion is a native test.
+pub fn mul(p: [f64; 6], q: [f64; 6]) -> [f64; 6] {
+    [
+        p[0] * q[0] + p[2] * q[1],
+        p[1] * q[0] + p[3] * q[1],
+        p[0] * q[2] + p[2] * q[3],
+        p[1] * q[2] + p[3] * q[3],
+        p[0] * q[4] + p[2] * q[5] + p[4],
+        p[1] * q[4] + p[3] * q[5] + p[5],
+    ]
+}
+
+/// Where `matrix` takes `point`.
+pub fn apply(matrix: [f64; 6], point: [f64; 2]) -> [f64; 2] {
+    [
+        matrix[0] * point[0] + matrix[2] * point[1] + matrix[4],
+        matrix[1] * point[0] + matrix[3] * point[1] + matrix[5],
+    ]
+}
+
+fn shift(dx: f64, dy: f64) -> [f64; 6] {
+    [1.0, 0.0, 0.0, 1.0, dx, dy]
+}
+
+/// A turn by `angle` radians about the origin: clockwise on the page, where y goes down.
+fn turn(angle: f64) -> [f64; 6] {
+    let (sin, cos) = angle.sin_cos();
+    [cos, sin, -sin, cos, 0.0, 0.0]
+}
+
+/// `linear` — a turn, a scale — done about `pivot` rather than about the origin, so the
+/// pivot is where it was.
+fn about(pivot: [f64; 2], linear: [f64; 6]) -> [f64; 6] {
+    mul(
+        mul(shift(pivot[0], pivot[1]), linear),
+        shift(-pivot[0], -pivot[1]),
+    )
+}
+
+/// An element's own transform — mirror, position, rotation — from its own coordinates to
+/// the world. The matrix the painter sets for every element (`wasm/paint.rs` ›
+/// `with_element_transform`), here for the same reason [`mul`] is: the joint of a stroke
+/// is one of its points, and where that is in the world is this matrix. One function, so
+/// a thing does not jump when it starts to move.
+pub fn element_matrix(element: &DrawElement) -> [f64; 6] {
+    // Shapes only: a line or arrow carries its mirror in its points, so the sign of its
+    // width means nothing and applying it would reverse the element a second time.
+    let (sx, sy) = mirror_signs(element);
+    // Mirror, then translate to the origin, and rotate about the centre if turned.
+    if element.angle == 0.0 {
+        return [sx, 0.0, 0.0, sy, element.x, element.y];
+    }
+    // The pivot in the element's own coordinates, and the same pivot in world space. For
+    // a shape this is the middle of its box. For a line or arrow it is the middle of its
+    // *points*: reading it as `x + width / 2` put the pivot outside a leftward arrow
+    // altogether, so turning one swung it around a point past its own tip.
+    let (lcx, lcy) = local_center(element);
+    let centre = rotation_center(element);
+    let (sin, cos) = element.angle.sin_cos();
+    // T(centre) * R * S(sx, sy) * T(-local centre)
+    [
+        sx * cos,
+        sx * sin,
+        -sy * sin,
+        sy * cos,
+        centre.x - sx * cos * lcx + sy * sin * lcy,
+        centre.y - sx * sin * lcx - sy * cos * lcy,
+    ]
+}
+
+/// What a rigid motion moves: a box in the world, and where it is jointed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Body {
+    /// Its box before it is turned.
+    pub bounds: WorldBounds,
+    /// How far that box is turned about its middle, in radians. Zero for a group.
+    pub angle: f64,
+    /// Where it is jointed, in the world: the first point of a stroke, a line or an arrow —
+    /// the shoulder of an arm drawn from the shoulder out. `None` for anything else, which
+    /// hangs from the top of its box.
+    pub joint: Option<[f64; 2]>,
+    /// Which way round is down for a wing: 1 when a clockwise turn lowers its tip — it
+    /// reaches to the right of its joint, or hangs from its top — and -1 when it reaches
+    /// to the left. Only a flap reads it: a flap is quicker one way than the other.
+    pub side: f64,
+}
+
+/// The point of `points` farthest from the first: the tip of a limb, wherever along the
+/// stroke the hand turned back.
+fn tip_of(points: &[[f64; 2]]) -> Option<[f64; 2]> {
+    let first = *points.first()?;
+    points.iter().copied().max_by(|a, b| {
+        let da = (a[0] - first[0]).hypot(a[1] - first[1]);
+        let db = (b[0] - first[0]).hypot(b[1] - first[1]);
+        da.total_cmp(&db)
+    })
+}
+
+impl Body {
+    /// The body `element` is by itself.
+    pub fn of(element: &DrawElement) -> Self {
+        let matrix = element_matrix(element);
+        let points = element
+            .points
+            .as_deref()
+            .filter(|points| is_point_based(element) && !points.is_empty());
+        let joint = points.map(|points| apply(matrix, points[0]));
+        let side = points
+            .and_then(tip_of)
+            .zip(joint)
+            .map_or(1.0, |(tip, joint)| {
+                if apply(matrix, tip)[0] < joint[0] {
+                    -1.0
+                } else {
+                    1.0
+                }
+            });
+        Self {
+            bounds: element_bounds(element),
+            angle: element.angle,
+            joint,
+            side,
+        }
+    }
+
+    /// The one body `members` are together: the box round all of them as they stand,
+    /// turned or not. `None` for no members. A group of one is that one by itself, with
+    /// its own joint.
+    pub fn of_group<'a>(members: impl IntoIterator<Item = &'a DrawElement>) -> Option<Self> {
+        let mut members = members.into_iter();
+        let first = members.next()?;
+        let Some(second) = members.next() else {
+            return Some(Self::of(first));
+        };
+        let mut bounds = element_rotated_bounds(first);
+        for member in std::iter::once(second).chain(members) {
+            let b = element_rotated_bounds(member);
+            bounds = WorldBounds {
+                min_x: bounds.min_x.min(b.min_x),
+                min_y: bounds.min_y.min(b.min_y),
+                max_x: bounds.max_x.max(b.max_x),
+                max_y: bounds.max_y.max(b.max_y),
+            };
+        }
+        Some(Self {
+            bounds,
+            angle: 0.0,
+            joint: None,
+            side: 1.0,
+        })
+    }
+
+    /// The middle of its box.
+    pub fn centre(&self) -> [f64; 2] {
+        [
+            (self.bounds.min_x + self.bounds.max_x) / 2.0,
+            (self.bounds.min_y + self.bounds.max_y) / 2.0,
+        ]
+    }
+
+    /// A point `up` above the middle of its box, along the box's own upright.
+    fn on_upright(&self, up: f64) -> [f64; 2] {
+        let [cx, cy] = self.centre();
+        let (sin, cos) = self.angle.sin_cos();
+        [cx + up * sin, cy - up * cos]
+    }
+
+    fn half_height(&self) -> f64 {
+        (self.bounds.max_y - self.bounds.min_y) / 2.0
+    }
+
+    /// The middle of its bottom edge: where it stands.
+    pub fn base(&self) -> [f64; 2] {
+        self.on_upright(-self.half_height())
+    }
+
+    /// The middle of its top edge: where it hangs from when it has no joint.
+    pub fn top(&self) -> [f64; 2] {
+        self.on_upright(self.half_height())
+    }
+
+    /// What it swings about: its joint, or the top of its box.
+    pub fn hinge(&self) -> [f64; 2] {
+        self.joint.unwrap_or_else(|| self.top())
+    }
+}
+
+/// Where a wing is in its beat at `turns` cycles: -1 at the top, 1 at the bottom. It starts
+/// at the top, is down after [`FLAP_DOWN_SHARE`] of the cycle and takes the rest of it to
+/// come back up, easing in and out of each end.
+pub fn flap_beat(turns: f64) -> f64 {
+    let phase = turns.rem_euclid(1.0);
+    if phase < FLAP_DOWN_SHARE {
+        -(PI * phase / FLAP_DOWN_SHARE).cos()
+    } else {
+        (PI * (phase - FLAP_DOWN_SHARE) / (1.0 - FLAP_DOWN_SHARE)).cos()
+    }
+}
+
+/// How far through its turning a swing or a flap is at `turns` cycles, from -1 to 1.
+fn beat(kind: MotionKind, turns: f64) -> f64 {
+    if kind == MotionKind::Flap {
+        flap_beat(turns)
+    } else {
+        (TAU * turns).sin()
+    }
+}
+
+/// How far a swing or a flap turns each way, in radians.
+fn reach(motion: &Motion) -> f64 {
+    let table = if motion.kind == MotionKind::Flap {
+        FLAP_DEG
+    } else {
+        SWING_DEG
+    };
+    at(table, motion.amount()).to_radians()
+}
+
+/// What `motion` is for a body moved **as one stiff thing** — a shape, a text, a picture,
+/// and any group that moves as one, whatever it is made of — or `None` when it is nothing
+/// there at all.
+///
+/// Two motions work on a line and have none to work on here. A **wave** has nothing to
+/// travel along and is a **bob**: the bob's reach and the bob's 1,400 ms, at the speed and
+/// the amount that were said. A **boil** has no line to redraw and is nothing. Every other
+/// motion is itself.
+///
+/// The one place the fallback is decided: what [`rigid_matrix`] makes of a motion, which
+/// of a group's motions the group has ([`group_motion`]), and whether an element with a
+/// motion is among what moves, all ask here.
+pub fn stiff(motion: &Motion) -> Option<Motion> {
+    match motion.kind {
+        MotionKind::Wave => Some(Motion {
+            kind: MotionKind::Bob,
+            ..*motion
+        }),
+        MotionKind::Boil => None,
+        _ => Some(*motion),
+    }
+}
+
+/// What `motion` does to `body` at `t_ms` when the body is moved **as one stiff thing**:
+/// a matrix in world space. `unit` is what a length in drawing units is multiplied by.
+///
+/// A wave on something with no line to travel along is a bob, and a boil is nothing
+/// ([`stiff`]). A stroke that waves, boils or bends is not this function's: its points
+/// move ([`displaced_points`]), and [`moved`] is what tells the two apart.
+pub fn rigid_matrix(motion: &Motion, body: &Body, unit: f64, t_ms: f64) -> [f64; 6] {
+    rigid(motion, body, unit, t_ms, 1.0)
+}
+
+/// [`rigid_matrix`] for a body that has taken up `taken` of the motion ([`taken_up`]): its
+/// reach is that share of what was said.
+fn rigid(motion: &Motion, body: &Body, unit: f64, t_ms: f64, taken: f64) -> [f64; 6] {
+    let amount = motion.amount();
+    let cycles = turns(motion, t_ms);
+    let swing = (TAU * cycles).sin() * taken;
+    match motion.kind {
+        MotionKind::Sway => about(body.base(), turn(at(SWAY_DEG, amount).to_radians() * swing)),
+        // Up the page first: y goes down.
+        MotionKind::Bob => shift(0.0, -at(BOB_UNITS, amount) * unit * swing),
+        // Neither has a line to work on here: what it is instead, if anything.
+        MotionKind::Wave | MotionKind::Boil => {
+            stiff(motion).map_or(STILL, |instead| rigid(&instead, body, unit, t_ms, taken))
+        }
+        MotionKind::Drift => shift(at(DRIFT_UNITS, amount) * unit * swing, 0.0),
+        MotionKind::Spin => {
+            let angle = TAU * cycles.rem_euclid(1.0);
+            // A turn has no reach to grow into. Taking it up, the body turns to where the
+            // clock has it by the shorter way round, and is on it when it has.
+            let angle = if taken < 1.0 {
+                taken * if angle > PI { angle - TAU } else { angle }
+            } else {
+                angle
+            };
+            about(body.centre(), turn(angle))
+        }
+        MotionKind::Pulse => {
+            let scale = 1.0 + at(PULSE_SHARE, amount) * swing;
+            about(body.centre(), [scale, 0.0, 0.0, scale, 0.0, 0.0])
+        }
+        MotionKind::Swing => about(body.hinge(), turn(reach(motion) * swing)),
+        MotionKind::Flap => about(
+            body.hinge(),
+            turn(body.side * reach(motion) * flap_beat(cycles) * taken),
+        ),
+        MotionKind::Dance => {
+            // One hop a cycle. `step` is zero as it lands and ±1 at the top of the hop,
+            // one sign on one hop and the other on the next.
+            let step = (PI * cycles).sin() * taken;
+            let air = step.abs();
+            // Never below the ground it stands on.
+            let hop = at(DANCE_HOP_UNITS, amount) * unit * air;
+            // On the off-beat: upright as it lands, leaning furthest in the air.
+            let tilt = at(DANCE_TILT_DEG, amount).to_radians() * step;
+            // Only about the landing. The cube takes it off quickly and not at once: seven
+            // tenths of it is gone a third of the way up, seven eighths half-way, and all
+            // of it only at the top of the hop.
+            // It gives as it lands only once it hops: none of it before it has set off.
+            let landed = (1.0 - air).powi(3) * taken;
+            let squash = [
+                1.0 + DANCE_SQUASH * landed,
+                0.0,
+                0.0,
+                1.0 - DANCE_SQUASH * landed,
+                0.0,
+                0.0,
+            ];
+            // Squashed along its own upright and across it, then leant, all about where
+            // it stands; then lifted.
+            let stood = mul(mul(turn(body.angle + tilt), squash), turn(-body.angle));
+            mul(shift(0.0, -hop), about(body.base(), stood))
+        }
+    }
+}
+
+/// How far along y the point at `x` of a waving line is moved at `t_ms`:
+/// `A·sin(2π(x/λ − t/T))`. The crest travels along the line — that is what makes it water
+/// and not a bob — so what is at `x` now is at `x + λ/4` a quarter of a period later.
+pub fn wave_offset(motion: &Motion, x: f64, unit: f64, t_ms: f64) -> f64 {
+    let along = x / (WAVE_LENGTH * unit);
+    at(WAVE_UNITS, motion.amount()) * unit * (TAU * (along - turns(motion, t_ms))).sin()
+}
+
+/// One of a boil's two numbers for a point, from -1 to 1: a hash of the element's seed,
+/// the set and the point, so the same line boils the same way every time it is played.
+fn boil_noise(seed: u32, set: u32, index: usize, axis: u32) -> f64 {
+    // Truncating a point's index is fine: it only feeds a hash.
+    #[allow(clippy::cast_possible_truncation)]
+    let index = index as u32;
+    let mut hash = seed
+        ^ set.wrapping_add(1).wrapping_mul(0x9e37_79b9)
+        ^ index.wrapping_add(1).wrapping_mul(0x85eb_ca6b)
+        ^ axis.wrapping_add(1).wrapping_mul(0xc2b2_ae35);
+    hash ^= hash >> 16;
+    hash = hash.wrapping_mul(0x7feb_352d);
+    hash ^= hash >> 15;
+    hash = hash.wrapping_mul(0x846c_a68b);
+    hash ^= hash >> 16;
+    f64::from(hash) / f64::from(u32::MAX) * 2.0 - 1.0
+}
+
+/// Which of its sets a boil is on at `t_ms`.
+pub fn boil_set(motion: &Motion, t_ms: f64) -> u32 {
+    // 0, 1 or 2 after the remainder, so the cast is exact.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let set = turns(motion, t_ms).floor().rem_euclid(f64::from(BOIL_SETS)) as u32;
+    set
+}
+
+/// Whether a stroke closes on itself **at its own scale**: its last point is on its first.
+/// The distance that counts as "on" is a length in drawing units, so it is multiplied by
+/// `unit` like any other — at depth a whole short line is nearer its own start than that
+/// distance is at 100%.
+///
+/// **Not the question the fill asks, on purpose.** Whether a line takes a colour
+/// (`render/opts.rs` › `is_path_a_loop`) is the same distance at every depth, as the oracle
+/// has it, so at depth the two disagree both ways: made at 1%, a line whose ends are half a
+/// unit apart is a loop to the fill and wide open here; made at 10,000%, one whose ends are
+/// a hundred apart is closed here and open to the fill. This one decides how a line
+/// *moves* — which way along it is "towards the tip", and whether its ends go together.
+/// What the fill reads is held separately, in [`moved`], by [`hold_what_the_fill_reads`].
+fn closes(points: &[[f64; 2]], unit: f64) -> bool {
+    is_path_a_loop_within(points, LINE_CONFIRM_THRESHOLD * unit)
+}
+
+/// How far `motion` can take one point of a line from the others, in the line's own
+/// coordinates: a wave's reach, a boil's stray. Nothing for a bend, which turns every point
+/// about the first and leaves each as far from it as it was.
+fn strays_by(motion: &Motion, unit: f64) -> f64 {
+    match motion.kind {
+        MotionKind::Wave => at(WAVE_UNITS, motion.amount()) * unit,
+        MotionKind::Boil => at(BOIL_UNITS, motion.amount()) * unit,
+        _ => 0.0,
+    }
+}
+
+/// Puts the last of `displaced` back as far from the first as it is in `from`, when
+/// `motion` could otherwise change what the fill reads of a line that has a colour.
+///
+/// The fill colours a line whose ends are within [`LINE_CONFIRM_THRESHOLD`] of each other,
+/// and at a moment of the show it is handed the displaced points and asks it of those. A
+/// wave or a boil moves the two ends apart from each other by up to twice what it moves a
+/// point by, so a line just open could be read as closed at one moment and open the next —
+/// its colour flashing on with every third set of a boil — and one just closed could lose
+/// it. So where the ends are near enough for that to happen, they go together: their
+/// distance is the one at rest, exactly, and so is the answer. Ends further apart than
+/// that cannot come within the distance, and are left to move as they will.
+///
+/// Decided from the line as it was handed in and never from the moment, so nothing jumps.
+/// Only for a line with a colour: with none there is no fill to read it, and an open line
+/// is free to wave from end to end.
+fn hold_what_the_fill_reads(
+    motion: &Motion,
+    from: &[[f64; 2]],
+    displaced: &mut [[f64; 2]],
+    unit: f64,
+) {
+    let stray = strays_by(motion, unit);
+    let near = LINE_CONFIRM_THRESHOLD + 2.0 * stray;
+    if stray > 0.0 && is_path_a_loop_within(from, near) {
+        let last = from.len() - 1;
+        displaced[last] = [
+            displaced[0][0] + from[last][0] - from[0][0],
+            displaced[0][1] + from[last][1] - from[0][1],
+        ];
+    }
+}
+
+/// How far each point of a stroke is, of the way from its joint to its tip: 0 at the
+/// joint, 1 at the tip. Along the stroke's length for an open stroke. A stroke that closes
+/// on itself ends where it began, so "along it" would put the tip back on the joint: there
+/// it is how far the point is from the joint, as a share of the farthest. `None` for a
+/// stroke with no length.
+fn along_stroke(points: &[[f64; 2]], unit: f64) -> Option<Vec<f64>> {
+    let first = *points.first()?;
+    let lengths: Vec<f64> = if closes(points, unit) {
+        points
+            .iter()
+            .map(|p| (p[0] - first[0]).hypot(p[1] - first[1]))
+            .collect()
+    } else {
+        let mut run = 0.0;
+        let mut previous = first;
+        points
+            .iter()
+            .map(|p| {
+                run += (p[0] - previous[0]).hypot(p[1] - previous[1]);
+                previous = *p;
+                run
+            })
+            .collect()
+    };
+    let whole = lengths.iter().copied().fold(0.0, f64::max);
+    (whole > 0.0).then(|| lengths.into_iter().map(|length| length / whole).collect())
+}
+
+/// How far a bent swing or flap has turned the point `s` of the way along its stroke at
+/// `t_ms`, in radians: `θ(s) = A·sin(ωt − 0.9·s)·s^0.6`, with the flap's own beat in place
+/// of the sine. Nothing at the joint; furthest at the tip, and later there — that lag is
+/// the distortion during the movement, an arm that whips and a wing whose tip trails.
+pub fn bend_angle(motion: &Motion, s: f64, t_ms: f64) -> f64 {
+    let s = s.clamp(0.0, 1.0);
+    let lagged = turns(motion, t_ms) - BEND_LAG * s / TAU;
+    reach(motion) * beat(motion.kind, lagged) * s.powf(BEND_POWER)
+}
+
+/// The points of a stroke, a line or an arrow as `motion` leaves them at `t_ms`, in the
+/// element's own coordinates — or `None` when this motion does not change the shape of
+/// these points and moves the element as one stiff thing instead ([`rigid_matrix`]):
+///
+/// - a **wave** moves each point along y by [`wave_offset`] at its own x;
+/// - a **boil** moves each by a small seeded noise, a new set every [`BOIL_SET_MS`];
+/// - a **swing** or a **flap** on three points or more turns each about the first by
+///   [`bend_angle`], `side` being the [`Body`]'s. Two points are a stick and swing as one.
+///
+/// A stroke that closes on itself stays closed: its last point goes where its first does.
+/// Its colour is laid inside that line, and a loop pulled open would lose it.
+pub fn displaced_points(
+    motion: &Motion,
+    points: &[[f64; 2]],
+    seed: u32,
+    unit: f64,
+    side: f64,
+    t_ms: f64,
+) -> Option<Vec<[f64; 2]>> {
+    displaced(motion, points, seed, unit, side, t_ms, 1.0)
+}
+
+/// [`displaced_points`] for a line that has taken up `taken` of the motion ([`taken_up`]).
+/// A wave is that much as high and a boil strays that much as far; a bend is that share of
+/// its **angle**, never a straight line to where the point would be, so an arm is as long
+/// while it takes its swing up as it is at rest.
+fn displaced(
+    motion: &Motion,
+    points: &[[f64; 2]],
+    seed: u32,
+    unit: f64,
+    side: f64,
+    t_ms: f64,
+    taken: f64,
+) -> Option<Vec<[f64; 2]>> {
+    if points.len() < 2 {
+        return None;
+    }
+    let mut displaced: Vec<[f64; 2]> = match motion.kind {
+        MotionKind::Wave => points
+            .iter()
+            .map(|p| [p[0], p[1] + wave_offset(motion, p[0], unit, t_ms) * taken])
+            .collect(),
+        MotionKind::Boil => {
+            let set = boil_set(motion, t_ms);
+            // Each number is at most 1, so a point strays at most the amount.
+            let stray = at(BOIL_UNITS, motion.amount()) * unit / std::f64::consts::SQRT_2 * taken;
+            points
+                .iter()
+                .enumerate()
+                .map(|(index, p)| {
+                    [
+                        p[0] + stray * boil_noise(seed, set, index, 0),
+                        p[1] + stray * boil_noise(seed, set, index, 1),
+                    ]
+                })
+                .collect()
+        }
+        MotionKind::Swing | MotionKind::Flap if points.len() >= 3 => {
+            let joint = points[0];
+            let side = if motion.kind == MotionKind::Flap {
+                side
+            } else {
+                1.0
+            };
+            points
+                .iter()
+                .zip(along_stroke(points, unit)?)
+                .map(|(p, s)| {
+                    let (sin, cos) = (side * bend_angle(motion, s, t_ms) * taken).sin_cos();
+                    let (dx, dy) = (p[0] - joint[0], p[1] - joint[1]);
+                    [
+                        joint[0] + dx * cos - dy * sin,
+                        joint[1] + dx * sin + dy * cos,
+                    ]
+                })
+                .collect()
+        }
+        _ => return None,
+    };
+    if closes(points, unit) {
+        let last = points.len() - 1;
+        displaced[last] = [
+            points[last][0] + displaced[0][0] - points[0][0],
+            points[last][1] + displaced[0][1] - points[0][1],
+        ];
+    }
+    Some(displaced)
+}
+
+/// What the motions of a group that moves as one do: the motions, the one body they move,
+/// and what a length is multiplied by.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupMotion {
+    pub motions: Vec<Motion>,
+    pub body: Body,
+    pub unit: f64,
+}
+
+/// An element's motions, never more than [`MAX_MOTIONS`] of them.
+fn motions_of(element: &DrawElement) -> impl Iterator<Item = &Motion> {
+    element.motion.iter().flatten().take(MAX_MOTIONS)
+}
+
+/// The motions `members` — a run of siblings that share their outermost group, the run
+/// `scene_cues` calls a unit — make together: the `together` motions of the first member
+/// that has any, about the box round all of them. `None` when no member has one, and when
+/// what they have does nothing to a body.
+///
+/// The first, because the panel writes the same motion on every member it sets: read off
+/// each of them, a group told to bob would bob once for every stroke it is made of.
+///
+/// **A group that moves as one is one stiff body**, whatever it is made of — strokes
+/// included. So each motion is what [`stiff`] makes of it: as one, a wave is a bob, and a
+/// boil is left out. A group told only to boil as one therefore has no motion at all, and
+/// is not among what moves: it would be listed, cut off at its frame and painted again at
+/// every moment, for a picture that never changes.
+///
+/// **A length is in the unit of the largest member.** A group can hold things made at two
+/// depths, and how far it bobs must not hang on which of them is in front — bringing one
+/// forward would change it a hundredfold. The largest, because the body's box is that
+/// member's, near enough: the motion is in scale with what is seen to move.
+pub fn group_motion(members: &[&DrawElement]) -> Option<GroupMotion> {
+    let said = members.iter().find_map(|member| {
+        let together: Vec<&Motion> = motions_of(member)
+            .filter(|motion| motion.together())
+            .collect();
+        (!together.is_empty()).then_some(together)
+    })?;
+    let motions: Vec<Motion> = said.into_iter().filter_map(stiff).collect();
+    if motions.is_empty() {
+        return None;
+    }
+    Some(GroupMotion {
+        motions,
+        body: Body::of_group(members.iter().copied())?,
+        unit: members
+            .iter()
+            .map(|member| unit_of(member))
+            .fold(f64::MIN_POSITIVE, f64::max),
+    })
+}
+
+/// The points of `element` a motion can change the shape of: a stroke's, a line's, an
+/// arrow's.
+fn stroke_points(element: &DrawElement) -> Option<&[[f64; 2]]> {
+    element
+        .points
+        .as_deref()
+        .filter(|points| is_point_based(element) && points.len() >= 2)
+}
+
+/// Whether `motion` does anything to `element` moved by itself: it works on its line, or
+/// it is something to a stiff body ([`stiff`]). Only a boil can fail to: it has nothing to
+/// do on a thing with no line.
+fn moves(motion: &Motion, element: &DrawElement) -> bool {
+    stroke_points(element).is_some() || stiff(motion).is_some()
+}
+
+/// Whether `motion` changes the shape of `element`'s line rather than moving it stiffly.
+fn deforms(motion: &Motion, element: &DrawElement) -> bool {
+    stroke_points(element).is_some_and(|points| match motion.kind {
+        MotionKind::Wave | MotionKind::Boil => true,
+        MotionKind::Swing | MotionKind::Flap => points.len() >= 3,
+        _ => false,
+    })
+}
+
+/// What its motions do to one element at a moment.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Moved {
+    /// In world space, to go **in front of** the element's own transform: see
+    /// [`Moved::transform`].
+    pub matrix: [f64; 6],
+    /// The element's points as a deforming motion leaves them, in its own coordinates.
+    /// `None` when its line keeps its shape — it is drawn from its own points.
+    pub points: Option<Vec<[f64; 2]>>,
+}
+
+impl Moved {
+    /// Not moved at all.
+    pub fn still() -> Self {
+        Self {
+            matrix: STILL,
+            points: None,
+        }
+    }
+
+    pub fn is_still(&self) -> bool {
+        self.points.is_none() && self.matrix == STILL
+    }
+
+    /// From `element`'s own coordinates to the world, moved: what the painter sets in
+    /// place of the element's own matrix. Always of the element **at rest** — never of
+    /// [`Moved::deformed`]'s copy, whose turning point has moved with its points.
+    pub fn transform(&self, element: &DrawElement) -> [f64; 6] {
+        mul(self.matrix, element_matrix(element))
+    }
+
+    /// `element` as it is drawn at this moment, when a motion has changed the shape of its
+    /// line: the same element with the displaced points, to generate both its ink and its
+    /// fill from — the two must move together. `None` when its own points stand.
+    pub fn deformed(&self, element: &DrawElement) -> Option<DrawElement> {
+        let points = self.points.clone()?;
+        let mut drawn = element.clone();
+        drawn.points = Some(points);
+        Some(drawn)
+    }
+}
+
+/// What `element`'s motions do to it at `t_ms`: its own, in the order they are listed,
+/// then its group's — a wing flaps on a body that bobs.
+///
+/// Its own motions are the ones without `together`. Those with it are never read from the
+/// element here: they are the group's, handed in as `group` ([`group_motion`]) so that
+/// every member is given the same ones about the same box. A thing in no group is a group
+/// of one.
+///
+/// Every pivot is where the element is **at rest**: a second motion does not turn about
+/// where the first has put it.
+pub fn moved(element: &DrawElement, group: Option<&GroupMotion>, t_ms: f64) -> Moved {
+    moved_since(element, group, t_ms, f64::INFINITY, f64::INFINITY)
+}
+
+/// [`moved`] for an element that arrived `own_since` milliseconds ago, in a group whose
+/// last member arrived `group_since` ago: each takes its motions up from its own moment
+/// ([`taken_up`]) — a wing that was drawn first is already flapping, in full, when the bird
+/// it is part of begins to bob.
+pub fn moved_since(
+    element: &DrawElement,
+    group: Option<&GroupMotion>,
+    t_ms: f64,
+    own_since: f64,
+    group_since: f64,
+) -> Moved {
+    let own = taken_up(own_since);
+    let unit = unit_of(element);
+    let body = Body::of(element);
+    // Whether there is a fill to read its line: only then must its reading be held.
+    let coloured = !is_transparent(&element.background_color);
+    let mut matrix = STILL;
+    let mut points: Option<Vec<[f64; 2]>> = None;
+    for motion in motions_of(element).filter(|motion| !motion.together()) {
+        let bent = if deforms(motion, element) {
+            let from = points.as_deref().or(element.points.as_deref());
+            from.and_then(|from| {
+                let mut bent = displaced(motion, from, element.seed, unit, body.side, t_ms, own)?;
+                if coloured {
+                    hold_what_the_fill_reads(motion, from, &mut bent, unit);
+                }
+                Some(bent)
+            })
+        } else {
+            None
+        };
+        match bent {
+            Some(bent) => points = Some(bent),
+            None => matrix = mul(rigid(motion, &body, unit, t_ms, own), matrix),
+        }
+    }
+    if let Some(group) = group {
+        let together = taken_up(group_since);
+        for motion in &group.motions {
+            matrix = mul(
+                rigid(motion, &group.body, group.unit, t_ms, together),
+                matrix,
+            );
+        }
+    }
+    Moved { matrix, points }
+}
+
+/// One thing that moves: the element, and the group it moves with when its group moves as
+/// one — an index into the plan's groups.
+struct Mover<'a> {
+    element: &'a DrawElement,
+    group: Option<usize>,
+    /// How long ago it arrived, in milliseconds.
+    since: f64,
+}
+
+/// Who moves, before any of the maths: what [`scene_movers`] lists and [`scene_motion`]
+/// works out.
+struct Plan<'a> {
+    movers: Vec<Mover<'a>>,
+    /// Each group that moves as one, and how long ago the last of it arrived.
+    groups: Vec<(GroupMotion, f64)>,
+    /// Each label that rides a mover, with the index of the mover it rides.
+    riders: Vec<(&'a DrawElement, usize)>,
+}
+
+fn plan<'a>(
+    ordered: impl Iterator<Item = &'a DrawElement>,
+    since: impl Fn(&DrawElement) -> Option<f64>,
+) -> Plan<'a> {
+    let mut plan = Plan {
+        movers: Vec::new(),
+        groups: Vec::new(),
+        riders: Vec::new(),
+    };
+    // A scene's children, scene by scene in the order each scene first appears, and the
+    // labels apart: a label is no member of a unit, it rides its shape.
+    let mut scenes: Vec<Vec<&DrawElement>> = Vec::new();
+    let mut scene_of: HashMap<&str, usize> = HashMap::new();
+    let mut labels: Vec<&DrawElement> = Vec::new();
+    let mut any = false;
+    for element in ordered.filter(|element| !element.is_deleted) {
+        let Some(frame) = element.frame_id.as_deref() else {
+            continue;
+        };
+        any |= element.motion.as_ref().is_some_and(|list| !list.is_empty());
+        if element.container_id.is_some() {
+            labels.push(element);
+            continue;
+        }
+        let index = *scene_of.entry(frame).or_insert_with(|| {
+            scenes.push(Vec::new());
+            scenes.len() - 1
+        });
+        scenes[index].push(element);
+    }
+    // What nearly every board is: nothing on it moves, and nothing more is worked out.
+    if !any {
+        return plan;
+    }
+    let mut mover_of: HashMap<&str, usize> = HashMap::new();
+    for own in &scenes {
+        let mut at = 0;
+        while at < own.len() {
+            let end = unit_end(own, at);
+            let unit = &own[at..end];
+            at = end;
+            // A group is one body, and a body that is still being put together does not
+            // set off: it moves once the last of it has arrived.
+            let here: Vec<Option<f64>> = unit.iter().map(|member| since(member)).collect();
+            // And it takes its motion up from then: from when the last of it arrived.
+            let last = here
+                .iter()
+                .copied()
+                .try_fold(f64::INFINITY, |least, ago| ago.map(|ago| least.min(ago)));
+            let group = last
+                .and_then(|last| Some((group_motion(unit)?, last)))
+                .map(|group| {
+                    plan.groups.push(group);
+                    plan.groups.len() - 1
+                });
+            for (member, ago) in unit.iter().copied().zip(here) {
+                let Some(ago) = ago else {
+                    continue;
+                };
+                let own_motion =
+                    motions_of(member).any(|motion| !motion.together() && moves(motion, member));
+                if own_motion || group.is_some() {
+                    mover_of.insert(member.id.as_str(), plan.movers.len());
+                    plan.movers.push(Mover {
+                        element: member,
+                        group,
+                        since: ago,
+                    });
+                }
+            }
+        }
+    }
+    // A label goes where its shape goes, from its first letter: written on a sign that
+    // sways, it is written on the sign and not on the air the sign has left.
+    for label in labels {
+        let Some(&index) = label
+            .container_id
+            .as_deref()
+            .and_then(|container| mover_of.get(container))
+        else {
+            continue;
+        };
+        let shape = plan.movers[index].element;
+        let carried = plan.movers[index].group.is_some()
+            || motions_of(shape).any(|motion| {
+                !motion.together() && moves(motion, shape) && !deforms(motion, shape)
+            });
+        if carried {
+            plan.riders.push((label, index));
+        }
+    }
+    plan
+}
+
+/// Every element that moves, given which have arrived: the ones with a motion of their
+/// own, every member of a group that moves as one, and the labels of either. `ordered` is
+/// the scene in array order; only what is in a scene (a frame) can move.
+///
+/// What `arrived` says is the engine's to know (`engine/playback.rs`): an element of the
+/// scene being played or of an earlier one, that is not still coming in.
+pub fn scene_movers<'a>(
+    ordered: impl Iterator<Item = &'a DrawElement>,
+    arrived: impl Fn(&DrawElement) -> bool,
+) -> Vec<&'a DrawElement> {
+    let plan = plan(ordered, |element| arrived(element).then_some(f64::INFINITY));
+    plan.movers
+        .iter()
+        .map(|mover| mover.element)
+        .chain(plan.riders.iter().map(|(label, _)| *label))
+        .collect()
+}
+
+/// What every moving element of the scene is doing at `t_ms`, by id: everything the
+/// painter needs, and all of it. What is not in the map does not move.
+///
+/// Everything that has arrived is taken to have been there long enough to be moving in
+/// full: [`scene_motion_since`] is the one that is told when each arrived.
+pub fn scene_motion<'a>(
+    ordered: impl Iterator<Item = &'a DrawElement>,
+    arrived: impl Fn(&DrawElement) -> bool,
+    t_ms: f64,
+) -> HashMap<String, Moved> {
+    scene_motion_since(
+        ordered,
+        |element| arrived(element).then_some(f64::INFINITY),
+        t_ms,
+    )
+}
+
+/// [`scene_motion`], told how long ago each thing arrived: `since` is the milliseconds
+/// since an element's entrance ended, and `None` while it has not. A thing takes its
+/// motion up over [`SETTLE_MS`] from then ([`taken_up`]), so the moment it arrives it is
+/// among what moves and exactly where it was drawn.
+pub fn scene_motion_since<'a>(
+    ordered: impl Iterator<Item = &'a DrawElement>,
+    since: impl Fn(&DrawElement) -> Option<f64>,
+    t_ms: f64,
+) -> HashMap<String, Moved> {
+    let plan = plan(ordered, since);
+    let done: Vec<Moved> = plan
+        .movers
+        .iter()
+        .map(|mover| {
+            let group = mover.group.map(|index| &plan.groups[index]);
+            let (group, last) = match group {
+                Some((group, last)) => (Some(group), *last),
+                None => (None, f64::INFINITY),
+            };
+            moved_since(mover.element, group, t_ms, mover.since, last)
+        })
+        .collect();
+    let riders: Vec<(String, Moved)> = plan
+        .riders
+        .iter()
+        .map(|(label, index)| {
+            let carried = Moved {
+                matrix: done[*index].matrix,
+                points: None,
+            };
+            (label.id.clone(), carried)
+        })
+        .collect();
+    plan.movers
+        .iter()
+        .map(|mover| mover.element.id.clone())
+        .zip(done)
+        .chain(riders)
+        .collect()
+}
