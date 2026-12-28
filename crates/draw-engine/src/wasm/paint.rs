@@ -8,7 +8,7 @@ use web_sys::{CanvasRenderingContext2d, Path2d};
 use crate::engine::{PaintView, Painter};
 use crate::interaction::Axis;
 use crate::render::arrowheads::{
-    arrowhead_fill_color, arrowhead_shapes, curve_path_ops, ArrowheadPrimitive, FillRole, Position,
+    arrowhead_shapes, curve_path_ops, ArrowheadPrimitive, FillRole, Position,
 };
 use crate::render::cache::{shape_fingerprint, ShapeCache};
 use crate::render::default_arrowhead;
@@ -199,6 +199,11 @@ thread_local! {
     /// scale and not its level: a stroke made at depth takes its level from this times
     /// its own scale (`path_data::freehand_outline`).
     static DETAIL_SCALE: std::cell::Cell<f64> = const { std::cell::Cell::new(1.0) };
+    /// The transform the element being painted is drawn through, element to device, as
+    /// `with_element_transform` set it — in `f64`, which the canvas does not keep. What an
+    /// element far larger than the view is clipped through (`replay_deep`).
+    static ELEMENT_MATRIX: std::cell::Cell<[f64; 6]> =
+        const { std::cell::Cell::new([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]) };
 
     /// This frame's clock, read at most once and shared by every sticky note painted in
     /// it.
@@ -262,6 +267,10 @@ fn replay(ctx: &CanvasRenderingContext2d, element: &DrawElement) {
         replay_traced(ctx, element, progress);
         return;
     }
+    if let Some(deep) = Deep::of(ctx, element) {
+        replay_deep(ctx, element, deep);
+        return;
+    }
     let fingerprint = shape_fingerprint(element);
     let fill_weight = element.stroke_width / 2.0;
 
@@ -291,21 +300,171 @@ fn replay(ctx: &CanvasRenderingContext2d, element: &DrawElement) {
         for (kind, path) in paths {
             match kind {
                 OpSetKind::Path => {
-                    set_stroke(ctx, &element.stroke_color);
+                    set_ink_stroke(ctx, &element.stroke_color);
                     set_line_width_cached(ctx, element.stroke_width);
                     set_dash_cached(ctx, dash_array(element));
                     ctx.stroke_with_path(path);
                 }
                 OpSetKind::FillPath => {
-                    set_fill(ctx, &element.background_color);
+                    set_ink_fill(ctx, &element.background_color);
                     set_dash_cached(ctx, None);
                     ctx.fill_with_path_2d(path);
                 }
                 OpSetKind::FillSketch => {
-                    set_stroke(ctx, &element.background_color);
+                    set_ink_stroke(ctx, &element.background_color);
                     set_line_width_cached(ctx, fill_weight);
                     set_dash_cached(ctx, None);
                     ctx.stroke_with_path(path);
+                }
+            }
+        }
+    });
+}
+
+/// An element being painted far larger than the canvas: the transform it is drawn
+/// through, the scale of that transform, and the canvas as a box of device pixels.
+#[derive(Clone, Copy)]
+struct Deep {
+    matrix: [f64; 6],
+    scale: f64,
+    view: crate::render::deep::Rect,
+}
+
+impl Deep {
+    /// `Some` when `element` is larger on this canvas than a canvas can be trusted with
+    /// (`render::deep::DEEP_PX`): its own box, through the transform it is drawn with.
+    fn of(ctx: &CanvasRenderingContext2d, element: &DrawElement) -> Option<Self> {
+        let matrix = ELEMENT_MATRIX.with(std::cell::Cell::get);
+        let scale = matrix[0].hypot(matrix[1]);
+        let b = crate::scene::geometry::element_bounds(element);
+        let side = (b.max_x - b.min_x).abs().max((b.max_y - b.min_y).abs());
+        let on_canvas = side * scale;
+        if on_canvas.is_nan() || on_canvas <= crate::render::deep::DEEP_PX {
+            return None;
+        }
+        let canvas = ctx.canvas()?;
+        Some(Self {
+            matrix,
+            scale,
+            view: crate::render::deep::Rect {
+                min_x: 0.0,
+                min_y: 0.0,
+                max_x: f64::from(canvas.width()),
+                max_y: f64::from(canvas.height()),
+            },
+        })
+    }
+
+    /// Fills `polygons`, which are in device pixels, as one shape.
+    fn fill(self, ctx: &CanvasRenderingContext2d, polygons: &[Vec<crate::render::deep::Pt>]) {
+        if polygons.is_empty() {
+            return;
+        }
+        let Ok(path) = Path2d::new() else {
+            return;
+        };
+        for polygon in polygons {
+            let mut points = polygon.iter();
+            if let Some(first) = points.next() {
+                path.move_to(first[0], first[1]);
+                for p in points {
+                    path.line_to(p[0], p[1]);
+                }
+                path.close_path();
+            }
+        }
+        let _ = ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+        ctx.fill_with_path_2d(&path);
+        let m = self.matrix;
+        let _ = ctx.set_transform(m[0], m[1], m[2], m[3], m[4], m[5]);
+    }
+
+    /// The stroke of `steps` at `width` element units, dashed by `dash` when there is
+    /// one — in element units too, as `setLineDash` takes it — and filled with the fill
+    /// style set.
+    fn stroke(
+        self,
+        ctx: &CanvasRenderingContext2d,
+        steps: impl IntoIterator<Item = crate::render::deep::Step>,
+        width: f64,
+        dash: Option<[f64; 2]>,
+    ) {
+        use crate::render::deep::{dashed, flatten_measured, stroke_polygons};
+        let width = width * self.scale;
+        // A corner's point can stand ten half-widths off the line it closes, so a curve
+        // is followed that far out from the view, and a pixel more for the antialiasing.
+        let near = self.view.grown(width * 5.0 + 2.0);
+        let lines = flatten_measured(steps, self.matrix, near);
+        let drawn: Vec<Vec<crate::render::deep::Pt>> = match dash {
+            Some(pattern) => dashed(&lines, &pattern.map(|part| part * self.scale), near),
+            None => lines.into_iter().map(|line| line.points).collect(),
+        };
+        self.fill(ctx, &stroke_polygons(&drawn, width, self.view.grown(1.0)));
+    }
+
+    /// The fill of the closed outlines `steps` trace, with the fill style set.
+    fn fill_outlines(
+        self,
+        ctx: &CanvasRenderingContext2d,
+        steps: impl IntoIterator<Item = crate::render::deep::Step>,
+    ) {
+        use crate::render::deep::{clip_polygon, flatten};
+        let outlines = flatten(steps, self.matrix, self.view.grown(2.0));
+        let polygons: Vec<_> = outlines
+            .iter()
+            .map(|outline| clip_polygon(outline, self.view.grown(1.0)))
+            .filter(|polygon| !polygon.is_empty())
+            .collect();
+        self.fill(ctx, &polygons);
+    }
+}
+
+fn deep_steps(ops: &[Op]) -> impl Iterator<Item = crate::render::deep::Step> + '_ {
+    use crate::render::deep::Step;
+    ops.iter().map(|op| match *op {
+        Op::Move(p) => Step::Move(p),
+        Op::LineTo(p) => Step::Line(p),
+        Op::BCurveTo([x1, y1, x2, y2, x, y]) => Step::Cubic([x1, y1], [x2, y2], [x, y]),
+    })
+}
+
+/// [`replay`] for an element far larger than the canvas (`render/deep.rs`): its sketch
+/// taken through the transform here, in `f64`, and only what lands on the canvas handed
+/// over, as polygons in device pixels. The canvas paints nothing of a curve ten million
+/// pixels long.
+///
+/// The same three kinds of set as [`replay`], with a stroke filled as the shape it is.
+/// Built afresh every frame and kept nowhere: what is on the canvas changes with every
+/// move of the camera, and an element this large is one of a handful.
+///
+/// A dashed outline is dashed where the canvas would dash it: the pattern is walked
+/// along the path's own length from its start (`render::deep::dashed`), so far in that
+/// the view is inside one dash it is ink, and inside one gap it is not.
+fn replay_deep(ctx: &CanvasRenderingContext2d, element: &DrawElement, deep: Deep) {
+    let fill_weight = element.stroke_width / 2.0;
+    SHAPES.with(|shapes| {
+        let mut shapes = shapes.borrow_mut();
+        let Some(drawable) = shapes.get(element) else {
+            return;
+        };
+        for set in &drawable.sets {
+            match set.kind {
+                OpSetKind::Path => {
+                    set_ink_fill(ctx, &element.stroke_color);
+                    deep.stroke(
+                        ctx,
+                        deep_steps(&set.ops),
+                        element.stroke_width,
+                        dash_array(element),
+                    );
+                }
+                OpSetKind::FillPath => {
+                    set_ink_fill(ctx, &element.background_color);
+                    deep.fill_outlines(ctx, deep_steps(&set.ops));
+                }
+                OpSetKind::FillSketch => {
+                    set_ink_fill(ctx, &element.background_color);
+                    deep.stroke(ctx, deep_steps(&set.ops), fill_weight, None);
                 }
             }
         }
@@ -338,7 +497,7 @@ fn replay_traced(ctx: &CanvasRenderingContext2d, element: &DrawElement, progress
                 sets: sketch_so_far(&drawable.sets, fill),
             };
             for (_, path) in build_paths(&sketch) {
-                set_stroke(ctx, &element.background_color);
+                set_ink_stroke(ctx, &element.background_color);
                 set_line_width_cached(ctx, fill_weight);
                 set_dash_cached(ctx, None);
                 ctx.stroke_with_path(&path);
@@ -364,7 +523,7 @@ fn replay_traced(ctx: &CanvasRenderingContext2d, element: &DrawElement, progress
                     ctx.close_path();
                 }
                 ctx.clip();
-                set_fill(ctx, &element.background_color);
+                set_ink_fill(ctx, &element.background_color);
                 for (_, path) in build_paths(&solid) {
                     ctx.fill_with_path_2d(&path);
                 }
@@ -379,7 +538,7 @@ fn replay_traced(ctx: &CanvasRenderingContext2d, element: &DrawElement, progress
             sets: partial_outline(&drawable.sets, outline_progress(progress)),
         };
         for (_, path) in build_paths(&outline) {
-            set_stroke(ctx, &element.stroke_color);
+            set_ink_stroke(ctx, &element.stroke_color);
             set_line_width_cached(ctx, element.stroke_width);
             set_dash_cached(ctx, dash_array(element));
             ctx.stroke_with_path(&path);
@@ -486,6 +645,7 @@ fn with_element_transform(
         m = mul(m, about_centre);
     }
     let _ = ctx.set_transform(m[0], m[1], m[2], m[3], m[4], m[5]);
+    ELEMENT_MATRIX.with(|matrix| matrix.set(m));
 
     body();
 }
@@ -628,21 +788,47 @@ thread_local! {
     /// **Off everywhere except an export that asked for a dark picture** — the oracle's
     /// `exportWithDarkMode`, whose default is `false` (`appState.ts@1118751f:72`), and which
     /// reaches here as [`crate::export::ExportOptions::dark_mode`]. The on-screen canvas
-    /// already has a theme of its own and must not be filtered a second time.
+    /// already has a theme of its own and must not be filtered a second time. A theme that
+    /// stores its ink for a light sheet is [`INK`]'s business, not this cell's: an export
+    /// clears this one when it is done, and the screen's answer must outlive an export.
     ///
-    /// **A raw `strokeStyle` written past [`set_stroke`] is not an oversight**: a sticky
-    /// note's shadow and its edge shadow are written directly, and the oracle leaves both
-    /// unfiltered too — `createPath(commands, "#000", STICKY_NOTE_SHADOW_OPACITY)` and
-    /// `edgeShadow.setAttribute("stroke", "#000")`
-    /// (`staticSvgScene.ts@1118751f:199-203, 222-224`), with only the note's paper and its
-    /// date going through the filter (`:205-212, 247-254`). A shadow of the same darkness
-    /// on a dark sheet is a shadow.
+    /// **A sticky note's two shadows are not the same.** The edge shadow is written raw,
+    /// past [`set_stroke`], and the oracle leaves it unfiltered too
+    /// (`edgeShadow.setAttribute("stroke", "#000")`, `staticSvgScene.ts@1118751f:222-224`).
+    /// The drop shadow goes through [`set_fill`], so a dark export filters it into a light
+    /// glow, where the oracle (`createPath(commands, "#000", STICKY_NOTE_SHADOW_OPACITY)`,
+    /// `:199-203`) and this engine's own SVG writer leave it black:
+    /// <https://github.com/Univers42/draw-engine/issues/12>. Neither shadow is ink, so a
+    /// theme that stores its ink for a light sheet filters neither.
     static DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+
+    /// What each element colour is drawn in under the theme of the picture being painted
+    /// ([`crate::render::DrawTheme::dark_ink`]).
+    ///
+    /// Followed from the view at the top of every picture — a frame or an export — and
+    /// never left for the next one to inherit: two engines on one page share this thread
+    /// and need not share a theme.
+    static INK: std::cell::RefCell<crate::render::ink::InkMemo> =
+        std::cell::RefCell::new(crate::render::ink::InkMemo::default());
 }
 
 /// Whether this render's colours go through the dark-mode filter.
 pub(crate) fn dark_export(dark: bool) {
     DARK.with(|cell| cell.set(dark));
+}
+
+/// Draws element colours as `theme` draws ink on its `sheet`, until the next picture says
+/// otherwise. A picture with no sheet under it holds the stored colours, as
+/// [`crate::export::ExportPalette`] writes them for the same reason.
+fn follow_ink(theme: &crate::render::DrawTheme, sheet: bool) {
+    INK.with(|ink| {
+        let mut ink = ink.borrow_mut();
+        if sheet {
+            ink.follow(theme);
+        } else {
+            ink.stored();
+        }
+    });
 }
 
 /// The colour to actually put on the context, as this render's palette paints it.
@@ -766,6 +952,21 @@ fn set_stroke(ctx: &CanvasRenderingContext2d, color: &str) {
     STROKE_KEY.with(|key| {
         let _ = js_sys::Reflect::set(ctx.as_ref(), key, &value);
     });
+}
+
+/// The fill style for a colour that is an element's own: what the picture's theme draws
+/// that ink in, then [`set_fill`].
+///
+/// Only an element's stored colours come through here. The sheet, the grid, the accent,
+/// the handles, a peer's mark and a sticky note's shadow are not ink and use [`set_fill`]
+/// and [`set_stroke`] directly, so a theme that filters its ink cannot filter them.
+fn set_ink_fill(ctx: &CanvasRenderingContext2d, color: &str) {
+    INK.with(|ink| set_fill(ctx, ink.borrow_mut().drawn(color)));
+}
+
+/// The stroke style for a colour that is an element's own. See [`set_ink_fill`].
+fn set_ink_stroke(ctx: &CanvasRenderingContext2d, color: &str) {
+    INK.with(|ink| set_stroke(ctx, ink.borrow_mut().drawn(color)));
 }
 
 /// The offscreen layer the static scene is kept in.
@@ -1325,6 +1526,9 @@ pub(crate) fn paint_static(
     background: bool,
 ) {
     let dpr = view.dpr;
+    // Here as well as at the top of a frame: an export paints through this function
+    // without a frame, and may come before the first frame after `setTheme`.
+    follow_ink(&view.theme, background);
     // A fresh context has none of the state the cache believes it set.
     STATE.with(|s| s.borrow_mut().reset());
     FONT.with(|f| *f.borrow_mut() = None);
@@ -1384,6 +1588,7 @@ impl Painter for CanvasPainter<'_> {
     fn paint(&mut self, view: &PaintView) {
         use crate::render::scroll::{plan_layer, LayerPlan};
 
+        follow_ink(&view.theme, true);
         let ctx = self.ctx;
         let dpr = view.dpr;
         let device = (
@@ -1811,30 +2016,51 @@ fn paint_sticky(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawEl
         return;
     }
     with_element_transform(ctx, view, element, || {
-        let Some(shadow) = sticky_outline(element, true) else {
-            return;
-        };
-        set_fill(ctx, &format!("rgba(0, 0, 0, {STICKY_NOTE_SHADOW_OPACITY})"));
-        ctx.fill_with_path_2d(&shadow);
+        // Far larger than the canvas: its paper and its shadow clipped here, as a shape
+        // is (`render/deep.rs`), and nothing of them left to a canvas that would drop
+        // them. The shading along its edge is not drawn: far inside a note there is no
+        // edge in sight, and where there is, it is a line of a note a thousand screens
+        // wide. The date below is drawn as ever.
+        if let Some(deep) = Deep::of(ctx, element) {
+            for (shadow, colour) in [
+                (true, format!("rgba(0, 0, 0, {STICKY_NOTE_SHADOW_OPACITY})")),
+                (false, element.background_color.clone()),
+            ] {
+                let commands = crate::scene::sticky::sticky_path_commands(element, shadow);
+                // The shadow is not ink and the paper is, as below.
+                if shadow {
+                    set_fill(ctx, &colour);
+                } else {
+                    set_ink_fill(ctx, &colour);
+                }
+                deep.fill_outlines(ctx, sticky_steps(&commands));
+            }
+        } else {
+            let Some(shadow) = sticky_outline(element, true) else {
+                return;
+            };
+            set_fill(ctx, &format!("rgba(0, 0, 0, {STICKY_NOTE_SHADOW_OPACITY})"));
+            ctx.fill_with_path_2d(&shadow);
 
-        let Some(paper) = sticky_outline(element, false) else {
-            return;
-        };
-        set_fill(ctx, &element.background_color);
-        ctx.fill_with_path_2d(&paper);
+            let Some(paper) = sticky_outline(element, false) else {
+                return;
+            };
+            set_ink_fill(ctx, &element.background_color);
+            ctx.fill_with_path_2d(&paper);
 
-        // Set raw inside the save: `restore` puts back what the caches believe is set.
-        ctx.save();
-        ctx.clip_with_path_2d(&paper);
-        ctx.set_line_width(crate::scene::sticky::sticky_edge_width(element));
-        let _ = ctx.set_line_dash(&js_sys::Array::new());
-        let _ = js_sys::Reflect::set(
-            ctx.as_ref(),
-            &JsValue::from_str("strokeStyle"),
-            &JsValue::from_str(&format!("rgba(0, 0, 0, {STICKY_NOTE_EDGE_SHADOW_OPACITY})")),
-        );
-        ctx.stroke_with_path(&paper);
-        ctx.restore();
+            // Set raw inside the save: `restore` puts back what the caches believe is set.
+            ctx.save();
+            ctx.clip_with_path_2d(&paper);
+            ctx.set_line_width(crate::scene::sticky::sticky_edge_width(element));
+            let _ = ctx.set_line_dash(&js_sys::Array::new());
+            let _ = js_sys::Reflect::set(
+                ctx.as_ref(),
+                &JsValue::from_str("strokeStyle"),
+                &JsValue::from_str(&format!("rgba(0, 0, 0, {STICKY_NOTE_EDGE_SHADOW_OPACITY})")),
+            );
+            ctx.stroke_with_path(&paper);
+            ctx.restore();
+        }
 
         if let Some(footer) = sticky_footer(element, frame_now()) {
             // The 100% note's date, scaled with the note: a canvas cannot paint the font
@@ -1847,7 +2073,7 @@ fn paint_sticky(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawEl
             FONT.with(|f| *f.borrow_mut() = None);
             ctx.set_text_align("right");
             ctx.set_text_baseline("alphabetic");
-            set_fill(ctx, &element.stroke_color);
+            set_ink_fill(ctx, &element.stroke_color);
             if by != 1.0 {
                 let _ = ctx.scale(by, by);
             }
@@ -1875,6 +2101,34 @@ fn sticky_outline(element: &DrawElement, shadow: bool) -> Option<Path2d> {
         }
         cache.get(&fingerprint).cloned().flatten()
     })
+}
+
+/// A note's outline as the steps `render::deep` flattens: what `build_sticky_path` hands
+/// a canvas, with each quadratic as the cubic it is.
+fn sticky_steps(
+    commands: &[crate::scene::sticky::StickyPathCommand],
+) -> Vec<crate::render::deep::Step> {
+    use crate::render::deep::{quadratic, Step};
+    use crate::scene::sticky::StickyPathCommand;
+    let mut pen = [0.0, 0.0];
+    commands
+        .iter()
+        .map(|command| match *command {
+            StickyPathCommand::Move(point) => {
+                pen = [point.x, point.y];
+                Step::Move(pen)
+            }
+            StickyPathCommand::Line(point) => {
+                pen = [point.x, point.y];
+                Step::Line(pen)
+            }
+            StickyPathCommand::Quadratic { control, point } => {
+                let step = quadratic(pen, [control.x, control.y], [point.x, point.y]);
+                pen = [point.x, point.y];
+                step
+            }
+        })
+        .collect()
 }
 
 /// Traces a note's outline (`drawStickyNotePath`) into a fresh `Path2D`, closed.
@@ -2023,7 +2277,7 @@ fn paint_arrowhead_primitive(
     for (kind, path) in build_paths(&drawable) {
         match kind {
             OpSetKind::Path => {
-                set_stroke(ctx, &element.stroke_color);
+                set_ink_stroke(ctx, &element.stroke_color);
                 set_line_width_cached(ctx, element.stroke_width);
                 let dash = match primitive {
                     ArrowheadPrimitive::Line(_) => dotted_dash,
@@ -2038,10 +2292,13 @@ fn paint_arrowhead_primitive(
                     | ArrowheadPrimitive::Circle { role, .. } => *role,
                     ArrowheadPrimitive::Line(_) => FillRole::Solid,
                 };
-                set_fill(
-                    ctx,
-                    arrowhead_fill_color(role, &element.stroke_color, background),
-                );
+                // The two candidates of `arrowhead_fill_color`, set apart because they are
+                // not the same kind of colour: the stroke is the element's and is drawn as
+                // the theme draws ink, the hole is the sheet's and is the sheet's.
+                match role {
+                    FillRole::Solid => set_ink_fill(ctx, &element.stroke_color),
+                    FillRole::Outline => set_fill(ctx, background),
+                }
                 set_dash_cached(ctx, None);
                 ctx.fill_with_path_2d(&path);
             }
@@ -2128,7 +2385,7 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
             return;
         }
         with_element_transform(ctx, view, element, || {
-            set_fill(ctx, &element.stroke_color);
+            set_ink_fill(ctx, &element.stroke_color);
             if let Some(path) = freehand_path(&traced, element.stroke_width, unit, detail) {
                 if unit != 1.0 {
                     let _ = ctx.scale(unit, unit);
@@ -2139,13 +2396,45 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
         return;
     }
     let key = crate::render::path_data::freehand_key(points, element.stroke_width, unit, detail);
-    FREEHAND_USED.with(|used| used.borrow_mut().insert(key));
     with_element_transform(ctx, view, element, || {
+        // Far larger than the canvas: its outline clipped here, as a shape's is.
+        if let Some(deep) = Deep::of(ctx, element) {
+            let at_100: Vec<[f64; 2]> = points.iter().map(|p| [p[0] / unit, p[1] / unit]).collect();
+            let outline = crate::freehand::stroke_outline(
+                &at_100,
+                element.stroke_width / unit,
+                crate::freehand::THINNING,
+            );
+            if outline.len() < 3 {
+                return;
+            }
+            // The outline is in the stroke's own units; the transform takes them too.
+            let m = deep.matrix;
+            let through_unit = [
+                m[0] * unit,
+                m[1] * unit,
+                m[2] * unit,
+                m[3] * unit,
+                m[4],
+                m[5],
+            ];
+            set_ink_fill(ctx, &element.stroke_color);
+            Deep {
+                matrix: through_unit,
+                ..deep
+            }
+            .fill_outlines(ctx, crate::render::deep::smooth_closed_steps(&outline));
+            // `fill` put the context back to the matrix it was given: the stroke's own
+            // is the one everything after this expects.
+            let _ = ctx.set_transform(m[0], m[1], m[2], m[3], m[4], m[5]);
+            return;
+        }
+        FREEHAND_USED.with(|used| used.borrow_mut().insert(key));
         // Filled, not stroked. The width varies along the stroke — faster means thinner,
         // the way a real nib behaves — and `lineWidth` is one number for a whole path,
         // so the only way to draw a varying width is to fill the region between the two
         // sides of it.
-        set_fill(ctx, &element.stroke_color);
+        set_ink_fill(ctx, &element.stroke_color);
         FREEHAND.with(|cache| {
             let mut cache = cache.borrow_mut();
             let path = cache.entry(key).or_insert_with(|| {
@@ -2182,7 +2471,14 @@ fn freehand_path(
     if shape.len() < 3 {
         return None;
     }
-    Path2d::new_with_path_string(&crate::render::path_data::smooth_closed_outline(&shape)).ok()
+    // Written as finely as the zoom it is built for can show (`decimals_for`): to
+    // hundredths, a short stroke seen at 100,000% was a staircase of thousand-pixel steps.
+    let level = crate::render::path_data::lod_level(detail_scale * size_scale);
+    Path2d::new_with_path_string(&crate::render::path_data::smooth_closed_outline_at(
+        &shape,
+        crate::render::path_data::decimals_for(level),
+    ))
+    .ok()
 }
 
 /// Draws a text element.
@@ -2216,7 +2512,7 @@ fn paint_text(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawElem
             let _ = ctx.scale(by, by);
         }
         ctx.set_text_baseline(crate::render::text_baseline(element));
-        set_fill(ctx, &element.stroke_color);
+        set_ink_fill(ctx, &element.stroke_color);
         // The two used to be a hard-coded pair chosen by `container_id`: centre for a
         // label, left for anything else. They are element properties now, and the anchor
         // and the canvas setting have to be derived from the same value — `fill_text`

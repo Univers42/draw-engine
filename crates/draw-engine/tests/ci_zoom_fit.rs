@@ -125,7 +125,9 @@ fn a_fit_keeps_clear_of_the_chrome() {
 }
 
 /// `getCommonBounds` of nothing is `[0, 0, 0, 0]`, and the oracle divides by its size
-/// unguarded: scale-down stops at 100%, contain runs to the zoom limit.
+/// unguarded: scale-down stops at 100%, contain runs to the zoom limit — the oracle's,
+/// 3000%, which is where this lands still. The engine's own limit is ten decades off and
+/// nowhere an empty board should send anyone.
 #[test]
 fn an_empty_board_is_fitted_as_the_origin_as_the_oracle_does() {
     let mut engine = engine_with_scene(vec![]);
@@ -136,7 +138,7 @@ fn an_empty_board_is_fitted_as_the_origin_as_the_oracle_does() {
     let mut engine = engine_with_scene(vec![]);
     engine.set_now(0.0);
     engine.zoom_to_fit_selection();
-    assert_camera(landed(&mut engine), 400.0, 300.0, MAX_ZOOM);
+    assert_camera(landed(&mut engine), 400.0, 300.0, ORACLE_MAX_ZOOM);
 }
 
 /// A host easing the camera itself asks where the engine's own ease is headed, so it can

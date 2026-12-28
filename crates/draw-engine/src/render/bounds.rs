@@ -36,12 +36,17 @@ pub fn render_bounds(element: &DrawElement) -> WorldBounds {
         height: plain.max_y - plain.min_y,
     };
 
-    let mut pad =
-        element.stroke_width / 2.0 + MAX_RANDOMNESS_OFFSET * element.roughness.max(0.0) + SAFETY;
+    // Rough's wander, the safety and an arrowhead's reach are the oracle's for an element
+    // at 100%, and this one is that element `unit` times over (`DrawElement::unit`): it
+    // is sketched at 100% and scaled, wander and head with it. Padded by the world's two
+    // units, an element made at 0.001% lost two hundred thousand of them at every edge.
+    let unit = element.unit();
+    let mut pad = element.stroke_width / 2.0
+        + (MAX_RANDOMNESS_OFFSET * element.roughness.max(0.0) + SAFETY) * unit;
 
     // An arrowhead reaches beyond the final point of the path.
     if element.kind == DrawElementType::Arrow {
-        pad += MAX_ARROWHEAD_REACH;
+        pad += MAX_ARROWHEAD_REACH * unit;
     }
 
     let (min_x, min_y, max_x, max_y) = if element.angle == 0.0 {

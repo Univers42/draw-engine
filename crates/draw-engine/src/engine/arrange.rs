@@ -17,10 +17,12 @@ impl DrawEngine {
     pub fn nudge_step(&self, shift: bool) -> f64 {
         const STEP: f64 = 1.0;
         const SHIFT_STEP: f64 = 5.0;
+        // A unit is the oracle's, which past its range is not the world's
+        // ([`Self::unit`]): one press moves what it moves on screen at the limit.
         match (self.grid.enabled && self.grid.snap, shift) {
-            (true, false) => self.grid.size,
-            (true, true) | (false, false) => STEP,
-            (false, true) => SHIFT_STEP,
+            (true, false) => self.grid_here().size,
+            (true, true) | (false, false) => STEP * self.unit(),
+            (false, true) => SHIFT_STEP * self.unit(),
         }
     }
 

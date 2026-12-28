@@ -515,8 +515,8 @@ impl DrawEngine {
     }
 
     fn place_json(&mut self, payload: &str, at: Option<(f64, f64)>, lay_out: bool) -> bool {
-        let mut offset_x = super::PASTE_OFFSET;
-        let mut offset_y = super::PASTE_OFFSET;
+        let mut offset_x = super::PASTE_OFFSET * self.unit();
+        let mut offset_y = super::PASTE_OFFSET * self.unit();
         if let Some((x, y)) = at {
             if let Some(source) = materialize_elements(payload, 0.0, 0.0, self.now_ms) {
                 if let Some(bounds) = scene_bounds(&source) {
