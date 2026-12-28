@@ -225,8 +225,12 @@ impl DrawEngine {
         // a labelled shape selected — which is the only thing you *can* select once a
         // shape has a label.
         let sticky = self.sticky_labels();
+        // A picked size is a key, as a picked width is (`apply_style`): 20 is "medium",
+        // and for a text that is not at 100% medium is twenty of its own units
+        // (`DrawElement::unit`). Written as the world's, a text made at 100,000% and
+        // given "large" became a text a hundred thousand times its neighbours' size.
         self.relayout_selected_texts(
-            |text| set_user_font_size(text, size, sticky.contains(&text.id)),
+            |text| set_user_font_size(text, size * text.unit(), sticky.contains(&text.id)),
             true,
         );
         self.refloor_text_session();
@@ -551,11 +555,15 @@ impl DrawEngine {
         self.request_draw();
     }
 
+    /// The size the panel shows: the first selected text's, as the key it was picked by
+    /// — its size at 100% ([`DrawElement::unit`]) — or the next text's with none selected.
     pub fn get_font_size(&self) -> f64 {
         self.selected_texts()
             .first()
             .filter(|el| el.font_size.is_some())
-            .map_or(self.next_font_size, |el| self.user_font_size(el))
+            .map_or(self.next_font_size, |el| {
+                self.user_font_size(el) / el.unit()
+            })
     }
 
     /// The size a text was given: a note's label's ceiling, which its fit shrinks below
@@ -854,12 +862,12 @@ impl DrawEngine {
         let (bounds, natural) = if selected.is_empty() {
             (
                 crate::scene::scene_outline_bounds(self.scene.iter_ordered()),
-                natural_zoom(self.scene.iter_ordered()),
+                crate::scene::natural_zoom(self.scene.iter_ordered()),
             )
         } else {
             (
                 crate::scene::scene_outline_bounds(selected.iter()),
-                natural_zoom(selected.iter()),
+                crate::scene::natural_zoom(selected.iter()),
             )
         };
         let bounds = bounds.unwrap_or(WorldBounds {
@@ -934,21 +942,5 @@ pub(super) fn set_user_font_size(text: &mut DrawElement, size: f64, sticky: bool
         ));
     } else {
         text.font_size = Some(size);
-    }
-}
-
-/// The zoom at which `elements` are at their own 100%: 1 for anything the oracle could
-/// have made, and for what was made at depth, one over the largest of their units — the
-/// zoom at which the biggest-made thing among them is as it was drawn. What a fit that
-/// comes "in, up to 100%" stops at ([`crate::zoom_to_fit_bounds_at`]).
-pub(crate) fn natural_zoom<'a>(elements: impl Iterator<Item = &'a DrawElement>) -> f64 {
-    let largest = elements
-        .filter(|element| !element.is_deleted)
-        .map(DrawElement::unit)
-        .fold(0.0, f64::max);
-    if largest > 0.0 {
-        1.0 / largest
-    } else {
-        1.0
     }
 }

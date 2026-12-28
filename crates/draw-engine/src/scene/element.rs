@@ -929,3 +929,22 @@ pub fn normalize_polygon(element: &mut DrawElement) {
         element.polygon = Some(false);
     }
 }
+
+/// The zoom at which `elements` are at their own 100%: 1 for anything the oracle could
+/// have made, and for what was made at depth, one over the largest of their units — the
+/// zoom at which the biggest-made thing among them is as it was drawn
+/// ([`DrawElement::unit`]). What a fit that comes "in, up to 100%" stops at
+/// ([`crate::zoom_to_fit_bounds_at`]), and the scale a picture of them is taken at when
+/// it is past the oracle's (`export::png`).
+pub fn natural_zoom<'a>(elements: impl IntoIterator<Item = &'a DrawElement>) -> f64 {
+    let largest = elements
+        .into_iter()
+        .filter(|element| !element.is_deleted)
+        .map(DrawElement::unit)
+        .fold(0.0, f64::max);
+    if largest > 0.0 {
+        1.0 / largest
+    } else {
+        1.0
+    }
+}

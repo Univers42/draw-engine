@@ -753,7 +753,7 @@ impl DrawEngine {
         }
         let shown = self.flowchart_creator.as_ref().and_then(|creator| {
             scene_outline_bounds(&creator.pending)
-                .map(|bounds| (bounds, super::style::natural_zoom(creator.pending.iter())))
+                .map(|bounds| (bounds, crate::scene::natural_zoom(creator.pending.iter())))
         });
         if let Some((bounds, natural)) = shown {
             self.reveal_if_hidden(bounds, natural);

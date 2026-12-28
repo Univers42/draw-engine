@@ -389,6 +389,23 @@ fn a_text_is_scaled_by_its_corner_the_same() {
     });
 }
 
+#[test]
+fn a_size_and_a_width_picked_in_the_panel_are_the_same_pick() {
+    assert_the_same_at_depth("a text given size 36 and a shape made bold", |engine| {
+        engine.set_tool(DrawTool::Text);
+        click(engine, (200.0, 200.0));
+        type_text(engine, "Bigger");
+        engine.select_all();
+        engine.set_font_size(36.0);
+        engine.step_font_size(true);
+        draw(engine, DrawTool::Rectangle, (400.0, 100.0), (600.0, 220.0));
+        engine.apply_style(DrawElementStylePatch {
+            stroke_width: Some(4.0),
+            ..Default::default()
+        });
+    });
+}
+
 // ------------------------------------------------------------------ selecting and moving
 
 #[test]
@@ -784,4 +801,120 @@ fn an_arrow_reaches_as_far_on_screen_as_at_the_limit() {
     assert_eq!(max_binding_distance(0.1), 30.0);
     assert_close(max_binding_distance(3000.0) * 3000.0, 15.0 * 30.0);
     assert_close(max_binding_distance(1e-4) * 1e-4, 30.0 * 0.1);
+}
+
+/// The editor a host puts over a text being typed is a browser's own, and a browser lays
+/// text out between about a pixel and a thousand of font. So it is handed the text as it
+/// is at a size it can — and at any depth that is the same editor, on the same pixels.
+#[test]
+fn the_editor_over_a_text_is_the_same_editor_at_any_depth() {
+    let open = |zoom: f64, dynamic: bool| {
+        let mut engine = engine_at(zoom, dynamic);
+        draw(
+            &mut engine,
+            DrawTool::Rectangle,
+            (100.0, 100.0),
+            (360.0, 240.0),
+        );
+        engine.handle_double_click(230.0, 170.0);
+        engine.update_text_edit("typing");
+        let label = serde_json::to_value(engine.text_edit_layout().expect("a label is open"))
+            .expect("a layout");
+        engine.commit_text_edit("typing", true);
+        engine.set_tool(DrawTool::Text);
+        click(&mut engine, (480.0, 300.0));
+        engine.update_text_edit("free");
+        let free = serde_json::to_value(engine.text_edit_layout().expect("a text is open"))
+            .expect("a layout");
+        (label, free)
+    };
+    for (limit, past) in DEEP {
+        for dynamic in [true, false] {
+            let how = format!("{}% against {}%", limit * 100.0, limit * past * 100.0);
+            let (label, free) = open(limit, dynamic);
+            let (deep_label, deep_free) = open(limit * past, dynamic);
+            for (what, at_limit, at_depth) in [
+                ("a label", &label, &deep_label),
+                ("a text", &free, &deep_free),
+            ] {
+                // As it comes out on screen: the box and the font times the zoom the
+                // editor is scaled by. How the two are split is the browser's business
+                // — a font of 200 at 10% and one of 20 at 100% are the same glyphs.
+                let strip = |layout: &Value| {
+                    let mut layout = layout.clone();
+                    let map = layout.as_object_mut().expect("an object");
+                    map.remove("id");
+                    map.remove("containerId");
+                    let zoom = map
+                        .remove("zoom")
+                        .and_then(|zoom| zoom.as_f64())
+                        .expect("a zoom");
+                    for key in ["width", "height", "fontSize"] {
+                        let on_screen = map[key].as_f64().expect("a length") * zoom;
+                        map.insert(key.into(), serde_json::json!(on_screen));
+                    }
+                    layout
+                };
+                if let Some(parted) = difference("editor", &strip(at_limit), &strip(at_depth)) {
+                    panic!("{what}, {how}, dynamic size {dynamic}\n  {parted}");
+                }
+                let font = at_depth["fontSize"].as_f64().expect("a font size");
+                assert!(
+                    (1.0..=1000.0).contains(&font),
+                    "{what}, {how}: the editor is handed a font of {font}px"
+                );
+            }
+        }
+    }
+}
+
+/// A picture of what was drawn at depth is the size it was drawn at. At the board's own
+/// scale a box drawn at 30,000,000% has no pixels to be exported into, and one drawn at
+/// 0.001% asks for a canvas twenty-six million across.
+#[test]
+fn a_picture_of_what_was_drawn_at_depth_is_the_size_it_was_drawn_at() {
+    use draw_engine::export::{ExportFrame, ExportOptions};
+    let pixels = |zoom: f64, dynamic: bool| {
+        let mut engine = engine_at(zoom, dynamic);
+        draw(
+            &mut engine,
+            DrawTool::Rectangle,
+            (100.0, 100.0),
+            (360.0, 240.0),
+        );
+        let scene = engine.get_scene();
+        let frame = ExportFrame::for_scene(scene.iter(), &ExportOptions::default());
+        (frame.pixel_width(), frame.pixel_height())
+    };
+    // 260 by 140 on screen, and the oracle's ten of padding all round. With Dynamic size
+    // on that is the picture: what is made is made as at 100%.
+    for zoom in [300_000.0, 4e7, 1e-3, 1e-5] {
+        let (width, height) = pixels(zoom, true);
+        assert!(
+            (278..=283).contains(&width) && (158..=163).contains(&height),
+            "drawn at {zoom}: a picture of {width} by {height}"
+        );
+    }
+    // With it off, what is made past the range is made as at the oracle's limit — and a
+    // picture of that is what the oracle's is there: a thirtieth of what was on screen
+    // at 3000%, ten times it at 10%.
+    for zoom in [300_000.0, 4e7] {
+        assert_eq!(pixels(zoom, false), pixels(30.0, false), "drawn at {zoom}");
+    }
+    for zoom in [1e-3, 1e-5] {
+        let (width, height) = pixels(zoom, false);
+        let (limit_width, limit_height) = pixels(0.1, false);
+        assert!(
+            width.abs_diff(limit_width) <= 1 && height.abs_diff(limit_height) <= 1,
+            "drawn at {zoom}: a picture of {width} by {height}, not {limit_width} by {limit_height}"
+        );
+    }
+    assert_eq!(pixels(30.0, false), (28, 24));
+    assert_eq!(pixels(0.1, false), (2620, 1420));
+    // Anywhere the oracle goes, a picture is the board's own scale, as it has always
+    // been: what is drawn at 50% is twice as many pixels as it was on screen.
+    assert_eq!(pixels(1.0, false), (280, 160));
+    assert_eq!(pixels(0.5, false), (540, 300));
+    assert_eq!(pixels(0.5, true), (540, 300));
+    assert_eq!(pixels(20.0, true), (33, 27));
 }

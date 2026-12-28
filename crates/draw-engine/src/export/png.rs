@@ -128,6 +128,38 @@ pub struct ExportFrame {
     pub frame_clip: bool,
 }
 
+/// `options` for an export of `elements`, at the scale they were made at when that is
+/// past anything the oracle makes.
+///
+/// An export is the board's own scale: `exportScale` device pixels a world unit, with
+/// ten world units of padding. That is the oracle's, and it stands for everything made
+/// anywhere the oracle goes — the largest thing in the export has a unit between a
+/// thirtieth and ten ([`DrawElement::unit`], [`crate::camera::ORACLE_MAX_ZOOM`],
+/// [`crate::camera::ORACLE_MIN_ZOOM`]), Dynamic size or not.
+///
+/// Past that there is no picture at the board's scale. A box drawn at 30,000,000% is a
+/// millionth of a unit across and has no pixel to be exported into; one drawn at 0.001%
+/// asks for a canvas twenty-six million pixels wide, which no browser makes. So the scale
+/// and the padding are taken in the units of the largest-made thing in the export
+/// ([`crate::scene::natural_zoom`]): the picture is the size its subject was on screen
+/// when it was drawn, which is the only size anyone has seen it at.
+fn at_depth<'a>(
+    elements: impl IntoIterator<Item = &'a DrawElement>,
+    options: &ExportOptions,
+) -> ExportOptions {
+    let natural = crate::scene::natural_zoom(elements);
+    let made_by_the_oracle =
+        (crate::camera::ORACLE_MIN_ZOOM..=crate::camera::ORACLE_MAX_ZOOM).contains(&natural);
+    if made_by_the_oracle {
+        return *options;
+    }
+    ExportOptions {
+        padding: options.padding / natural,
+        scale: options.scale * natural,
+        ..*options
+    }
+}
+
 impl ExportFrame {
     /// A target of `bounds` — the whole scene's, a selection's, or one frame's. The one
     /// constructor: everything else is a question of *which* bounds.
@@ -156,11 +188,15 @@ impl ExportFrame {
     /// Exposing it rather than adding a second constructor is the point: there is exactly
     /// one place in the engine that turns a set of elements into an export's box, and
     /// `prepare_elements_for_export` (4.2) goes through here like `for_scene` does.
+    ///
+    /// For what was made past the oracle's zoom range the options are taken at the scale
+    /// it was made at: see [`at_depth`].
     pub fn for_elements<'a>(
         elements: impl IntoIterator<Item = &'a DrawElement> + Clone,
         options: &ExportOptions,
     ) -> Self {
-        Self::for_bounds(root_bounds(elements), options)
+        let options = at_depth(elements.clone(), options);
+        Self::for_bounds(root_bounds(elements), &options)
     }
 
     /// The target for an export *of* a frame: the frame element's own box, at no padding,
@@ -173,11 +209,12 @@ impl ExportFrame {
     /// The frame's own turned box, because `getCommonBounds` folds `getElementBounds` and
     /// a frame is no exception (`bounds.ts@1118751f:210-235`).
     pub fn of_frame(frame: &DrawElement, options: &ExportOptions) -> Self {
+        let options = at_depth([frame], options);
         let mut target = Self::for_bounds(
             crate::scene::geometry::element_outline_bounds(frame),
             &ExportOptions {
                 padding: 0.0,
-                ..*options
+                ..options
             },
         );
         target.frame_clip = false;
