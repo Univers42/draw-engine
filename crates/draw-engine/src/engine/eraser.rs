@@ -19,7 +19,109 @@ use std::collections::HashSet;
 use crate::camera::Point;
 use crate::engine::DrawEngine;
 
+/// What a sweep of the eraser does to what it touches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EraserMode {
+    /// Takes every element it touches, whole. Excalidraw's eraser, and the default.
+    #[default]
+    Object,
+    /// Takes only what is under the ring, and leaves the rest as pieces. See `cut.rs`.
+    Cut,
+    /// Takes the stretch of a stroke between the crossings either side of where it was
+    /// touched: the overhang past a junction, the span between two. See `cut.rs`,
+    /// `trim_along`.
+    Trim,
+}
+
+/// The narrowest the eraser gets, as a diameter in screen pixels.
+pub const ERASER_SIZE_MIN: f64 = 8.0;
+/// The widest.
+pub const ERASER_SIZE_MAX: f64 = 192.0;
+/// What it is until someone changes it: twice the hit tolerance every tool shares, so the
+/// eraser nobody has touched reaches exactly as far as it did before it had a size.
+pub const ERASER_SIZE_DEFAULT: f64 = 2.0 * super::COLLISION_PX;
+
 impl DrawEngine {
+    /// Sets how wide the eraser is — a diameter in screen pixels, clamped to
+    /// [`ERASER_SIZE_MIN`]..[`ERASER_SIZE_MAX`] — and answers with what it kept, so a
+    /// host shows and stores the engine's number rather than the one it asked for.
+    /// Anything that is not a number changes nothing.
+    ///
+    /// Session state, like the tool: a size is how one person likes to work, not part of
+    /// the drawing, so it is in no scene, no history and no save.
+    pub fn set_eraser_size(&mut self, size: f64) -> f64 {
+        if size.is_finite() {
+            let size = size.clamp(ERASER_SIZE_MIN, ERASER_SIZE_MAX);
+            if (size - self.eraser_size_px).abs() > f64::EPSILON {
+                self.eraser_size_px = size;
+                self.redraw_eraser_ring();
+            }
+        }
+        self.eraser_size_px
+    }
+
+    /// How wide the eraser is: a diameter in screen pixels.
+    pub fn eraser_size(&self) -> f64 {
+        self.eraser_size_px
+    }
+
+    /// Sets what a sweep does, and answers with the mode kept. Session state, like the
+    /// size. A sweep already in progress finishes in the mode it began in.
+    pub fn set_eraser_mode(&mut self, mode: EraserMode) -> EraserMode {
+        self.eraser_mode = mode;
+        self.eraser_mode
+    }
+
+    pub fn eraser_mode(&self) -> EraserMode {
+        self.eraser_mode
+    }
+
+    /// How far from the pointer the eraser takes things, in world units: half its size,
+    /// through the camera. A size is a width on the glass, so the reach in the world
+    /// grows as the board is zoomed out — exactly as the fixed tolerance it replaces did.
+    pub(crate) fn eraser_reach(&self) -> f64 {
+        self.eraser_size_px / 2.0 / self.camera.scale
+    }
+
+    /// The ring drawn at the pointer: its centre and radius in **screen** pixels, or
+    /// `None` unless the eraser is out and the pointer is on the canvas.
+    ///
+    /// The radius is [`Self::eraser_reach`] before the camera, the same number the sweep
+    /// tests with: the ring is the reach, not a picture of one.
+    pub(crate) fn eraser_ring(&self) -> Option<(Point, f64)> {
+        if self.tool != crate::interaction::DrawTool::Eraser {
+            return None;
+        }
+        self.pointer_at.map(|at| (at, self.eraser_size_px / 2.0))
+    }
+
+    /// The pointer is at `(sx, sy)` on the canvas — pressed, dragged or only resting.
+    pub(crate) fn track_pointer(&mut self, sx: f64, sy: f64) {
+        let at = Some(Point { x: sx, y: sy });
+        if self.pointer_at != at {
+            self.pointer_at = at;
+            self.redraw_eraser_ring();
+        }
+    }
+
+    /// The pointer left the canvas.
+    pub(crate) fn forget_pointer(&mut self) {
+        // Asked for before the point is dropped: with it gone there is no ring to redraw,
+        // and the one on the canvas would stay.
+        self.redraw_eraser_ring();
+        self.pointer_at = None;
+    }
+
+    /// Asks for a frame when the ring is on screen and has moved or changed size. With
+    /// any other tool out it asks for nothing: every tool reports where the pointer is,
+    /// and a frame per hover for a ring nobody draws would be a frame wasted.
+    pub(crate) fn redraw_eraser_ring(&mut self) {
+        if self.eraser_ring().is_some() {
+            self.request_draw();
+        }
+    }
+
     /// Marks — or with Alt held, un-marks — everything the sweep from `from` to `to`
     /// touches.
     ///
@@ -27,7 +129,7 @@ impl DrawEngine {
     /// elements under one point, and one sweep takes them all. A zero-length sweep is a
     /// click, and marks everything under the point, as Excalidraw's does.
     pub(crate) fn mark_along(&mut self, from: Point, to: Point) {
-        let tolerance = self.collision_tolerance();
+        let tolerance = self.eraser_reach();
         let touched: Vec<String> = self
             .scene
             .iter_ordered()
@@ -178,6 +280,7 @@ impl DrawEngine {
             self.interaction = None;
         }
         self.clear_erasing();
+        self.clear_cutting();
     }
 
     /// What the sweep in progress has marked, sorted. Empty between sweeps.

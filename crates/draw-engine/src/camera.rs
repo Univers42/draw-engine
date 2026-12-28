@@ -140,11 +140,11 @@ fn js_sign(value: f64) -> f64 {
 /// `+ f64::EPSILON` before rounding is theirs too; it is what makes 1.0000004999 land on
 /// 1 rather than on the float below it.
 ///
-/// Six places are six *figures* at 10%, the smallest zoom the oracle has, and that is
-/// what is kept under it: the sixth figure of the scale, whatever its decade. Six fixed
-/// places there would round a notch away — at 0.0005% one notch moves the scale by less
-/// than a millionth, and the wheel would stop for no reason a person could see. At 10%
-/// and over it is the oracle's rounding, digit for digit.
+/// Under 10%, the smallest zoom the oracle has, the places grow with the depth: eight
+/// from 1% to 10%, nine in the decade below, and so on — seven figures of the scale,
+/// whatever its decade. Six fixed places there would round a notch away: at 0.0005% one
+/// notch moves the scale by less than a millionth, and the wheel would stop for no reason
+/// a person could see. At 10% and over it is the oracle's rounding, digit for digit.
 pub fn normalize_zoom(zoom: f64) -> f64 {
     const PLACES: f64 = 1e6;
     if zoom.is_nan() {
@@ -152,13 +152,23 @@ pub fn normalize_zoom(zoom: f64) -> f64 {
     }
     let zoom = clamp(zoom, MIN_ZOOM, MAX_ZOOM);
     let places = if zoom < ORACLE_MIN_ZOOM {
-        // The decade of 10% has six places; each decade under it has one more.
-        PLACES * 10f64.powf(-(zoom / ORACLE_MIN_ZOOM).log10().floor())
+        // Eight places from 1% to 10%, and one more for each decade under that: the
+        // rounding is an absolute correction, so against a zoom ten times smaller it is
+        // ten times coarser. At 1% six places bent a wheel notch from 1.1 to 1.10002,
+        // and a notch back no longer undid a notch (`tests/ci_zoom_wheel.rs`).
+        PLACES * 10f64.powf(1.0 - (zoom / ORACLE_MIN_ZOOM).log10().floor())
     } else {
         PLACES
     };
+    // The oracle's nudge is a fixed sliver, which under 10% is no longer one: against a
+    // zoom of 1e-10 it is two parts in a million, and showed in the seventh figure.
+    let sliver = if zoom < ORACLE_MIN_ZOOM {
+        zoom * f64::EPSILON
+    } else {
+        f64::EPSILON
+    };
     clamp(
-        ((zoom + f64::EPSILON) * places).round() / places,
+        ((zoom + sliver) * places).round() / places,
         MIN_ZOOM,
         MAX_ZOOM,
     )

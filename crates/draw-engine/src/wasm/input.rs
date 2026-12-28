@@ -212,6 +212,7 @@ impl WasmEngine {
             "kind": match resolved.kind {
                 crate::scene::EmbedKind::Video => "video",
                 crate::scene::EmbedKind::Generic => "generic",
+                crate::scene::EmbedKind::Host => "host",
             },
             "allowSameOrigin": resolved.allow_same_origin,
             "document": resolved.document.is_some(),
@@ -509,6 +510,41 @@ impl WasmEngine {
     #[wasm_bindgen(js_name = setAltHeld)]
     pub fn set_alt_held(&self, held: bool) {
         self.cell.borrow_mut().engine.set_alt_held(held);
+    }
+
+    /// Sets how wide the eraser is, a diameter in screen pixels, and returns what the
+    /// engine kept after clamping. See `DrawEngine::set_eraser_size`.
+    #[wasm_bindgen(js_name = setEraserSize)]
+    pub fn set_eraser_size(&self, size: f64) -> f64 {
+        let kept = self.cell.borrow_mut().engine.set_eraser_size(size);
+        self.flush();
+        kept
+    }
+
+    /// How wide the eraser is: a diameter in screen pixels.
+    #[wasm_bindgen(js_name = eraserSize)]
+    pub fn eraser_size(&self) -> f64 {
+        self.cell.borrow().engine.eraser_size()
+    }
+
+    /// Sets what a sweep of the eraser does — `"object"` takes elements whole, `"cut"`
+    /// only what is under the ring, `"trim"` a stroke back to its crossings — and returns
+    /// the mode the engine kept. A name it
+    /// does not know changes nothing. See `DrawEngine::set_eraser_mode`.
+    #[wasm_bindgen(js_name = setEraserMode)]
+    pub fn set_eraser_mode(&self, mode: &str) -> String {
+        if let Ok(mode) = serde_json::from_str(&format!("\"{mode}\"")) {
+            self.cell.borrow_mut().engine.set_eraser_mode(mode);
+        }
+        self.eraser_mode()
+    }
+
+    /// What a sweep of the eraser does: `"object"`, `"cut"` or `"trim"`.
+    #[wasm_bindgen(js_name = eraserMode)]
+    pub fn eraser_mode(&self) -> String {
+        serde_json::to_string(&self.cell.borrow().engine.eraser_mode())
+            .map(|quoted| quoted.trim_matches('"').to_string())
+            .unwrap_or_default()
     }
 
     #[wasm_bindgen(js_name = setObjectsSnap)]

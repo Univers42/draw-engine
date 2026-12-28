@@ -441,12 +441,12 @@ fn shrunk(mut shape: DrawElement, label: &DrawElement, floor: Option<f64>) -> Dr
     if height <= floor || label.height >= layout::bound_text_max_height(&shape, label.height) {
         return shape;
     }
-    let target = layout::container_dimension_for_bound_text_at(
+    let target = layout::container_dimension_at(
         label.height,
         shape.kind,
         shape.figure.as_ref(),
         false,
-        shape.unit(),
+        layout::unit_of(&shape),
     )
     .max(floor);
     if target < height {

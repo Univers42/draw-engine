@@ -236,7 +236,8 @@ pub fn linear_label<'a>(
 /// (`renderElement.ts@1118751f:784-812`) and masks it out of an SVG
 /// (`staticSvgScene.ts@1118751f:404-470`). In scene units; an arrow's label never turns.
 pub fn label_hole(label: &DrawElement) -> crate::scene::geometry::Rect {
-    let pad = crate::text::layout::BOUND_TEXT_PADDING;
+    // A label has its arrow's scale, and the air round it is the 100% arrow's.
+    let pad = crate::text::layout::BOUND_TEXT_PADDING * crate::text::layout::unit_of(label);
     crate::scene::geometry::Rect {
         x: label.x - pad,
         y: label.y - pad,

@@ -413,6 +413,19 @@ fn the_zoom_stops_at_the_limits_instead_of_wrapping_or_drifting() {
     // than MIN_ZOOM rather than the linear step's 0.2, which doubled the picture in one
     // event at exactly the zoom where that is most disorienting.
     assert_close(wheel_zoom_scale(ORACLE_MIN_ZOOM, -100.0), 0.11);
+    assert_close(
+        wheel_zoom_scale(MIN_ZOOM, -100.0),
+        MIN_ZOOM * (1.0 + ZOOM_STEP),
+    );
+    // And a pinch gets off the floor: at 1% a pixel of scroll is a hundred-thousandth of
+    // zoom, ten of the grains `normalize_zoom` keeps. A floor nothing small could leave
+    // would read as the zoom being stuck.
+    for delta in [-1.0, -0.5, -4.0] {
+        assert!(
+            wheel_zoom_scale(MIN_ZOOM, delta) > MIN_ZOOM,
+            "a scroll of {delta} at the floor moved nothing"
+        );
+    }
     assert!(wheel_zoom_scale(MAX_ZOOM, 100.0) < MAX_ZOOM);
     // The oracle's limits are passed through like any other zoom: a notch is a notch.
     assert_close(wheel_zoom_scale(ORACLE_MAX_ZOOM, -100.0), 33.0);
@@ -435,16 +448,17 @@ fn the_scale_is_rounded_so_it_does_not_accumulate_float_dust() {
     assert_eq!(normalize_zoom(1e19), MAX_ZOOM);
     assert_eq!(normalize_zoom(-5.0), MIN_ZOOM);
     assert_eq!(normalize_zoom(f64::NAN), MIN_ZOOM);
-    // Under 10% it is six figures and not six places, or there would be none left: at
-    // 0.0005% a notch moves the scale by less than a millionth, and the wheel stopped.
-    assert_eq!(normalize_zoom(0.012_345_678_9), 0.012_345_7);
-    assert_eq!(normalize_zoom(0.000_012_345_678_9), 0.000_012_345_7);
-    assert_eq!(normalize_zoom(0.099_999_99), 0.1);
+    // Under 10% the places grow with the depth — eight from 1% to 10%, one more for each
+    // decade under — or there would be none left: at 0.0005% a notch moves the scale by
+    // less than a millionth, and with six places the wheel stopped.
+    assert_eq!(normalize_zoom(0.012_345_678_9), 0.012_345_68);
+    assert_eq!(normalize_zoom(0.000_012_345_678_9), 0.000_012_345_68);
+    assert_eq!(normalize_zoom(0.099_999_999_9), 0.1);
     let low = 5e-6;
     assert!(wheel_zoom_scale(low, -100.0) > low * 1.09);
     assert!(wheel_zoom_scale(low, 100.0) < low / 1.09);
     // And rounding what is already rounded changes nothing, at any depth.
-    for zoom in [0.3, 0.012_345_7, 3.3e-7, 4.2e-10, 123_456.789] {
+    for zoom in [0.3, 0.012_345_68, 3.3e-7, 4.2e-10, 123_456.789] {
         let once = normalize_zoom(zoom);
         assert_eq!(normalize_zoom(once), once, "{zoom}");
     }

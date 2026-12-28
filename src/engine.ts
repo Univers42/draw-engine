@@ -27,6 +27,7 @@ import type {
   DrawTool,
   EditOutcome,
   Entrance,
+  EraserMode,
   FigureParams,
   FlipAxis,
   FlowchartDirection,
@@ -521,7 +522,8 @@ export class DrawEngine {
     url: string;
     intrinsicWidth: number;
     intrinsicHeight: number;
-    kind: "video" | "generic";
+    /** `host`: a box the host fills with a panel of its own (`hydrawn:chat`); nothing is framed. */
+    kind: "video" | "generic" | "host";
     allowSameOrigin: boolean;
     /** Framed as a document of its own rather than at an address — a gist. */
     document: boolean;
@@ -944,6 +946,33 @@ export class DrawEngine {
   /** Alt, as held for the move about to be reported. The eraser un-marks with it. */
   setAltHeld(held: boolean): void {
     this.inner.setAltHeld(held);
+  }
+
+  /**
+   * Sets how wide the eraser is — a diameter in screen pixels — and returns what the
+   * engine kept after clamping. Show and store the answer, not the request.
+   */
+  setEraserSize(size: number): number {
+    return this.inner.setEraserSize(size);
+  }
+
+  /** How wide the eraser is: a diameter in screen pixels. The ring at the pointer is this wide. */
+  eraserSize(): number {
+    return this.inner.eraserSize();
+  }
+
+  /**
+   * Sets what a sweep of the eraser does, and returns the mode the engine kept: `object`
+   * takes every element it touches, whole; `cut` takes only what is under the ring and
+   * leaves the rest as pieces; `trim` takes a stroke back to the crossings either side of
+   * where it was touched. A sweep in progress finishes in the mode it began in.
+   */
+  setEraserMode(mode: EraserMode): EraserMode {
+    return this.inner.setEraserMode(mode) as EraserMode;
+  }
+
+  eraserMode(): EraserMode {
+    return this.inner.eraserMode() as EraserMode;
   }
 
   /** Ctrl/Cmd, as held for the pointer event about to be reported: an arrow binds to nothing while it is down. */

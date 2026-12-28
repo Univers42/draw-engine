@@ -938,7 +938,7 @@ pub(super) fn set_user_font_size(text: &mut DrawElement, size: f64, sticky: bool
     if sticky {
         text.base_font_size = Some(crate::scene::sticky::normalize_sticky_font_size_at(
             size,
-            text.unit(),
+            crate::text::layout::unit_of(text),
         ));
     } else {
         text.font_size = Some(size);

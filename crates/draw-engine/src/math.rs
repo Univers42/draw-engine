@@ -267,8 +267,18 @@ fn arc_table(curve: &Cubic) -> (Vec<[f64; 2]>, Vec<f64>) {
 
 /// The parameter of a cubic nearest `at`, by walking to it.
 ///
-/// A coarse pass finds the nearest of 32 steps and a bisection narrows inside it, which is
-/// sound because the distance to a point is unimodal over a step this small. Excalidraw
+/// A coarse pass finds the nearest of 32 steps, and a ternary search narrows between the
+/// steps either side of it — sound because the distance to a point is unimodal over two
+/// steps this small. A ternary search and not a bisection: the nearest place is somewhere
+/// between those two steps, on either side of the middle one, and halving toward whichever
+/// end looked nearer threw away the half it was in as often as not — on a 340-unit run the
+/// answer was up to five units from the nearest place (`ci_closest_parameter.rs`).
+///
+/// The answer is rounded to a millionth of the curve. It is read back from where it put
+/// something — a label's fraction, the point that fraction is at, this search again — and
+/// a search that lands a few billionths off each time makes a drag to where the label
+/// already is a change (`ci_label_position.rs`, "idempotence"). A millionth of a curve is
+/// far finer than a pixel of it. Excalidraw
 /// solves the cubic that `d/dt |B(t) - p|² = 0` gives it
 /// (`curveClosestParameter`, `packages/math/src/curve.ts@1118751f:223-`); this arrives at
 /// the same place by a different road, and what a caller wants from either is *which point
@@ -287,15 +297,19 @@ pub fn cubic_closest_parameter(curve: &Cubic, at: [f64; 2]) -> f64 {
     }
     let mut lo = nearest.saturating_sub(1) as f64 / STEPS as f64;
     let mut hi = (nearest + 1).min(STEPS) as f64 / STEPS as f64;
-    for _ in 0..24 {
-        let mid = (lo + hi) / 2.0;
-        if away(mid) < away(lo) {
-            lo = mid;
+    // Each pass keeps two thirds of the interval: 48 of them bring a sixteenth of the
+    // curve down to a few billionths of it.
+    for _ in 0..48 {
+        let third = (hi - lo) / 3.0;
+        let (near, far) = (lo + third, hi - third);
+        if away(near) <= away(far) {
+            hi = far;
         } else {
-            hi = mid;
+            lo = near;
         }
     }
-    (lo + hi) / 2.0
+    const GRAIN: f64 = 1e6;
+    ((lo + hi) / 2.0 * GRAIN).round() / GRAIN
 }
 
 /// The point `length` along a walk, interpolating inside the step that reaches it.

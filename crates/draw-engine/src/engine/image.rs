@@ -211,6 +211,7 @@ impl DrawEngine {
                     kind: match resolved.kind {
                         crate::scene::EmbedKind::Video => "video",
                         crate::scene::EmbedKind::Generic => "generic",
+                        crate::scene::EmbedKind::Host => "host",
                     },
                     allow_same_origin: resolved.allow_same_origin,
                     x: top_left.x,

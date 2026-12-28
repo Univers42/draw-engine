@@ -92,10 +92,10 @@ pub fn normalize_sticky_font_size(font_size: f64) -> f64 {
     font_size.clamp(crate::selection::MIN_FONT_SIZE, STICKY_NOTE_MAX_FONT_SIZE)
 }
 
-/// [`normalize_sticky_font_size`] for a label whose unit is not the world's
-/// ([`DrawElement::unit`]): clamped as the size it is at 100%.
-pub fn normalize_sticky_font_size_at(font_size: f64, unit: f64) -> f64 {
-    normalize_sticky_font_size(font_size / unit) * unit
+/// [`normalize_sticky_font_size`] for a note made at `scale` (`size_scale`): the limits are
+/// the ones of the note it stands for at 100%.
+pub fn normalize_sticky_font_size_at(font_size: f64, scale: f64) -> f64 {
+    normalize_sticky_font_size(font_size / scale) * scale
 }
 
 /// The size a text was given (`getBaseFontSize`): a note's label's ceiling, any other

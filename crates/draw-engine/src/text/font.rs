@@ -120,6 +120,45 @@ pub fn font_string(font: FontKey) -> String {
     format!("{}px {}", font.size(), css_stack(family))
 }
 
+/// The sizes a browser shapes a font at faithfully: what an element's size could be before
+/// the zoom went past the oracle's (`packages/contract/src/element.ts`, `fontSize`).
+const SHAPED_SIZES: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
+/// The size a font out of that range is shaped at instead.
+const SHAPING_SIZE: f64 = 100.0;
+
+/// The font a text is shaped in — measured, and painted — and what the result is scaled
+/// by: `font` as the font it stands for at 100% (`size_scale`).
+///
+/// A font's advances are proportional to its size, and a browser's are not once the size
+/// is out of its reach: a canvas asked for a fifth of a pixel — a text typed at 10,000% —
+/// answers a measure with nothing and paints every glyph on the same spot. So the size
+/// set is the one the text has at 100%, and the scale does the rest; a text with no scale
+/// that is out of reach all the same is set at [`SHAPING_SIZE`]. A font in reach with no
+/// scale comes back as it is, with 1: everything before depth, measured as it always was.
+pub fn shaped(font: FontKey, size_scale: f64) -> (FontKey, f64) {
+    let scale = if size_scale.is_finite() && size_scale > 0.0 {
+        size_scale
+    } else {
+        1.0
+    };
+    let unit = font.size() / scale;
+    if !unit.is_finite() || unit <= 0.0 {
+        return (font, 1.0);
+    }
+    if SHAPED_SIZES.contains(&unit) {
+        // Not divided and multiplied back when there is nothing to do.
+        return if scale == 1.0 {
+            (font, 1.0)
+        } else {
+            (FontKey::new(font.family(), unit), scale)
+        };
+    }
+    (
+        FontKey::new(font.family(), SHAPING_SIZE),
+        font.size() / SHAPING_SIZE,
+    )
+}
+
 /// Where the first line's alphabetic baseline sits below the top of its line box
 /// (`getVerticalOffset`, `font-metadata.ts@1118751f:155-170`): half the line gap above
 /// the ascender. A family the table does not hold is placed with Excalifont's metrics,

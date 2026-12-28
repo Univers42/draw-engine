@@ -96,7 +96,7 @@ impl DrawEngine {
                 label
                     .base_font_size
                     .unwrap_or_else(|| layout::font_size_of(&label)),
-                label.unit(),
+                layout::unit_of(&container),
             ));
             label.stroke_color.clone_from(&ink);
             container.stroke_color = ink;
@@ -115,6 +115,34 @@ impl DrawEngine {
         self.set_selection([container_id]);
         self.push_history();
         self.request_draw();
+    }
+
+    /// `text`, the label of `container`, as the free text it is once let go of: its typed
+    /// lines, measured as they are, where it stood, in its container's frame. The half of
+    /// "Unbind text" that is about the label; the container is the caller's to change.
+    pub(crate) fn freed_label(
+        &self,
+        container: &DrawElement,
+        mut text: DrawElement,
+    ) -> DrawElement {
+        // `computeBoundTextPosition` with the label as it is: where it is drawn.
+        let at = layout::bound_text_position(container, &text);
+        let source = source_text(&text).to_owned();
+        let (width, height) = self.with_measure(|measure| {
+            measure.size(&source, layout::font_of(&text), resolved_line_height(&text))
+        });
+        text.container_id = None;
+        // Only a note's label has a ceiling (`:95`).
+        text.base_font_size = None;
+        text.frame_id.clone_from(&container.frame_id);
+        // A label's own switch, which a free text says with `auto_resize`.
+        text.wrap = None;
+        text.text = Some(source);
+        text.width = width;
+        text.height = height;
+        text.x = at.x;
+        text.y = at.y;
+        text
     }
 
     /// "Unbind text" (`actionUnbindText.perform`, `:69-121`): each selected shape's label
@@ -145,24 +173,8 @@ impl DrawEngine {
         if pairs.is_empty() {
             return;
         }
-        for (mut container, mut text) in pairs {
-            // `computeBoundTextPosition` with the label as it is: where it is drawn.
-            let at = layout::bound_text_position(&container, &text);
-            let source = source_text(&text).to_owned();
-            let (width, height) = self.with_measure(|measure| {
-                measure.size(&source, layout::font_of(&text), resolved_line_height(&text))
-            });
-            text.container_id = None;
-            // Only a note's label has a ceiling (`:95`).
-            text.base_font_size = None;
-            text.frame_id.clone_from(&container.frame_id);
-            // A label's own switch, which a free text says with `auto_resize`.
-            text.wrap = None;
-            text.text = Some(source);
-            text.width = width;
-            text.height = height;
-            text.x = at.x;
-            text.y = at.y;
+        for (mut container, text) in pairs {
+            let text = self.freed_label(&container, text);
             container.bound_text_id = None;
             // `resetOriginalContainerCache` whatever the shape. The height is remembered
             // upright and given back with the sign the shape has now: one growth turned
@@ -218,37 +230,36 @@ impl DrawEngine {
         let style = self.get_next_style();
         let mut containers = Vec::with_capacity(texts.len());
         for text in texts {
-            // The box is the text's own size of thing: its padding and its outline are in
-            // the text's units, and it carries the same scale (`DrawElement::unit`).
-            let unit = text.unit();
-            let pad = layout::BOUND_TEXT_PADDING * unit;
-            let mut style = style.clone();
-            style.stroke_width *= unit;
+            // A text made at depth gets the box it would get at 100%, at its own scale.
+            let scale = layout::unit_of(&text);
+            let pad = layout::BOUND_TEXT_PADDING * scale;
             let mut container = create_element(
                 DrawElementType::Rectangle,
                 Geometry {
                     x: text.x - pad,
                     y: text.y - pad,
-                    width: layout::container_dimension_for_bound_text_at(
+                    width: layout::container_dimension_at(
                         text.width,
                         DrawElementType::Rectangle,
                         None,
                         true,
-                        unit,
+                        scale,
                     ),
-                    height: layout::container_dimension_for_bound_text_at(
+                    height: layout::container_dimension_at(
                         text.height,
                         DrawElementType::Rectangle,
                         None,
                         false,
-                        unit,
+                        scale,
                     ),
                 },
-                style,
+                style.clone(),
                 self.now_ms,
             );
             container.opacity = 100.0;
             container.angle = text.angle;
+            container.size_scale = text.size_scale;
+            container.stroke_width *= scale;
             container.group_ids.clone_from(&text.group_ids);
             container.frame_id.clone_from(&text.frame_id);
             container.bound_text_id = Some(text.id.clone());

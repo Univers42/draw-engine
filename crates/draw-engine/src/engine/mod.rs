@@ -16,6 +16,7 @@ mod bound_text;
 mod bucket;
 mod clipboard;
 mod convert;
+mod cut;
 mod debug;
 mod edit_by_id;
 mod elbow;
@@ -52,6 +53,7 @@ pub mod vectorize;
 pub use convert::{ConvertTo, LinearType};
 pub use debug::{DebugInteraction, DebugScene, DebugState, DebugViewport};
 pub use edit_by_id::EditOutcome;
+pub use eraser::{EraserMode, ERASER_SIZE_DEFAULT, ERASER_SIZE_MAX, ERASER_SIZE_MIN};
 pub use flipbook::{OnionGhost, CEL_GAP, CEL_HOLD_MS, ONION_OPACITY};
 pub use flowchart::LinkDirection;
 pub use frame::{NoopPainter, PaintView, Painter, PeerMark};
@@ -277,6 +279,16 @@ pub struct DrawEngine {
     /// Bumped whenever `erasing` changes, so the painter's cached layer, which holds the
     /// faded picture, is redrawn when the marks move.
     erasing_revision: u64,
+    /// How wide the eraser is: a diameter in screen pixels. See `eraser.rs`, "The size".
+    eraser_size_px: f64,
+    /// Whether a sweep takes elements whole or only what is under the ring.
+    eraser_mode: eraser::EraserMode,
+    /// What the sweep in progress has cut, in Cut mode: session state, like `erasing`.
+    /// See `cut.rs`.
+    cutting: cut::CutSession,
+    /// Where the pointer last was on the canvas, in screen pixels, or `None` once it has
+    /// left. Only the eraser's ring is drawn from it.
+    pointer_at: Option<Point>,
     /// What is still coming in while a scene is played, by id (`playback.rs`). Session
     /// state like the eraser's marks: in no scene, no history, no save.
     reveal: HashMap<String, crate::scene::playback::Reveal>,
@@ -421,6 +433,10 @@ impl DrawEngine {
             peer_lasers: HashMap::new(),
             erasing: HashSet::new(),
             erasing_revision: 0,
+            eraser_size_px: eraser::ERASER_SIZE_DEFAULT,
+            eraser_mode: eraser::EraserMode::Object,
+            cutting: cut::CutSession::default(),
+            pointer_at: None,
             reveal: HashMap::new(),
             reveal_revision: 0,
             playing: false,
@@ -881,7 +897,11 @@ impl DrawEngine {
         if !crate::is_toggle_tool(self.tool) {
             self.tool_before_toggle = self.tool;
         }
+        // The eraser's ring comes and goes with it, wherever the pointer is resting: a
+        // frame for the one that was there, and one for the one that now is.
+        self.redraw_eraser_ring();
         self.tool = tool;
+        self.redraw_eraser_ring();
         self.events.tool = Some(tool);
         // The arrow tool's hover suggestion goes with it.
         self.clear_binding_suggestion();
@@ -938,8 +958,10 @@ impl DrawEngine {
                 self.abandon_sweep();
             }
             let back = self.tool_before_toggle;
+            self.redraw_eraser_ring();
             self.tool = back;
             self.events.tool = Some(back);
+            self.redraw_eraser_ring();
             return;
         }
         // The arrow key again, with the arrow tool already out, moves the next arrow on to
