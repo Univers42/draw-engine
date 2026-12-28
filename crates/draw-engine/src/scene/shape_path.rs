@@ -11,6 +11,7 @@ use crate::math::{bezier_point, catmull_rom_cubics, CURVE_TIGHTNESS};
 use crate::render::arrowheads::default_arrowhead;
 use crate::render::outline::{element_outline, Outline};
 use crate::scene::binding::{set_anchor, End};
+use crate::scene::clip::{keyholed, unkeyholed, Region};
 use crate::scene::element::{Arrowhead, DrawElement, DrawElementType};
 use crate::scene::geometry::{
     distance_to_segment, drawn_path, encloses_its_interior, is_path_a_loop, is_point_based,
@@ -43,35 +44,86 @@ pub enum CutClass {
     /// fill. The outline is cut as strokes are, and what is left of the shape is lines: a
     /// rectangle cannot have a gap in it.
     Outline,
+    /// Something that paints its inside: a filled shape, or a closed line or stroke with
+    /// a background. What is under the eraser is taken out of the *area* — a notch, a
+    /// hole, or a cut in two — and what is left is filled as it was.
+    Area,
 }
 
 /// What cutting means for `element`, or `None` when it is not cut at all: a text, an
-/// image, a frame, a note — and, until the eraser can carve an area, anything that is one.
+/// image, a frame, a note.
 ///
-/// A closed path or a shape that paints its inside is an area, not a stroke: cutting its
-/// edge would drop the fill, which is not what rubbing a hole in a shape means.
+/// A closed path or a shape that paints its inside is an area, not a stroke: cutting
+/// only its edge would drop the fill, which is not what rubbing a hole in a shape means.
 pub fn cut_class(element: &DrawElement) -> Option<CutClass> {
     if is_point_based(element) {
-        return (!encloses_its_interior(element)).then_some(CutClass::Path);
+        return Some(if encloses_its_interior(element) {
+            CutClass::Area
+        } else {
+            CutClass::Path
+        });
     }
-    let outline_only = matches!(
+    let shape = matches!(
         element.kind,
         DrawElementType::Rectangle
             | DrawElementType::Diamond
             | DrawElementType::Ellipse
             | DrawElementType::Figure
-    ) && is_transparent(&element.background_color);
-    outline_only.then_some(CutClass::Outline)
+    );
+    shape.then(|| {
+        if is_transparent(&element.background_color) {
+            CutClass::Outline
+        } else {
+            CutClass::Area
+        }
+    })
 }
 
-/// What `element` is as paths in the world: one for a stroke, line or arrow, and one for
-/// each run of a shape's outline. Empty for what is not cut.
+/// Whether `element`'s stroke is ink: a colour, and a width.
+pub fn has_visible_stroke(element: &DrawElement) -> bool {
+    element.stroke_width > 0.0 && !is_transparent(&element.stroke_color)
+}
+
+/// What `element` is as strokes in the world: one for a stroke, line or arrow, and one
+/// for each run of a shape's outline. For an area, only the strokes drawn *inside* its
+/// silhouette (a cylinder's rim) — the silhouette itself is its [`regions_of`]. Empty for
+/// what is not cut.
 pub fn pieces_of(element: &DrawElement) -> Vec<PathPiece> {
     match cut_class(element) {
         Some(CutClass::Path) => path_piece_of(element).into_iter().collect(),
         Some(CutClass::Outline) => outline_pieces(element),
-        None => Vec::new(),
+        Some(CutClass::Area) if !is_point_based(element) && has_visible_stroke(element) => {
+            outline_pieces(element)
+                .into_iter()
+                .filter(|piece| !piece.closed)
+                .collect()
+        }
+        Some(CutClass::Area) | None => Vec::new(),
     }
+}
+
+/// The area `element` paints, in the world: the silhouette of a filled shape, or the loop
+/// of a filled line or stroke — as it is drawn, so a curve is its chords. Empty for what
+/// is not an area.
+///
+/// A fill stored with its holes on bridges (`bucket_fill.rs`, `vectorize.rs`) comes back
+/// with the holes off them, as holes ([`unkeyholed`]).
+pub fn regions_of(element: &DrawElement) -> Vec<Region> {
+    if cut_class(element) != Some(CutClass::Area) {
+        return Vec::new();
+    }
+    let ring = if is_point_based(element) {
+        path_piece_of(element).map(|path| path.flattened().0)
+    } else {
+        outline_pieces(element)
+            .into_iter()
+            .find(|piece| piece.closed)
+            .map(|path| path.flattened().0)
+    };
+    ring.map(unkeyholed)
+        .filter(|region| region.outer.len() >= 3)
+        .map(|region| vec![region])
+        .unwrap_or_default()
 }
 
 /// How many chords stand in for each curve of an outline — a rounded corner.
@@ -308,6 +360,76 @@ pub fn piece_element(source: &DrawElement, piece: &PathPiece) -> DrawElement {
         next.background_color = "transparent".into();
     }
     next
+}
+
+/// `source` as a closed path through `ring`, with nothing a shape has that a path does
+/// not. The ring is closed here: its first point again at its end.
+fn loop_through(source: &DrawElement, ring: &[Point]) -> DrawElement {
+    let mut closed = ring.to_vec();
+    closed.push(ring[0]);
+    let mut base = source.clone();
+    if !is_point_based(&base) {
+        base.kind = DrawElementType::Line;
+        base.figure = None;
+    }
+    base.bound_text_id = None;
+    // The ring is the outline as drawn, chord by chord: a curve through its corners
+    // would bow every one of them.
+    base.roundness = None;
+    let mut next = if base.kind == DrawElementType::Freedraw {
+        stroke_through(&base, &closed)
+    } else {
+        from_world_points(&base, &closed)
+    };
+    if next.kind == DrawElementType::Line {
+        next.polygon = Some(true);
+    }
+    next
+}
+
+/// What is left of an area, as elements: for each region its fill, and — when the fill
+/// could not carry it — its stroke. The first element of the first region is the one the
+/// caller lets keep `source`'s id; regions come largest first.
+///
+/// **One element where one will do.** A region with no hole is a closed path with the
+/// source's fill and stroke: the edge the eraser made is stroked like the rest, as the
+/// edge of a shape is.
+///
+/// **A hole needs more.** A fill with a hole is one ring with the hole on a bridge
+/// (`keyholed`), which fills correctly and would *stroke* the bridge — a line from the
+/// outline to the hole that nobody drew. So when the stroke is ink, the fill is written
+/// without one, and each ring of the region is stroked by a closed line of its own; the
+/// lot is one group, so it still moves as the shape it was.
+///
+/// ponytail: the rings are polygons. A carved ellipse or rounded shape keeps the chords
+/// its outline was flattened to, and its sketchy stroke is drawn chord by chord.
+pub fn area_elements(source: &DrawElement, regions: &[Region]) -> Vec<DrawElement> {
+    let mut ordered: Vec<&Region> = regions.iter().collect();
+    ordered.sort_by(|a, b| b.area().total_cmp(&a.area()));
+    let stroked = has_visible_stroke(source);
+    let mut elements = Vec::new();
+    for region in ordered {
+        if region.holes.is_empty() {
+            elements.push(loop_through(source, &region.outer));
+            continue;
+        }
+        let mut fill = loop_through(source, &keyholed(region));
+        if !stroked {
+            elements.push(fill);
+            continue;
+        }
+        let together = crate::scene::element::new_element_id();
+        fill.stroke_color = "transparent".into();
+        fill.group_ids.insert(0, together.clone());
+        elements.push(fill);
+        for ring in std::iter::once(&region.outer).chain(&region.holes) {
+            let mut edge = loop_through(source, ring);
+            edge.background_color = "transparent".into();
+            edge.group_ids.insert(0, together.clone());
+            elements.push(edge);
+        }
+    }
+    elements
 }
 
 fn distance_to_path(at: Point, path: &[Point]) -> f64 {

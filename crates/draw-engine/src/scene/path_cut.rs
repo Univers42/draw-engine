@@ -76,6 +76,166 @@ impl Capsule {
         hull
     }
 
+    /// The capsule's own axes: how long its segment is, the unit vector along it, and
+    /// the unit vector across. A dab — a capsule of no length — is given the x axis.
+    fn axes(&self) -> (f64, (f64, f64), (f64, f64)) {
+        let (ax, ay) = (self.b.x - self.a.x, self.b.y - self.a.y);
+        let length = ax.hypot(ay);
+        if length <= f64::EPSILON {
+            return (0.0, (1.0, 0.0), (0.0, 1.0));
+        }
+        let (ux, uy) = (ax / length, ay / length);
+        (length, (ux, uy), (-uy, ux))
+    }
+
+    /// How long the capsule's edge is: its two straight sides and its two round ends.
+    pub fn perimeter(&self) -> f64 {
+        2.0 * self.axes().0 + std::f64::consts::TAU * self.radius
+    }
+
+    /// Where the four parts of the edge meet, as distances along it: the first side ends,
+    /// the far cap ends, the second side ends, and the near cap ends back at the start.
+    fn joints(&self) -> [f64; 4] {
+        let length = self.axes().0;
+        let cap = std::f64::consts::PI * self.radius;
+        [
+            length,
+            length + cap,
+            2.0 * length + cap,
+            2.0 * length + 2.0 * cap,
+        ]
+    }
+
+    /// The point `distance` along the capsule's edge, measured from the start of its
+    /// first side and going round by the far end.
+    ///
+    /// The edge is one closed walk: along the side to the left of `a`→`b`, round `b`,
+    /// back along the other side, round `a`. A place on it is one number, which is what
+    /// lets the places where a shape's outline crosses it be put in order.
+    pub fn edge_point(&self, distance: f64) -> Point {
+        let (_, (ux, uy), (nx, ny)) = self.axes();
+        let r = self.radius;
+        let [side, far_cap, back, _] = self.joints();
+        let s = distance.rem_euclid(self.perimeter());
+        // Round an end: from the first side's normal, through the direction pointing
+        // away from the other end, to the opposite normal.
+        let round = |centre: Point, turn: f64, sign: f64| Point {
+            x: centre.x + sign * r * (nx * turn.cos() + ux * turn.sin()),
+            y: centre.y + sign * r * (ny * turn.cos() + uy * turn.sin()),
+        };
+        if s < side {
+            Point {
+                x: self.a.x + nx * r + ux * s,
+                y: self.a.y + ny * r + uy * s,
+            }
+        } else if s < far_cap {
+            round(self.b, (s - side) / r, 1.0)
+        } else if s < back {
+            let t = s - far_cap;
+            Point {
+                x: self.b.x - nx * r - ux * t,
+                y: self.b.y - ny * r - uy * t,
+            }
+        } else {
+            round(self.a, (s - back) / r, -1.0)
+        }
+    }
+
+    /// How far along the edge the place nearest `p` is: the inverse of
+    /// [`Self::edge_point`] for a point on the edge, and a sound answer for one a
+    /// rounding error off it.
+    pub fn edge_distance(&self, p: Point) -> f64 {
+        let (length, (ux, uy), (nx, ny)) = self.axes();
+        let r = self.radius;
+        let [side, far_cap, back, _] = self.joints();
+        let (rx, ry) = (p.x - self.a.x, p.y - self.a.y);
+        let along = rx * ux + ry * uy;
+        let across = rx * nx + ry * ny;
+        if along > length {
+            let (bx, by) = (p.x - self.b.x, p.y - self.b.y);
+            let turn = (bx * ux + by * uy).atan2(bx * nx + by * ny);
+            side + r * turn.clamp(0.0, std::f64::consts::PI)
+        } else if along < 0.0 {
+            let turn = (-along).atan2(-across);
+            back + r * turn.clamp(0.0, std::f64::consts::PI)
+        } else if across >= 0.0 {
+            along
+        } else {
+            far_cap + (length - along)
+        }
+    }
+
+    /// The places along the edge a polygon standing in for it has corners at: where its
+    /// parts meet, and round each end as many more as keep the chord between two of them
+    /// within `max_error` of the arc. In order, each less than the perimeter.
+    fn edge_stops(&self, max_error: f64) -> Vec<f64> {
+        let r = self.radius;
+        let [side, far_cap, back, _] = self.joints();
+        // A chord's sagitta is r(1 - cos(step / 2)).
+        let step = if r <= max_error {
+            std::f64::consts::FRAC_PI_2
+        } else {
+            (2.0 * (1.0 - max_error / r).acos()).clamp(0.05, std::f64::consts::FRAC_PI_2)
+        };
+        let chords = (std::f64::consts::PI / step).ceil().max(2.0);
+        let mut stops = vec![0.0];
+        let cap = |from: f64, stops: &mut Vec<f64>| {
+            for chord in 1..chords as usize {
+                stops.push(from + std::f64::consts::PI * r * chord as f64 / chords);
+            }
+        };
+        if side > SAME_PLACE {
+            stops.push(side);
+        }
+        cap(side, &mut stops);
+        stops.push(far_cap);
+        if back - far_cap > SAME_PLACE {
+            stops.push(back);
+        }
+        cap(back, &mut stops);
+        stops
+    }
+
+    /// The capsule's edge as a polygon, corners in the order [`Self::edge_point`] walks
+    /// them, the last not repeating the first.
+    ///
+    /// ponytail: the polygon is inscribed — its corners are on the edge and its chords
+    /// cut inside the round ends by up to `max_error`. What is carved with it keeps a
+    /// sliver that thin of what the true round end would have taken.
+    pub fn ring(&self, max_error: f64) -> Vec<Point> {
+        self.edge_stops(max_error)
+            .into_iter()
+            .map(|stop| self.edge_point(stop))
+            .collect()
+    }
+
+    /// The corners of that polygon passed on the way from `from` along the edge, going
+    /// `forward` (the way [`Self::edge_point`] walks) or back, for `travel` — neither end
+    /// included.
+    pub fn edge_between(
+        &self,
+        from: f64,
+        travel: f64,
+        forward: bool,
+        max_error: f64,
+    ) -> Vec<Point> {
+        let around = self.perimeter();
+        let mut passed: Vec<(f64, f64)> = self
+            .edge_stops(max_error)
+            .into_iter()
+            .map(|stop| {
+                let ahead = if forward { stop - from } else { from - stop };
+                (ahead.rem_euclid(around), stop)
+            })
+            .filter(|(ahead, _)| *ahead > SAME_PLACE && *ahead < travel - SAME_PLACE)
+            .collect();
+        passed.sort_by(|a, b| a.0.total_cmp(&b.0));
+        passed
+            .into_iter()
+            .map(|(_, stop)| self.edge_point(stop))
+            .collect()
+    }
+
     /// The part of `p`→`q` inside the rectangle between the two ends: within `radius` of
     /// the axis, and between the ends along it. Liang–Barsky on the capsule's own axes.
     fn clip_to_band(&self, p: Point, q: Point) -> Option<(f64, f64)> {

@@ -5,8 +5,8 @@
 //! open lines. A rectangle cannot have a gap in it, so the element that is left is a line
 //! — and stops being a rectangle only when a cut actually lands on it.
 //!
-//! A shape that paints its inside is not cut here: it is an area (`ci_eraser_cut.rs`,
-//! `a_filled_loop_is_left_alone`).
+//! A shape that paints its inside is not cut here: it is an area, and is carved
+//! (`ci_eraser_carve.rs`).
 
 mod common;
 use common::*;
@@ -475,15 +475,14 @@ fn a_shape_wholly_under_the_ring_is_deleted() {
     assert_eq!(alive(&engine)[0].kind, DrawElementType::Rectangle);
 }
 
-/// What is not an outline is not cut as one: a filled shape is an area, and a note, an
-/// image and a frame are not strokes at all.
+/// A shape that paints its inside is not cut as an outline: it is an area, and is carved
+/// (`ci_eraser_carve.rs`). What is left of it is filled.
 #[test]
-fn a_filled_shape_and_what_is_not_a_shape_are_left_alone() {
-    let mut note = box_at(200.0, 400.0, 200.0, 100.0);
-    note.kind = DrawElementType::StickyNote;
-    let mut engine = cutter(vec![filled(hollow_box()), frame_at_origin(150.0), note]);
-    let before = engine.export_json();
-    sweep(&mut engine, (300.0, 0.0), (300.0, 550.0));
-    sweep(&mut engine, (0.0, 75.0), (500.0, 75.0));
-    assert_eq!(engine.export_json(), before);
+fn a_filled_shape_is_not_opened_into_lines() {
+    let mut engine = cutter(vec![filled(hollow_box())]);
+    sweep(&mut engine, (300.0, 150.0), (300.0, 250.0));
+    let all = alive(&engine);
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].polygon, Some(true), "a filled box was opened");
+    assert_eq!(all[0].background_color, "#ffec99");
 }

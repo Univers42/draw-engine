@@ -124,6 +124,9 @@ pub struct DebugInteraction {
     /// What the cut in progress has left of each element it touched. Empty between
     /// sweeps, and in Object mode.
     pub cut_preview: Vec<CutPreviewDebug>,
+    /// How many times the sweep in progress could not carve an area and left it as it
+    /// was. A sweep across a fill that seems to skip a stretch is this.
+    pub carves_refused: usize,
     /// The eraser's ring as it is painted, `[x, y, radius]` in screen pixels, or `null`
     /// when there is none: another tool, or the pointer off the canvas.
     pub eraser_ring: Option<[f64; 3]>,
@@ -236,6 +239,7 @@ impl DrawEngine {
                     .into_iter()
                     .map(|(id, pieces, points)| CutPreviewDebug { id, pieces, points })
                     .collect(),
+                carves_refused: self.carves_refused(),
                 eraser_ring: self.eraser_ring().map(|(at, r)| [at.x, at.y, r]),
             },
         }

@@ -19,12 +19,43 @@ use std::collections::{HashMap, HashSet};
 
 use crate::camera::Point;
 use crate::engine::DrawEngine;
+use crate::scene::clip::{carve, CarveOptions, Region};
 use crate::scene::element::{new_element_id, rand_int, DrawElement};
 use crate::scene::path_cut::{cut_path, Capsule, PathPiece};
-use crate::scene::shape_path::{cut_class, pieces_of, resolve_pieces};
+use crate::scene::shape_path::{
+    area_elements, cut_class, has_visible_stroke, piece_element, pieces_of, regions_of,
+    resolve_pieces, CutClass,
+};
 
 /// A piece shorter than this many screen pixels is debris, whatever its stroke.
 const DEBRIS_PX: f64 = 3.0;
+
+/// How far, in screen pixels, a chord of the ring's round end may stray from the arc
+/// when an area is carved. A quarter of a pixel: nobody sees it, and a round end is a
+/// handful of points.
+const CARVE_ERROR_PX: f64 = 0.25;
+
+/// An island or a hole smaller than this many square screen pixels is dust.
+const DUST_PX2: f64 = 1.0;
+
+/// The most points what is left of one carved area may have. Under the ten thousand a
+/// host allows any one element (`MAX_POINTS_PER_ELEMENT`, in the host repository's
+/// contract), with room for the bridges its holes are joined by. A carve that would go
+/// past it is refused — the area stays as it was for that stretch of the sweep — rather
+/// than written as a scene the server will not take.
+///
+/// ponytail: a number of this engine's own, set below the host's rather than handed in
+/// by it. A host with a lower cap is not known here; the one host there is has ten
+/// thousand.
+const CARVE_MAX_POINTS: usize = 8_000;
+
+/// What a sweep has left of one element: its strokes as runs, and its area as regions.
+/// A stroke, a line or a hollow shape has only runs; a filled one has regions, and runs
+/// for whatever is drawn inside its silhouette.
+struct Left {
+    pieces: Vec<PathPiece>,
+    areas: Vec<Region>,
+}
 
 /// What a sweep has left of one element so far.
 pub(crate) struct CutEntry {
@@ -32,10 +63,10 @@ pub(crate) struct CutEntry {
     /// if it has changed since — a peer's patch — the cut is let go rather than written
     /// over what they did.
     stamp: (u32, u32),
-    pieces: Vec<PathPiece>,
-    /// The pieces as elements, as the release will write them — except that every one
-    /// carries the source's id until then, so the painter draws them all as the element
-    /// they are standing in for.
+    left: Left,
+    /// What is left, as elements, as the release will write them — except that every
+    /// one carries the source's id until then, so the painter draws them all as the
+    /// element they are standing in for.
     preview: Vec<DrawElement>,
     /// Which of `preview` keeps the id for good.
     keeper: usize,
@@ -45,6 +76,9 @@ pub(crate) struct CutEntry {
 #[derive(Default)]
 pub(crate) struct CutSession {
     entries: HashMap<String, CutEntry>,
+    /// How many times this sweep a carve was refused and the area left as it was
+    /// (`ClipFailure`). For the debug snapshot: a sweep that seems to skip is this.
+    refused: usize,
 }
 
 impl CutSession {
@@ -67,7 +101,117 @@ fn boxes_overlap(a: [f64; 4], b: [f64; 4]) -> bool {
     a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1]
 }
 
+fn bounds_of(ring: &[Point]) -> [f64; 4] {
+    ring.iter().fold(
+        [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ],
+        |[min_x, min_y, max_x, max_y], p| {
+            [
+                min_x.min(p.x),
+                min_y.min(p.y),
+                max_x.max(p.x),
+                max_y.max(p.y),
+            ]
+        },
+    )
+}
+
+/// What is left of an element, as the elements the release will write, and which of
+/// them keeps its id: the largest region of an area, or what [`resolve_pieces`] says of
+/// strokes.
+fn resolve(source: &DrawElement, left: &Left) -> (Vec<DrawElement>, usize) {
+    if cut_class(source) != Some(CutClass::Area) {
+        return resolve_pieces(source, &left.pieces);
+    }
+    let mut elements = area_elements(source, &left.areas);
+    // What was drawn inside the silhouette is a stroke of its own now, and no fill.
+    elements.extend(left.pieces.iter().map(|piece| {
+        let mut stroke = piece_element(source, piece);
+        stroke.background_color = "transparent".into();
+        stroke
+    }));
+    (elements, 0)
+}
+
 impl DrawEngine {
+    /// Takes one capsule out of what is left of an element. `None` when it touched
+    /// nothing. The second answer is how many carves were refused.
+    fn cut_left(
+        &self,
+        source: &DrawElement,
+        left: &Left,
+        from: Point,
+        to: Point,
+    ) -> (Option<Left>, usize) {
+        let reach = self.eraser_reach();
+        let scale = self.camera.scale;
+        let half_stroke = source.stroke_width / 2.0;
+        let stroke = Capsule {
+            a: from,
+            b: to,
+            radius: reach + half_stroke,
+        };
+        let swept = stroke.bounds();
+        let min_len = source.stroke_width.max(DEBRIS_PX / scale);
+        let mut cut = false;
+
+        let mut pieces = Vec::with_capacity(left.pieces.len() + 1);
+        for piece in &left.pieces {
+            let parts = boxes_overlap(piece.bounds(), swept)
+                .then(|| cut_path(piece, &stroke, min_len))
+                .flatten();
+            match parts {
+                Some(parts) => {
+                    cut = true;
+                    pieces.extend(parts);
+                }
+                None => pieces.push(piece.clone()),
+            }
+        }
+
+        // An area's edge is where its fill stops. With a stroke on it, the stroke's ink
+        // reaches half its width further, and the new edge is cut that much wider so the
+        // ink of what is left stops at the ring, as a stroke's does.
+        let fill = Capsule {
+            radius: if has_visible_stroke(source) {
+                reach + half_stroke
+            } else {
+                reach
+            },
+            ..stroke
+        };
+        let options = CarveOptions {
+            max_error: CARVE_ERROR_PX / scale,
+            min_area: DUST_PX2 / (scale * scale),
+            max_points: CARVE_MAX_POINTS,
+        };
+        let mut refused = 0;
+        let mut areas = Vec::with_capacity(left.areas.len() + 1);
+        for region in &left.areas {
+            if !boxes_overlap(bounds_of(&region.outer), fill.bounds()) {
+                areas.push(region.clone());
+                continue;
+            }
+            match carve(region, &fill, &options) {
+                Ok(Some(parts)) => {
+                    cut = true;
+                    areas.extend(parts);
+                }
+                Ok(None) => areas.push(region.clone()),
+                // It could not tell, so it changes nothing: see `clip.rs`.
+                Err(_) => {
+                    refused += 1;
+                    areas.push(region.clone());
+                }
+            }
+        }
+        (cut.then_some(Left { pieces, areas }), refused)
+    }
+
     /// Cuts everything the sweep from `from` to `to` passes over — in the session, not in
     /// the document.
     ///
@@ -78,13 +222,17 @@ impl DrawEngine {
     /// **Only what it touches.** No group, no frame's contents, no label: those go
     /// together when an element is *taken*, and a cut takes none.
     ///
+    /// **A shape is a shape until the ring lands on it.** A sweep through the empty
+    /// middle of an outline cuts nothing and the rectangle stays a rectangle; only an
+    /// element the sweep has actually cut is in the session at all.
+    ///
     /// ponytail: an element is first found by the box of its points, as the hit test
     /// finds it (`segment_hits_element`). A curve bulges a little past that box, so a
     /// sweep that only grazes the outside of a bow can pass without cutting it.
     pub(crate) fn cut_along(&mut self, from: Point, to: Point) {
         let reach = self.eraser_reach();
-        let debris = DEBRIS_PX / self.camera.scale;
         let mut changes: Vec<(String, Option<CutEntry>)> = Vec::new();
+        let mut refused = 0;
         for element in self.scene.iter_ordered().filter(|el| !el.is_deleted) {
             let existing = self.cutting.entries.get(&element.id);
             let stamp = (element.version, element.version_nonce);
@@ -95,73 +243,34 @@ impl DrawEngine {
                 }
                 continue;
             }
-            let capsule = Capsule {
-                a: from,
-                b: to,
-                radius: reach + element.stroke_width / 2.0,
-            };
-            let min_len = element.stroke_width.max(debris);
-            let pieces = match existing {
-                Some(entry) => {
-                    let swept = capsule.bounds();
-                    let mut next = Vec::with_capacity(entry.pieces.len() + 1);
-                    let mut cut = false;
-                    for piece in &entry.pieces {
-                        let parts = boxes_overlap(piece.bounds(), swept)
-                            .then(|| cut_path(piece, &capsule, min_len))
-                            .flatten();
-                        match parts {
-                            Some(parts) => {
-                                cut = true;
-                                next.extend(parts);
-                            }
-                            None => next.push(piece.clone()),
-                        }
-                    }
-                    if !cut {
-                        continue;
-                    }
-                    next
-                }
+            let (left, failed) = match existing {
+                Some(entry) => self.cut_left(element, &entry.left, from, to),
                 None => {
-                    if !crate::scene::geometry::segment_box_overlaps(
-                        from,
-                        to,
-                        element,
-                        capsule.radius,
-                    ) {
+                    let within = reach + element.stroke_width / 2.0;
+                    if !crate::scene::geometry::segment_box_overlaps(from, to, element, within) {
                         continue;
                     }
-                    // A shape is several runs — its silhouette, and what is drawn inside
-                    // it. Untouched until the ring lands on one of them: a sweep through
-                    // the empty middle of an outline cuts nothing, and the shape stays a
-                    // shape.
-                    let mut next = Vec::new();
-                    let mut cut = false;
-                    for piece in pieces_of(element) {
-                        match cut_path(&piece, &capsule, min_len) {
-                            Some(parts) => {
-                                cut = true;
-                                next.extend(parts);
-                            }
-                            None => next.push(piece),
-                        }
-                    }
-                    if !cut {
-                        continue;
-                    }
-                    next
+                    let whole = Left {
+                        pieces: pieces_of(element),
+                        areas: regions_of(element),
+                    };
+                    self.cut_left(element, &whole, from, to)
                 }
             };
-            let (preview, keeper) = resolve_pieces(element, &pieces);
+            refused += failed;
+            let Some(left) = left else {
+                continue;
+            };
+            let (preview, keeper) = resolve(element, &left);
             let entry = CutEntry {
                 stamp,
-                pieces,
+                left,
                 preview,
                 keeper,
             };
             changes.push((element.id.clone(), Some(entry)));
         }
+        self.cutting.refused += refused;
         if changes.is_empty() {
             return;
         }
@@ -305,8 +414,9 @@ impl DrawEngine {
     /// Lets the cut in progress go without writing any of it — Escape, another tool, a
     /// press that begins a new sweep.
     pub(super) fn clear_cutting(&mut self) {
-        if !self.cutting.is_empty() {
-            self.cutting = CutSession::default();
+        let showing = !self.cutting.is_empty();
+        self.cutting = CutSession::default();
+        if showing {
             self.request_draw();
         }
     }
@@ -324,18 +434,31 @@ impl DrawEngine {
     }
 
     /// What the cut in progress has left of each element it touched: `(id, pieces,
-    /// points)`, sorted by id. Empty between sweeps. For tests and the debug snapshot.
+    /// points)`, sorted by id — a piece being a run of stroke or a region of area. Empty
+    /// between sweeps. For tests and the debug snapshot.
     pub fn cut_preview(&self) -> Vec<(String, usize, usize)> {
         let mut preview: Vec<(String, usize, usize)> = self
             .cutting
             .entries
             .iter()
             .map(|(id, entry)| {
-                let points = entry.pieces.iter().map(|piece| piece.points.len()).sum();
-                (id.clone(), entry.pieces.len(), points)
+                let left = &entry.left;
+                let points = left
+                    .pieces
+                    .iter()
+                    .map(|piece| piece.points.len())
+                    .chain(left.areas.iter().map(Region::points))
+                    .sum();
+                (id.clone(), left.pieces.len() + left.areas.len(), points)
             })
             .collect();
         preview.sort();
         preview
+    }
+
+    /// How many times the sweep in progress had a carve refused and left the area as it
+    /// was. Nought between sweeps.
+    pub fn carves_refused(&self) -> usize {
+        self.cutting.refused
     }
 }

@@ -823,6 +823,8 @@ export interface DebugSnapshot {
      * how many points between them. Empty between sweeps, and in object mode.
      */
     cutPreview: Array<{ id: string; pieces: number; points: number }>;
+    /** How many times the sweep in progress could not carve an area and left it as it was. */
+    carvesRefused: number;
     /** The eraser's ring as painted, `[x, y, radius]` in screen pixels; null when there is none. */
     eraserRing: [number, number, number] | null;
   };

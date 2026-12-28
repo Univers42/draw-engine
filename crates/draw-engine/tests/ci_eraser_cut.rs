@@ -361,35 +361,20 @@ fn a_line_a_peer_takes_mid_cut_is_let_go() {
     assert_eq!(engine.export_json(), before);
 }
 
-/// What is not a stroke is not cut — and in Cut mode it is not taken whole either: a
-/// text erased because a line beside it was being trimmed is the worse surprise.
+/// What is not a stroke, an outline or an area is not cut — and in Cut mode it is not
+/// taken whole either: a text erased because a line beside it was being trimmed is the
+/// worse surprise.
 #[test]
 fn what_cannot_be_cut_is_left_alone() {
     let text = text_at(250.0, 180.0, 100.0, 40.0);
-    let shape = filled(box_at(250.0, 150.0, 100.0, 100.0));
-    let mut engine = cutter(vec![text, shape]);
+    let mut note = box_at(250.0, 150.0, 100.0, 100.0);
+    note.kind = DrawElementType::StickyNote;
+    let mut engine = cutter(vec![text, note, frame_at_origin(150.0)]);
     let before = engine.export_json();
     sweep_down(&mut engine, 300.0);
-    assert_eq!(engine.export_json(), before);
-}
-
-/// A closed, filled path is an area, and cutting its edge is not what erasing an area
-/// means. Left alone until the eraser can carve it.
-#[test]
-fn a_filled_loop_is_left_alone() {
-    let mut blob = line(100.0, 100.0, 100.0, 100.0);
-    blob.points = Some(vec![
-        [0.0, 0.0],
-        [400.0, 0.0],
-        [400.0, 200.0],
-        [0.0, 200.0],
-        [0.0, 0.0],
-    ]);
-    blob.polygon = Some(true);
-    blob.background_color = "#ffec99".into();
-    let mut engine = cutter(vec![blob]);
-    let before = engine.export_json();
-    sweep_down(&mut engine, 300.0);
+    engine.begin_pointer(0.0, 75.0, false, false);
+    engine.move_pointer(500.0, 75.0, false, false);
+    engine.end_pointer();
     assert_eq!(engine.export_json(), before);
 }
 
