@@ -50,6 +50,8 @@ pub struct EnterFacts {
 pub struct SceneFacts {
     pub hold: Option<u32>,
     pub transition: Option<SceneTransition>,
+    /// Whether what they hold is there at once: a flipbook's cels (`flipbook.rs`).
+    pub instant: Option<bool>,
 }
 
 /// The value every item shares, or `None` when they differ or there are none.
@@ -79,25 +81,32 @@ impl DrawEngine {
     /// changes, no step of history, no event.
     pub fn set_playback(&mut self, frame_id: &str, t_ms: f64) {
         let reveal = reveal_at(&scene_cues(self.scene.iter_ordered(), frame_id), t_ms);
-        self.show_reveal(reveal);
+        self.show_reveal(reveal, true);
     }
 
     /// Ends the show: the scene is painted as it is.
     pub fn clear_playback(&mut self) {
-        self.show_reveal(HashMap::new());
+        self.show_reveal(HashMap::new(), false);
     }
 
-    /// What is still coming in, by id — empty when nothing is being played.
+    /// What is still coming in, by id — empty when nothing is being played, and for a
+    /// scene shown whole.
     pub fn playback_reveal(&self) -> &HashMap<String, Reveal> {
         &self.reveal
     }
 
-    fn show_reveal(&mut self, reveal: HashMap<String, Reveal>) {
+    /// Whether a scene is being played: between `set_playback` and `clear_playback`.
+    pub fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    fn show_reveal(&mut self, reveal: HashMap<String, Reveal>, playing: bool) {
         // The same moment is the same picture: the layer it was painted into is kept.
-        if reveal == self.reveal {
+        if reveal == self.reveal && playing == self.playing {
             return;
         }
         self.reveal = reveal;
+        self.playing = playing;
         self.reveal_revision = self.reveal_revision.wrapping_add(1);
         self.request_draw();
     }
@@ -200,6 +209,11 @@ impl DrawEngine {
         Some(SceneFacts {
             hold: shared(selected.iter().map(hold)),
             transition: shared(selected.iter().map(|frame| resolved_transition(frame))),
+            instant: shared(
+                selected
+                    .iter()
+                    .map(|frame| frame.scene.as_ref().is_some_and(|scene| scene.instant())),
+            ),
         })
     }
 }

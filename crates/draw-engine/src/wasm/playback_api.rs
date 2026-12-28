@@ -25,6 +25,8 @@ struct SceneTimingPatch {
     hold: Option<u32>,
     #[serde(default)]
     transition: Option<SceneTransition>,
+    #[serde(default)]
+    instant: Option<bool>,
 }
 
 #[wasm_bindgen(js_class = DrawEngine)]
@@ -48,10 +50,15 @@ impl WasmEngine {
     #[wasm_bindgen(js_name = setSceneTiming)]
     pub fn set_scene_timing(&self, json: &str) {
         if let Ok(patch) = serde_json::from_str::<SceneTimingPatch>(json) {
-            self.cell
-                .borrow_mut()
-                .engine
-                .set_scene_timing(patch.hold, patch.transition);
+            {
+                let engine = &mut self.cell.borrow_mut().engine;
+                if patch.hold.is_some() || patch.transition.is_some() {
+                    engine.set_scene_timing(patch.hold, patch.transition);
+                }
+                if let Some(instant) = patch.instant {
+                    engine.set_scene_instant(instant);
+                }
+            }
             self.flush();
         }
     }
@@ -69,6 +76,28 @@ impl WasmEngine {
     pub fn set_playback(&self, frame_id: &str, t_ms: f64) {
         self.cell.borrow_mut().engine.set_playback(frame_id, t_ms);
         self.flush();
+    }
+
+    /// Adds the flipbook cel after the selected frame, to its right, and selects it —
+    /// with a copy of what that frame holds when `copy`. Its id, or nothing when exactly
+    /// one frame is not what is selected. See `DrawEngine::add_next_frame`.
+    #[wasm_bindgen(js_name = addNextFrame)]
+    pub fn add_next_frame(&self, copy: bool) -> Option<String> {
+        let made = self.cell.borrow_mut().engine.add_next_frame(copy);
+        self.flush();
+        made
+    }
+
+    /// Whether the cel before is ghosted under each cel. A way of looking: writes nothing.
+    #[wasm_bindgen(js_name = setOnionSkin)]
+    pub fn set_onion_skin(&self, on: bool) {
+        self.cell.borrow_mut().engine.set_onion_skin(on);
+        self.flush();
+    }
+
+    #[wasm_bindgen(js_name = onionSkin)]
+    pub fn onion_skin(&self) -> bool {
+        self.cell.borrow().engine.onion_skin()
     }
 
     /// Ends the show: the scene is painted as it is.

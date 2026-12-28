@@ -100,10 +100,26 @@ pub struct SceneTiming {
     pub hold: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<SceneTransition>,
+    /// Its children are there from its first moment, none drawn in: a flipbook's cel, which
+    /// is a picture and not a scene being drawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instant: Option<bool>,
+    /// The frame this one follows as a cel (`engine/flipbook.rs`): whose content is ghosted
+    /// under it while it is drawn on. Not the play order, which is the path's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
 }
 
 impl SceneTiming {
+    pub fn instant(&self) -> bool {
+        self.instant.unwrap_or(false)
+    }
+
     pub fn is_default(&self) -> bool {
+        !self.instant() && self.after.is_none() && self.timing_is_default()
+    }
+
+    fn timing_is_default(&self) -> bool {
         self.hold
             .is_none_or(|hold| f64::from(hold) == DEFAULT_HOLD_MS)
             && self.transition.is_none_or(|t| t == SceneTransition::Fly)
@@ -205,9 +221,27 @@ fn entrance_ms(element: &DrawElement, entrance: &Entrance) -> f64 {
 /// `ordered` is the scene in array order. A frame's children are the elements whose
 /// `frame_id` names it; the frame itself, and what is in no frame or another, have no cue.
 pub fn scene_cues<'a>(ordered: impl Iterator<Item = &'a DrawElement>, frame_id: &str) -> Vec<Cue> {
+    let mut instant = false;
     let children: Vec<&DrawElement> = ordered
-        .filter(|element| !element.is_deleted && element.frame_id.as_deref() == Some(frame_id))
+        .filter(|element| {
+            if element.id == frame_id {
+                instant = element.scene.as_ref().is_some_and(SceneTiming::instant);
+            }
+            !element.is_deleted && element.frame_id.as_deref() == Some(frame_id)
+        })
         .collect();
+    // A cel: everything it holds is there at once, whatever each would do in a scene.
+    if instant {
+        return children
+            .into_iter()
+            .map(|element| Cue {
+                id: element.id.clone(),
+                start: 0.0,
+                end: 0.0,
+                kind: EnterKind::None,
+            })
+            .collect();
+    }
     let default = Entrance::default();
     let mut cues: Vec<Cue> = Vec::with_capacity(children.len());
     // When the next element that waits its turn begins, and when the last one that did began.

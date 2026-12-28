@@ -1082,6 +1082,28 @@ export class DrawEngine {
   }
 
   /**
+   * Adds the flipbook cel after the selected frame, to its right, and selects it: empty,
+   * or with a copy of what that frame holds when `copy`. One step. The frame it follows
+   * becomes a cel too if nobody had timed it. Its id, or `null` when exactly one frame is
+   * not what is selected.
+   */
+  addNextFrame(copy: boolean): string | null {
+    return this.inner.addNextFrame(copy) ?? null;
+  }
+
+  /**
+   * Whether the cel before is ghosted under each flipbook cel, to draw over. A way of
+   * looking, like the grid: nothing is written, and it is never in an export or a play.
+   */
+  setOnionSkin(on: boolean): void {
+    this.inner.setOnionSkin(on);
+  }
+
+  getOnionSkin(): boolean {
+    return this.inner.onionSkin();
+  }
+
+  /**
    * The open text with `text` typed into it — laid out, its shape grown or shrunk —
    * with no step and no stamp: peers see it through `gestureElements`. `false` when no
    * text is open any more, and the editor should close.
