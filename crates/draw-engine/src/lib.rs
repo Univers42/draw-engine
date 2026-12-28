@@ -33,13 +33,14 @@ pub use edit::{
 };
 pub use engine::EditOutcome;
 pub use engine::{
+    ActPatch, EnterFacts, JointFacts, JointPlaced, OnionGhost, RigFacts, SceneFacts, ScenePlan,
+    Shared, ACT_GAP_MS, CEL_GAP, CEL_HOLD_MS, JOINT_SNAP_PX, ONION_OPACITY,
+};
+pub use engine::{
     ConvertTo, DrawEngine, EmbedFrame, EngineEvents, EraserMode, FrameRenameRequest, HoverCursor,
     LinearType, LinkDirection, NoopPainter, Notice, PaintView, Painter, Peer, PeerMark,
     TextEditLayout, TextEditRequest, TextEditSession, ERASER_SIZE_DEFAULT, ERASER_SIZE_MAX,
     ERASER_SIZE_MIN,
-};
-pub use engine::{
-    EnterFacts, OnionGhost, SceneFacts, ScenePlan, CEL_GAP, CEL_HOLD_MS, ONION_OPACITY,
 };
 pub use export::{
     dark_mode_filter, elements_from_json, fit_thumbnail, font_face_files, insert_text_chunk,
@@ -76,6 +77,10 @@ pub use scene::motion::{
     group_motion, moved, moved_since, period_ms, rigid_matrix, scene_motion, scene_motion_since,
     scene_movers, stiff, taken_up, Body, GroupMotion, Motion, MotionAmount, MotionKind, Moved,
     MAX_MOTIONS, MOTION_AMOUNTS, MOTION_KINDS,
+};
+pub use scene::rig::{
+    acts_period, aim_turn, bounce_step, nearest_turn, pose_at, pose_matrix, reach_turns,
+    scene_pose, smooth_step, Act, ActEase, Joint, Pose, MAX_ACTS,
 };
 pub use scene::{
     apply_style_patch, attach_point, bindable_at, bump_version, create_element,

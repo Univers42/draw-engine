@@ -27,7 +27,6 @@
 //! by [`unit_of`] — the rule every other length follows (`docs/reference/dynamic-size.md`).
 //! An angle and a percentage are not lengths and are not scaled.
 
-use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 
 use serde::{Deserialize, Serialize};
@@ -37,7 +36,8 @@ use super::geometry::{
     element_bounds, element_rotated_bounds, is_path_a_loop_within, is_point_based, is_transparent,
     local_center, mirror_signs, rotation_center, LINE_CONFIRM_THRESHOLD,
 };
-use super::playback::{speed_factor, unit_end, EnterSpeed};
+use super::playback::{speed_factor, EnterSpeed};
+use super::rig::{pose_at, pose_matrix, Pose};
 use crate::camera::WorldBounds;
 use crate::text::layout::unit_of;
 
@@ -339,19 +339,37 @@ pub fn apply(matrix: [f64; 6], point: [f64; 2]) -> [f64; 2] {
     ]
 }
 
-fn shift(dx: f64, dy: f64) -> [f64; 6] {
+/// The transform that undoes `matrix`, or `None` for one that flattens the plane and
+/// cannot be undone.
+pub fn invert(matrix: [f64; 6]) -> Option<[f64; 6]> {
+    let [a, b, c, d, e, f] = matrix;
+    let det = a * d - b * c;
+    if det == 0.0 || !det.is_finite() {
+        return None;
+    }
+    Some([
+        d / det,
+        -b / det,
+        -c / det,
+        a / det,
+        (c * f - d * e) / det,
+        (b * e - a * f) / det,
+    ])
+}
+
+pub(crate) fn shift(dx: f64, dy: f64) -> [f64; 6] {
     [1.0, 0.0, 0.0, 1.0, dx, dy]
 }
 
 /// A turn by `angle` radians about the origin: clockwise on the page, where y goes down.
-fn turn(angle: f64) -> [f64; 6] {
+pub(crate) fn turn(angle: f64) -> [f64; 6] {
     let (sin, cos) = angle.sin_cos();
     [cos, sin, -sin, cos, 0.0, 0.0]
 }
 
 /// `linear` — a turn, a scale — done about `pivot` rather than about the origin, so the
 /// pivot is where it was.
-fn about(pivot: [f64; 2], linear: [f64; 6]) -> [f64; 6] {
+pub(crate) fn about(pivot: [f64; 2], linear: [f64; 6]) -> [f64; 6] {
     mul(
         mul(shift(pivot[0], pivot[1]), linear),
         shift(-pivot[0], -pivot[1]),
@@ -396,10 +414,14 @@ pub struct Body {
     pub bounds: WorldBounds,
     /// How far that box is turned about its middle, in radians. Zero for a group.
     pub angle: f64,
-    /// Where it is jointed, in the world: the first point of a stroke, a line or an arrow —
-    /// the shoulder of an arm drawn from the shoulder out. `None` for anything else, which
-    /// hangs from the top of its box.
+    /// Where it is jointed, in the world: the joint it was given (`scene/rig.rs`), and with
+    /// none the first point of a stroke, a line or an arrow — the shoulder of an arm drawn
+    /// from the shoulder out. `None` for anything else, which hangs from the top of its box.
     pub joint: Option<[f64; 2]>,
+    /// Whether that joint is one it was **given**. Then everything about it that turns or
+    /// scales does so about the joint ([`Body::pivot_or`]); the first point of a stroke
+    /// nobody gave a joint is only what a swing and a flap hinge on.
+    pub jointed: bool,
     /// Which way round is down for a wing: 1 when a clockwise turn lowers its tip — it
     /// reaches to the right of its joint, or hangs from its top — and -1 when it reaches
     /// to the left. Only a flap reads it: a flap is quicker one way than the other.
@@ -410,15 +432,55 @@ pub struct Body {
     pub seed: u32,
 }
 
-/// The point of `points` farthest from the first: the tip of a limb, wherever along the
+/// The point of `points` farthest from `from`: the tip of a limb, wherever along the
 /// stroke the hand turned back.
-fn tip_of(points: &[[f64; 2]]) -> Option<[f64; 2]> {
-    let first = *points.first()?;
-    points.iter().copied().max_by(|a, b| {
-        let da = (a[0] - first[0]).hypot(a[1] - first[1]);
-        let db = (b[0] - first[0]).hypot(b[1] - first[1]);
+fn farthest(points: impl IntoIterator<Item = [f64; 2]>, from: [f64; 2]) -> Option<[f64; 2]> {
+    points.into_iter().max_by(|a, b| {
+        let da = (a[0] - from[0]).hypot(a[1] - from[1]);
+        let db = (b[0] - from[0]).hypot(b[1] - from[1]);
         da.total_cmp(&db)
     })
+}
+
+/// The places of `element` that can be its tip, in its own coordinates: a stroke's
+/// points, a box's corners.
+fn own_extremes(element: &DrawElement) -> Vec<[f64; 2]> {
+    if let Some(points) = element
+        .points
+        .as_deref()
+        .filter(|points| is_point_based(element) && !points.is_empty())
+    {
+        return points.to_vec();
+    }
+    let (width, height) = (element.width.abs(), element.height.abs());
+    vec![[0.0, 0.0], [width, 0.0], [width, height], [0.0, height]]
+}
+
+/// Where the joint `element` was given is, in the world: its own coordinates put through
+/// its own transform, so a turned or a mirrored element has its joint where it is drawn.
+/// `None` for an element nobody gave one.
+pub fn joint_in_world(element: &DrawElement) -> Option<[f64; 2]> {
+    let joint = element.joint.as_ref()?;
+    (joint.x.is_finite() && joint.y.is_finite())
+        .then(|| apply(element_matrix(element), [joint.x, joint.y]))
+}
+
+/// `world` in `element`'s own coordinates: what [`joint_in_world`] undoes.
+pub fn in_own_coordinates(element: &DrawElement, world: [f64; 2]) -> [f64; 2] {
+    invert(element_matrix(element)).map_or(world, |back| apply(back, world))
+}
+
+/// The point of `element` farthest from `pivot`, in the world: the end of an arm from its
+/// shoulder, the far corner of a box. What it points with ([`super::rig::aim_turn`]).
+pub fn tip_in_world(element: &DrawElement, pivot: [f64; 2]) -> [f64; 2] {
+    let matrix = element_matrix(element);
+    farthest(
+        own_extremes(element)
+            .into_iter()
+            .map(|point| apply(matrix, point)),
+        pivot,
+    )
+    .unwrap_or(pivot)
 }
 
 impl Body {
@@ -429,21 +491,22 @@ impl Body {
             .points
             .as_deref()
             .filter(|points| is_point_based(element) && !points.is_empty());
-        let joint = points.map(|points| apply(matrix, points[0]));
-        let side = points
-            .and_then(tip_of)
-            .zip(joint)
-            .map_or(1.0, |(tip, joint)| {
-                if apply(matrix, tip)[0] < joint[0] {
-                    -1.0
-                } else {
-                    1.0
-                }
-            });
+        let given = joint_in_world(element);
+        let joint = given.or_else(|| points.map(|points| apply(matrix, points[0])));
+        // A box nobody gave a joint hangs from its top, and down is down.
+        let reaches = given.is_some() || points.is_some();
+        let side = joint.filter(|_| reaches).map_or(1.0, |joint| {
+            if tip_in_world(element, joint)[0] < joint[0] {
+                -1.0
+            } else {
+                1.0
+            }
+        });
         Self {
             bounds: element_bounds(element),
             angle: element.angle,
             joint,
+            jointed: given.is_some(),
             side,
             seed: element.seed,
         }
@@ -451,7 +514,8 @@ impl Body {
 
     /// The one body `members` are together: the box round all of them as they stand,
     /// turned or not. `None` for no members. A group of one is that one by itself, with
-    /// its own joint.
+    /// its own joint. The joint of a group is the one given to the first member that has
+    /// one: a whole group given a joint has the same one on every member.
     pub fn of_group<'a>(members: impl IntoIterator<Item = &'a DrawElement>) -> Option<Self> {
         let mut members = members.into_iter();
         let first = members.next()?;
@@ -459,7 +523,9 @@ impl Body {
             return Some(Self::of(first));
         };
         let mut bounds = element_rotated_bounds(first);
+        let mut joint = joint_in_world(first);
         for member in std::iter::once(second).chain(members) {
+            joint = joint.or_else(|| joint_in_world(member));
             let b = element_rotated_bounds(member);
             bounds = WorldBounds {
                 min_x: bounds.min_x.min(b.min_x),
@@ -471,7 +537,8 @@ impl Body {
         Some(Self {
             bounds,
             angle: 0.0,
-            joint: None,
+            joint,
+            jointed: joint.is_some(),
             side: 1.0,
             seed: first.seed,
         })
@@ -509,6 +576,12 @@ impl Body {
     /// What it swings about: its joint, or the top of its box.
     pub fn hinge(&self) -> [f64; 2] {
         self.joint.unwrap_or_else(|| self.top())
+    }
+
+    /// What it turns and scales about: the joint it was given, and `otherwise` — its
+    /// base, its middle — when nobody gave it one.
+    pub fn pivot_or(&self, otherwise: [f64; 2]) -> [f64; 2] {
+        self.joint.filter(|_| self.jointed).unwrap_or(otherwise)
     }
 }
 
@@ -567,12 +640,13 @@ pub fn blink_shut(turns: f64, cycle: f64) -> f64 {
     }
 }
 
-/// A body made `share` as tall along its own upright, about the middle of its box, and
-/// as wide as it was: a mouth, an eye.
-fn shut_about_centre(body: &Body, share: f64) -> [f64; 6] {
+/// A body made `share` as tall along its own upright and as wide as it was: a mouth, an
+/// eye. About the middle of its box, and about its joint when it was given one — a jaw
+/// that drops from its hinge.
+fn shut(body: &Body, share: f64) -> [f64; 6] {
     let flat = [1.0, 0.0, 0.0, share, 0.0, 0.0];
     about(
-        body.centre(),
+        body.pivot_or(body.centre()),
         mul(mul(turn(body.angle), flat), turn(-body.angle)),
     )
 }
@@ -631,12 +705,15 @@ pub fn rigid_matrix(motion: &Motion, body: &Body, unit: f64, t_ms: f64) -> [f64;
 
 /// [`rigid_matrix`] for a body that has taken up `taken` of the motion ([`taken_up`]): its
 /// reach is that share of what was said.
-fn rigid(motion: &Motion, body: &Body, unit: f64, t_ms: f64, taken: f64) -> [f64; 6] {
+pub(crate) fn rigid(motion: &Motion, body: &Body, unit: f64, t_ms: f64, taken: f64) -> [f64; 6] {
     let amount = motion.amount();
     let cycles = turns(motion, t_ms);
     let swing = (TAU * cycles).sin() * taken;
     match motion.kind {
-        MotionKind::Sway => about(body.base(), turn(at(SWAY_DEG, amount).to_radians() * swing)),
+        MotionKind::Sway => about(
+            body.pivot_or(body.base()),
+            turn(at(SWAY_DEG, amount).to_radians() * swing),
+        ),
         // Up the page first: y goes down.
         MotionKind::Bob => shift(0.0, -at(BOB_UNITS, amount) * unit * swing),
         // Neither has a line to work on here: what it is instead, if anything.
@@ -653,11 +730,14 @@ fn rigid(motion: &Motion, body: &Body, unit: f64, t_ms: f64, taken: f64) -> [f64
             } else {
                 angle
             };
-            about(body.centre(), turn(angle))
+            about(body.pivot_or(body.centre()), turn(angle))
         }
         MotionKind::Pulse => {
             let scale = 1.0 + at(PULSE_SHARE, amount) * swing;
-            about(body.centre(), [scale, 0.0, 0.0, scale, 0.0, 0.0])
+            about(
+                body.pivot_or(body.centre()),
+                [scale, 0.0, 0.0, scale, 0.0, 0.0],
+            )
         }
         MotionKind::Swing => about(body.hinge(), turn(reach(motion) * swing)),
         MotionKind::Flap => about(
@@ -689,16 +769,16 @@ fn rigid(motion: &Motion, body: &Body, unit: f64, t_ms: f64, taken: f64) -> [f64
             // Squashed along its own upright and across it, then leant, all about where
             // it stands; then lifted.
             let stood = mul(mul(turn(body.angle + tilt), squash), turn(-body.angle));
-            mul(shift(0.0, -hop), about(body.base(), stood))
+            mul(shift(0.0, -hop), about(body.pivot_or(body.base()), stood))
         }
         MotionKind::Talk => {
             let open = talk_open(body.seed, cycles) * taken;
-            shut_about_centre(body, 1.0 - at(TALK_SHARE, amount) * open)
+            shut(body, 1.0 - at(TALK_SHARE, amount) * open)
         }
         MotionKind::Blink => {
             let cycle = cycle_ms(MotionKind::Blink) * speed_factor(motion.speed());
-            let shut = blink_shut(cycles, cycle) * taken;
-            shut_about_centre(body, 1.0 - (1.0 - BLINK_SHUT) * shut)
+            let closed = blink_shut(cycles, cycle) * taken;
+            shut(body, 1.0 - (1.0 - BLINK_SHUT) * closed)
         }
     }
 }
@@ -801,12 +881,17 @@ fn hold_what_the_fill_reads(
 /// on itself ends where it began, so "along it" would put the tip back on the joint: there
 /// it is how far the point is from the joint, as a share of the farthest. `None` for a
 /// stroke with no length.
-fn along_stroke(points: &[[f64; 2]], unit: f64) -> Option<Vec<f64>> {
+///
+/// **With a joint it was given** (`joint`, in the stroke's own coordinates) it is always
+/// the distance from that joint as a share of the farthest point's — the closed stroke's
+/// rule — so an arm bends from its shoulder wherever the pen first touched down.
+fn along_stroke(points: &[[f64; 2]], joint: Option<[f64; 2]>, unit: f64) -> Option<Vec<f64>> {
     let first = *points.first()?;
-    let lengths: Vec<f64> = if closes(points, unit) {
+    let lengths: Vec<f64> = if joint.is_some() || closes(points, unit) {
+        let from = joint.unwrap_or(first);
         points
             .iter()
-            .map(|p| (p[0] - first[0]).hypot(p[1] - first[1]))
+            .map(|p| (p[0] - from[0]).hypot(p[1] - from[1]))
             .collect()
     } else {
         let mut run = 0.0;
@@ -853,16 +938,34 @@ pub fn displaced_points(
     side: f64,
     t_ms: f64,
 ) -> Option<Vec<[f64; 2]>> {
-    displaced(motion, points, seed, unit, side, t_ms, 1.0)
+    displaced(motion, points, None, seed, unit, side, t_ms, 1.0)
+}
+
+/// [`displaced_points`] for a stroke that was given a joint, `joint` being where it is in
+/// the stroke's own coordinates: a swing or a flap turns each point about **it**, by
+/// [`bend_angle`] at the point's distance from it as a share of the farthest point's.
+/// A wave and a boil have no joint to read.
+pub fn displaced_points_about(
+    motion: &Motion,
+    points: &[[f64; 2]],
+    joint: [f64; 2],
+    seed: u32,
+    unit: f64,
+    side: f64,
+    t_ms: f64,
+) -> Option<Vec<[f64; 2]>> {
+    displaced(motion, points, Some(joint), seed, unit, side, t_ms, 1.0)
 }
 
 /// [`displaced_points`] for a line that has taken up `taken` of the motion ([`taken_up`]).
 /// A wave is that much as high and a boil strays that much as far; a bend is that share of
 /// its **angle**, never a straight line to where the point would be, so an arm is as long
 /// while it takes its swing up as it is at rest.
+#[allow(clippy::too_many_arguments)]
 fn displaced(
     motion: &Motion,
     points: &[[f64; 2]],
+    given: Option<[f64; 2]>,
     seed: u32,
     unit: f64,
     side: f64,
@@ -893,7 +996,7 @@ fn displaced(
                 .collect()
         }
         MotionKind::Swing | MotionKind::Flap if points.len() >= 3 => {
-            let joint = points[0];
+            let joint = given.unwrap_or(points[0]);
             let side = if motion.kind == MotionKind::Flap {
                 side
             } else {
@@ -901,7 +1004,7 @@ fn displaced(
             };
             points
                 .iter()
-                .zip(along_stroke(points, unit)?)
+                .zip(along_stroke(points, given, unit)?)
                 .map(|(p, s)| {
                     let (sin, cos) = (side * bend_angle(motion, s, t_ms) * taken).sin_cos();
                     let (dx, dy) = (p[0] - joint[0], p[1] - joint[1]);
@@ -934,7 +1037,7 @@ pub struct GroupMotion {
 }
 
 /// An element's motions, never more than [`MAX_MOTIONS`] of them.
-fn motions_of(element: &DrawElement) -> impl Iterator<Item = &Motion> {
+pub(crate) fn motions_of(element: &DrawElement) -> impl Iterator<Item = &Motion> {
     element.motion.iter().flatten().take(MAX_MOTIONS)
 }
 
@@ -989,12 +1092,12 @@ fn stroke_points(element: &DrawElement) -> Option<&[[f64; 2]]> {
 /// Whether `motion` does anything to `element` moved by itself: it works on its line, or
 /// it is something to a stiff body ([`stiff`]). Only a boil can fail to: it has nothing to
 /// do on a thing with no line.
-fn moves(motion: &Motion, element: &DrawElement) -> bool {
+pub(crate) fn moves(motion: &Motion, element: &DrawElement) -> bool {
     stroke_points(element).is_some() || stiff(motion).is_some()
 }
 
 /// Whether `motion` changes the shape of `element`'s line rather than moving it stiffly.
-fn deforms(motion: &Motion, element: &DrawElement) -> bool {
+pub(crate) fn deforms(motion: &Motion, element: &DrawElement) -> bool {
     stroke_points(element).is_some_and(|points| match motion.kind {
         MotionKind::Wave | MotionKind::Boil => true,
         MotionKind::Swing | MotionKind::Flap => points.len() >= 3,
@@ -1002,7 +1105,7 @@ fn deforms(motion: &Motion, element: &DrawElement) -> bool {
     })
 }
 
-/// What its motions do to one element at a moment.
+/// What the show does to one element at a moment.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Moved {
     /// In world space, to go **in front of** the element's own transform: see
@@ -1011,6 +1114,9 @@ pub struct Moved {
     /// The element's points as a deforming motion leaves them, in its own coordinates.
     /// `None` when its line keeps its shape — it is drawn from its own points.
     pub points: Option<Vec<[f64; 2]>>,
+    /// Whether an act has hidden it (`scene/rig.rs`): it is not painted at this moment.
+    /// Its matrix is still what carries whatever is pinned to it.
+    pub hidden: bool,
 }
 
 impl Moved {
@@ -1019,11 +1125,12 @@ impl Moved {
         Self {
             matrix: STILL,
             points: None,
+            hidden: false,
         }
     }
 
     pub fn is_still(&self) -> bool {
-        self.points.is_none() && self.matrix == STILL
+        self.points.is_none() && self.matrix == STILL && !self.hidden
     }
 
     /// From `element`'s own coordinates to the world, moved: what the painter sets in
@@ -1044,8 +1151,177 @@ impl Moved {
     }
 }
 
-/// What `element`'s motions do to it at `t_ms`: its own, in the order they are listed,
-/// then its group's — a wing flaps on a body that bobs.
+/// The joint `element` was given, in its own coordinates — the space its points are in.
+pub(crate) fn given_joint(element: &DrawElement) -> Option<[f64; 2]> {
+    element
+        .joint
+        .as_ref()
+        .filter(|joint| joint.x.is_finite() && joint.y.is_finite())
+        .map(|joint| [joint.x, joint.y])
+}
+
+/// Where its acts have `element` `since` milliseconds after it arrived
+/// (`scene/rig.rs` › `pose_at`). At rest for one with none.
+pub(crate) fn pose_of(element: &DrawElement, since: f64) -> Pose {
+    match element.acts.as_deref() {
+        Some(acts) if !acts.is_empty() => pose_at(acts, element.acts_every, since),
+        _ => Pose::REST,
+    }
+}
+
+/// What `element` does **by itself** at `t_ms`, having arrived `since` milliseconds ago:
+/// its acts, then its own motions in front, each about its pivot at rest — the joint it
+/// was given, or the place on its box that motion has always turned about. `motions:
+/// false` is a pose: its acts and nothing else.
+///
+/// Its own motions are the ones without `together`; those are its group's
+/// ([`group_motion`]). Its acts are not eased by [`taken_up`]: they have their own time.
+pub(crate) fn own(element: &DrawElement, t_ms: f64, since: f64, motions: bool) -> Moved {
+    let unit = unit_of(element);
+    let body = Body::of(element);
+    let pose = pose_of(element, since);
+    let mut matrix = pose_matrix(&pose, body.pivot_or(body.centre()), unit);
+    let mut points: Option<Vec<[f64; 2]>> = None;
+    if motions {
+        let taken = taken_up(since);
+        let given = given_joint(element);
+        // Whether there is a fill to read its line: only then must its reading be held.
+        let coloured = !is_transparent(&element.background_color);
+        for motion in motions_of(element).filter(|motion| !motion.together()) {
+            let bent = if deforms(motion, element) {
+                let from = points.as_deref().or(element.points.as_deref());
+                from.and_then(|from| {
+                    let mut bent = displaced(
+                        motion,
+                        from,
+                        given,
+                        element.seed,
+                        unit,
+                        body.side,
+                        t_ms,
+                        taken,
+                    )?;
+                    if coloured {
+                        hold_what_the_fill_reads(motion, from, &mut bent, unit);
+                    }
+                    Some(bent)
+                })
+            } else {
+                None
+            };
+            match bent {
+                Some(bent) => points = Some(bent),
+                None => matrix = mul(rigid(motion, &body, unit, t_ms, taken), matrix),
+            }
+        }
+    }
+    Moved {
+        matrix,
+        points,
+        hidden: pose.hidden,
+    }
+}
+
+/// What a group that moves as one does to every member at `t_ms`, the last of it having
+/// arrived `since` milliseconds ago: one matrix, in world space.
+pub(crate) fn as_one(group: &GroupMotion, t_ms: f64, since: f64) -> [f64; 6] {
+    let together = taken_up(since);
+    group.motions.iter().fold(STILL, |matrix, motion| {
+        mul(
+            rigid(motion, &group.body, group.unit, t_ms, together),
+            matrix,
+        )
+    })
+}
+
+/// How far `place` is of the way from a stroke's joint to its tip, as [`along_stroke`]
+/// says it of the stroke's own points: by distance from a joint it was given (and on a
+/// closed stroke), and along its length — at the place on it nearest `place` — otherwise.
+fn share_at(
+    points: &[[f64; 2]],
+    given: Option<[f64; 2]>,
+    unit: f64,
+    place: [f64; 2],
+) -> Option<f64> {
+    let first = *points.first()?;
+    if given.is_some() || closes(points, unit) {
+        let from = given.unwrap_or(first);
+        let whole = points
+            .iter()
+            .map(|p| (p[0] - from[0]).hypot(p[1] - from[1]))
+            .fold(0.0, f64::max);
+        return (whole > 0.0).then(|| (place[0] - from[0]).hypot(place[1] - from[1]) / whole);
+    }
+    let mut run = 0.0;
+    let mut nearest = (f64::INFINITY, 0.0);
+    for pair in points.windows(2) {
+        let (dx, dy) = (pair[1][0] - pair[0][0], pair[1][1] - pair[0][1]);
+        let length = dx.hypot(dy);
+        let along = if length > 0.0 {
+            (((place[0] - pair[0][0]) * dx + (place[1] - pair[0][1]) * dy) / (length * length))
+                .clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let away = (pair[0][0] + dx * along - place[0]).hypot(pair[0][1] + dy * along - place[1]);
+        if away < nearest.0 {
+            nearest = (away, run + length * along);
+        }
+        run += length;
+    }
+    (run > 0.0).then_some(nearest.1 / run)
+}
+
+/// What the changing shape of `element`'s line does to a thing fastened to it at `at`, a
+/// place in the world: the matrix that carries that place as the line's own point there
+/// is carried, to go in front of whatever is pinned to it (`scene/rig.rs`).
+///
+/// A line that bends, waves or boils has no one matrix ([`Moved::points`]), and a forearm
+/// pinned to an upper arm that bends must still go where the elbow goes. So what is
+/// pinned is handed the turn the bend gives **the place it is pinned at** — about the
+/// line's joint, by [`bend_angle`] at that place's share of the way out — and the rise a
+/// wave gives that place. A boil strays point by point and carries nothing. [`STILL`] for
+/// anything whose shape does not change.
+pub(crate) fn fastened(element: &DrawElement, at: [f64; 2], t_ms: f64, since: f64) -> [f64; 6] {
+    let Some(points) = stroke_points(element) else {
+        return STILL;
+    };
+    let matrix = element_matrix(element);
+    let Some(back) = invert(matrix) else {
+        return STILL;
+    };
+    let taken = taken_up(since);
+    let unit = unit_of(element);
+    let given = given_joint(element);
+    let mut place = apply(back, at);
+    let mut carried: Option<[f64; 6]> = None;
+    for motion in motions_of(element).filter(|motion| !motion.together()) {
+        let step = match motion.kind {
+            MotionKind::Wave => shift(0.0, wave_offset(motion, place[0], unit, t_ms) * taken),
+            MotionKind::Swing | MotionKind::Flap if points.len() >= 3 => {
+                let Some(share) = share_at(points, given, unit, place) else {
+                    continue;
+                };
+                let side = if motion.kind == MotionKind::Flap {
+                    Body::of(element).side
+                } else {
+                    1.0
+                };
+                about(
+                    given.unwrap_or(points[0]),
+                    turn(side * bend_angle(motion, share, t_ms) * taken),
+                )
+            }
+            _ => continue,
+        };
+        place = apply(step, place);
+        carried = Some(mul(step, carried.unwrap_or(STILL)));
+    }
+    carried.map_or(STILL, |carried| mul(mul(matrix, carried), back))
+}
+
+/// What `element`'s motions and acts do to it at `t_ms`: its own, in the order they are
+/// listed, then its group's — a wing flaps on a body that bobs.
 ///
 /// Its own motions are the ones without `together`. Those with it are never read from the
 /// element here: they are the group's, handed in as `group` ([`group_motion`]) so that
@@ -1054,6 +1330,9 @@ impl Moved {
 ///
 /// Every pivot is where the element is **at rest**: a second motion does not turn about
 /// where the first has put it.
+///
+/// Nothing it is pinned to is read here: that is the scene's to know
+/// ([`scene_motion_since`]).
 pub fn moved(element: &DrawElement, group: Option<&GroupMotion>, t_ms: f64) -> Moved {
     moved_since(element, group, t_ms, f64::INFINITY, f64::INFINITY)
 }
@@ -1069,228 +1348,11 @@ pub fn moved_since(
     own_since: f64,
     group_since: f64,
 ) -> Moved {
-    let own = taken_up(own_since);
-    let unit = unit_of(element);
-    let body = Body::of(element);
-    // Whether there is a fill to read its line: only then must its reading be held.
-    let coloured = !is_transparent(&element.background_color);
-    let mut matrix = STILL;
-    let mut points: Option<Vec<[f64; 2]>> = None;
-    for motion in motions_of(element).filter(|motion| !motion.together()) {
-        let bent = if deforms(motion, element) {
-            let from = points.as_deref().or(element.points.as_deref());
-            from.and_then(|from| {
-                let mut bent = displaced(motion, from, element.seed, unit, body.side, t_ms, own)?;
-                if coloured {
-                    hold_what_the_fill_reads(motion, from, &mut bent, unit);
-                }
-                Some(bent)
-            })
-        } else {
-            None
-        };
-        match bent {
-            Some(bent) => points = Some(bent),
-            None => matrix = mul(rigid(motion, &body, unit, t_ms, own), matrix),
-        }
-    }
+    let mut moved = own(element, t_ms, own_since, true);
     if let Some(group) = group {
-        let together = taken_up(group_since);
-        for motion in &group.motions {
-            matrix = mul(
-                rigid(motion, &group.body, group.unit, t_ms, together),
-                matrix,
-            );
-        }
+        moved.matrix = mul(as_one(group, t_ms, group_since), moved.matrix);
     }
-    Moved { matrix, points }
+    moved
 }
 
-/// One thing that moves: the element, and the group it moves with when its group moves as
-/// one — an index into the plan's groups.
-struct Mover<'a> {
-    element: &'a DrawElement,
-    group: Option<usize>,
-    /// How long ago it arrived, in milliseconds.
-    since: f64,
-}
-
-/// Who moves, before any of the maths: what [`scene_movers`] lists and [`scene_motion`]
-/// works out.
-struct Plan<'a> {
-    movers: Vec<Mover<'a>>,
-    /// Each group that moves as one, and how long ago the last of it arrived.
-    groups: Vec<(GroupMotion, f64)>,
-    /// Each label that rides a mover, with the index of the mover it rides.
-    riders: Vec<(&'a DrawElement, usize)>,
-}
-
-fn plan<'a>(
-    ordered: impl Iterator<Item = &'a DrawElement>,
-    since: impl Fn(&DrawElement) -> Option<f64>,
-) -> Plan<'a> {
-    let mut plan = Plan {
-        movers: Vec::new(),
-        groups: Vec::new(),
-        riders: Vec::new(),
-    };
-    // A scene's children, scene by scene in the order each scene first appears, and the
-    // labels apart: a label is no member of a unit, it rides its shape.
-    let mut scenes: Vec<Vec<&DrawElement>> = Vec::new();
-    let mut scene_of: HashMap<&str, usize> = HashMap::new();
-    let mut labels: Vec<&DrawElement> = Vec::new();
-    let mut any = false;
-    for element in ordered.filter(|element| !element.is_deleted) {
-        let Some(frame) = element.frame_id.as_deref() else {
-            continue;
-        };
-        any |= element.motion.as_ref().is_some_and(|list| !list.is_empty());
-        if element.container_id.is_some() {
-            labels.push(element);
-            continue;
-        }
-        let index = *scene_of.entry(frame).or_insert_with(|| {
-            scenes.push(Vec::new());
-            scenes.len() - 1
-        });
-        scenes[index].push(element);
-    }
-    // What nearly every board is: nothing on it moves, and nothing more is worked out.
-    if !any {
-        return plan;
-    }
-    let mut mover_of: HashMap<&str, usize> = HashMap::new();
-    for own in &scenes {
-        let mut at = 0;
-        while at < own.len() {
-            let end = unit_end(own, at);
-            let unit = &own[at..end];
-            at = end;
-            // A group is one body, and a body that is still being put together does not
-            // set off: it moves once the last of it has arrived.
-            let here: Vec<Option<f64>> = unit.iter().map(|member| since(member)).collect();
-            // And it takes its motion up from then: from when the last of it arrived.
-            let last = here
-                .iter()
-                .copied()
-                .try_fold(f64::INFINITY, |least, ago| ago.map(|ago| least.min(ago)));
-            let group = last
-                .and_then(|last| Some((group_motion(unit)?, last)))
-                .map(|group| {
-                    plan.groups.push(group);
-                    plan.groups.len() - 1
-                });
-            for (member, ago) in unit.iter().copied().zip(here) {
-                let Some(ago) = ago else {
-                    continue;
-                };
-                let own_motion =
-                    motions_of(member).any(|motion| !motion.together() && moves(motion, member));
-                if own_motion || group.is_some() {
-                    mover_of.insert(member.id.as_str(), plan.movers.len());
-                    plan.movers.push(Mover {
-                        element: member,
-                        group,
-                        since: ago,
-                    });
-                }
-            }
-        }
-    }
-    // A label goes where its shape goes, from its first letter: written on a sign that
-    // sways, it is written on the sign and not on the air the sign has left.
-    for label in labels {
-        let Some(&index) = label
-            .container_id
-            .as_deref()
-            .and_then(|container| mover_of.get(container))
-        else {
-            continue;
-        };
-        let shape = plan.movers[index].element;
-        let carried = plan.movers[index].group.is_some()
-            || motions_of(shape).any(|motion| {
-                !motion.together() && moves(motion, shape) && !deforms(motion, shape)
-            });
-        if carried {
-            plan.riders.push((label, index));
-        }
-    }
-    plan
-}
-
-/// Every element that moves, given which have arrived: the ones with a motion of their
-/// own, every member of a group that moves as one, and the labels of either. `ordered` is
-/// the scene in array order; only what is in a scene (a frame) can move.
-///
-/// What `arrived` says is the engine's to know (`engine/playback.rs`): an element of the
-/// scene being played or of an earlier one, that is not still coming in.
-pub fn scene_movers<'a>(
-    ordered: impl Iterator<Item = &'a DrawElement>,
-    arrived: impl Fn(&DrawElement) -> bool,
-) -> Vec<&'a DrawElement> {
-    let plan = plan(ordered, |element| arrived(element).then_some(f64::INFINITY));
-    plan.movers
-        .iter()
-        .map(|mover| mover.element)
-        .chain(plan.riders.iter().map(|(label, _)| *label))
-        .collect()
-}
-
-/// What every moving element of the scene is doing at `t_ms`, by id: everything the
-/// painter needs, and all of it. What is not in the map does not move.
-///
-/// Everything that has arrived is taken to have been there long enough to be moving in
-/// full: [`scene_motion_since`] is the one that is told when each arrived.
-pub fn scene_motion<'a>(
-    ordered: impl Iterator<Item = &'a DrawElement>,
-    arrived: impl Fn(&DrawElement) -> bool,
-    t_ms: f64,
-) -> HashMap<String, Moved> {
-    scene_motion_since(
-        ordered,
-        |element| arrived(element).then_some(f64::INFINITY),
-        t_ms,
-    )
-}
-
-/// [`scene_motion`], told how long ago each thing arrived: `since` is the milliseconds
-/// since an element's entrance ended, and `None` while it has not. A thing takes its
-/// motion up over [`SETTLE_MS`] from then ([`taken_up`]), so the moment it arrives it is
-/// among what moves and exactly where it was drawn.
-pub fn scene_motion_since<'a>(
-    ordered: impl Iterator<Item = &'a DrawElement>,
-    since: impl Fn(&DrawElement) -> Option<f64>,
-    t_ms: f64,
-) -> HashMap<String, Moved> {
-    let plan = plan(ordered, since);
-    let done: Vec<Moved> = plan
-        .movers
-        .iter()
-        .map(|mover| {
-            let group = mover.group.map(|index| &plan.groups[index]);
-            let (group, last) = match group {
-                Some((group, last)) => (Some(group), *last),
-                None => (None, f64::INFINITY),
-            };
-            moved_since(mover.element, group, t_ms, mover.since, last)
-        })
-        .collect();
-    let riders: Vec<(String, Moved)> = plan
-        .riders
-        .iter()
-        .map(|(label, index)| {
-            let carried = Moved {
-                matrix: done[*index].matrix,
-                points: None,
-            };
-            (label.id.clone(), carried)
-        })
-        .collect();
-    plan.movers
-        .iter()
-        .map(|mover| mover.element.id.clone())
-        .zip(done)
-        .chain(riders)
-        .collect()
-}
+pub use super::rig::{scene_motion, scene_motion_since, scene_movers};

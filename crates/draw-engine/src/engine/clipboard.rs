@@ -92,6 +92,8 @@ impl DrawEngine {
         if self.history_held {
             return;
         }
+        // A pose being previewed is of the scene as it was: any edit ends it.
+        self.end_act_preview();
         self.judge_created_frame_membership(given);
         // Only a step that changed something is recorded. A click that selected, or a
         // commit after a peer's patch and nothing of ours, used to push an entry anyway —
@@ -142,6 +144,7 @@ impl DrawEngine {
         // `packages/element/src/delta.ts@1118751f:806-818`); kept behind its back, it named a group
         // nothing carried, and no click anywhere on the board expanded to a group.
         self.restore_selection(selected);
+        self.end_act_preview();
         // A drag carries on over the scene the step left, and what it remembered of the
         // arrow under it — the far end's binding as it found it — is of the scene before.
         self.clear_binding_suggestion();
@@ -458,6 +461,8 @@ impl DrawEngine {
                 scene.get(id).is_some_and(|element| !element.is_deleted)
             })?
         };
+        let mut placed = placed;
+        self.settle_pins(&mut placed);
         let own: HashSet<String> = placed.iter().map(|element| element.id.clone()).collect();
         let mut texts = Vec::new();
         // The labels given to shapes already there, each with its shape.
@@ -536,12 +541,14 @@ impl DrawEngine {
                 }
             }
         }
-        let Some(pasted) = materialize_elements(payload, offset_x, offset_y, self.now_ms) else {
+        let Some(mut pasted) = materialize_elements(payload, offset_x, offset_y, self.now_ms)
+        else {
             return false;
         };
         if pasted.is_empty() {
             return false;
         }
+        self.settle_pins(&mut pasted);
         let ids: Vec<String> = pasted.iter().map(|el| el.id.clone()).collect();
         let texts: Vec<DrawElement> = pasted
             .iter()
@@ -578,11 +585,12 @@ impl DrawEngine {
         // frame with its children, a container with its label, each one run; anything else
         // a run of one. See `duplicate_runs`.
         let placement = crate::edit::duplicate_runs(&copied, editing);
-        let Some(copies) =
+        let Some(mut copies) =
             crate::edit::materialize_within(copied, offset_x, offset_y, self.now_ms, editing)
         else {
             return;
         };
+        self.settle_pins(&mut copies);
         let ids: Vec<String> = copies.iter().map(|el| el.id.clone()).collect();
         for element in copies {
             self.scene.add(element);

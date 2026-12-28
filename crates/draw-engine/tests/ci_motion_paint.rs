@@ -177,6 +177,7 @@ fn a_motion_goes_in_front_of_an_entrance() {
     let carried = draw_engine::scene::motion::Moved {
         matrix: [0.0, 1.0, -1.0, 0.0, 0.0, 0.0],
         points: None,
+        hidden: false,
     };
     // Half-way through a slide: 40 units to the left of its place.
     let (slide, _) = arriving(&sign, EnterKind::Slide, 0.5);

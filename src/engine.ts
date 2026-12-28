@@ -25,6 +25,8 @@ import type {
   DrawPeer,
   DrawTheme,
   DrawTool,
+  Act,
+  ActPatch,
   EditOutcome,
   EnterSpeed,
   Entrance,
@@ -34,6 +36,8 @@ import type {
   FlowchartDirection,
   FlowchartShape,
   GridSettings,
+  JointPlaced,
+  Motion,
   MotionAmount,
   MotionKind,
   PngExport,
@@ -1082,6 +1086,129 @@ export class DrawEngine {
     together: boolean | null = null,
   ): void {
     this.inner.setMotion(JSON.stringify({ kind, speed, amount, together }));
+  }
+
+  /**
+   * Sets one of the selection's motions, 0 to 2: an `index` equal to how many it has adds
+   * one, and a `null` kind takes that one away. Each of the rest is one thing to set, and
+   * `null` leaves it as it is; an `offset` of 0 takes the offset off. One step.
+   * `setMotion` stays as it is: it replaces the whole list with one.
+   */
+  setMotionAt(
+    index: number,
+    kind: MotionKind | null,
+    speed: EnterSpeed | null = null,
+    amount: MotionAmount | null = null,
+    together: boolean | null = null,
+    offset: number | null = null,
+  ): void {
+    this.inner.setMotionAt(JSON.stringify({ index, kind, speed, amount, together, offset }));
+  }
+
+  /**
+   * Replaces the selection's motions, acts and how often the acts start over, in one
+   * step: what a preset writes. Held to what each may be, as the single setters do.
+   */
+  setAnimation(motions: Motion[], acts: Act[], actsEvery: number | null = null): void {
+    this.inner.setAnimation(JSON.stringify({ motions, acts, actsEvery }));
+  }
+
+  /**
+   * Places the selection's joint — the point it turns about — where the pointer is, in
+   * canvas pixels. Within 12 pixels of an end of a selected stroke it is that end; it is
+   * pinned to the topmost thing under it; and on the middle of one open stroke or line it
+   * cuts the stroke in two there, the far piece pinned to the other and selected.
+   * `"cut"`, `"set"`, or `null` when nothing selected can have a joint. One step.
+   */
+  setJointAt(sx: number, sy: number): JointPlaced {
+    return (this.inner.setJointAt(sx, sy) ?? null) as JointPlaced;
+  }
+
+  /** Takes the joint off the selection; what was pinned to it stays pinned. One step. */
+  clearJoint(): void {
+    this.inner.clearJoint();
+  }
+
+  /**
+   * Pins the selection to the topmost thing under the pointer that can carry it, leaving
+   * its joint where it is (one with none is given one there). `false`, with nothing
+   * changed, when nothing there can. One step.
+   */
+  pinToAt(sx: number, sy: number): boolean {
+    return this.inner.pinToAt(sx, sy);
+  }
+
+  /** Unpins the selection: its joint stays, pinned to nothing. One step. */
+  unpin(): void {
+    this.inner.unpin();
+  }
+
+  /** How long the selection trails behind what it is pinned to, in ms; `null` for none. */
+  setLoose(ms: number | null): void {
+    this.inner.setLoose(ms ?? undefined);
+  }
+
+  /**
+   * Adds an act to the selection, 600 ms after its last one is done (or at 0), with
+   * nothing set. Where it is in the list, or `null` at eight already. One step.
+   */
+  addAct(): number | null {
+    return this.inner.addAct() ?? null;
+  }
+
+  /**
+   * Changes act `index` of the selection: each field of `patch` is one thing to set.
+   * Values are held in range and the list is put in order again; the answer is where the
+   * act is now, or `null` when there is no such act. One step — and it ends a preview.
+   */
+  setAct(index: number, patch: ActPatch): number | null {
+    return this.inner.setAct(index, JSON.stringify(patch)) ?? null;
+  }
+
+  /** Takes act `index` off the selection. One step. */
+  removeAct(index: number): void {
+    this.inner.removeAct(index);
+  }
+
+  /** Takes every act off the selection. One step. */
+  clearActs(): void {
+    this.inner.clearActs();
+  }
+
+  /** Has the selection's acts start over every `ms` milliseconds; `null` for once. */
+  setActsEvery(ms: number | null): void {
+    this.inner.setActsEvery(ms ?? undefined);
+  }
+
+  /**
+   * Sets the turn of act `index` so the selection points at the pointer, about its pivot
+   * as it is at that act — so a forearm is aimed from where its upper arm has put the
+   * elbow. Stored as the turn nearest the act before. One step.
+   */
+  aimActAt(index: number, sx: number, sy: number): boolean {
+    return this.inner.aimActAt(index, sx, sy);
+  }
+
+  /**
+   * Bends a two-part limb to put the selection's tip on the pointer: sets the turn of act
+   * `index` of the selection and of the act at the same time on what it is pinned to
+   * (made there when it has none). `false`, with nothing changed, unless the selection is
+   * pinned to a thing with a joint (`selectionStyle().enter.joint.canReach`). One step.
+   */
+  reachActAt(index: number, sx: number, sy: number): boolean {
+    return this.inner.reachActAt(index, sx, sy);
+  }
+
+  /**
+   * Shows, at rest, the selection and its whole rig as they are when act `index` is done:
+   * the acts up to then, no motion. `null` puts the picture back. `draft` is shown in
+   * place of what that act says and written nowhere — a slider being turned.
+   *
+   * A way of looking: nothing is written, no step of undo, nothing synced. Any edit, a
+   * change of selection or `setPlayback` ends it.
+   */
+  previewAct(index: number | null, draft?: ActPatch): void {
+    this.inner.previewAct(index ?? undefined, draft ? JSON.stringify(draft) : undefined);
   }
 
   /** Sets how long the selected scenes stay (`hold`, milliseconds) and how they give way. */

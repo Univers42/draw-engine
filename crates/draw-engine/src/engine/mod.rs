@@ -42,6 +42,7 @@ mod pointer_end;
 mod pointer_move;
 mod present_path;
 mod radius;
+mod rig;
 mod selection_style;
 mod stamp;
 mod style;
@@ -59,6 +60,7 @@ pub use flowchart::LinkDirection;
 pub use frame::{NoopPainter, PaintView, Painter, PeerMark};
 pub use hover::HoverCursor;
 pub use playback::{EnterFacts, SceneFacts, ScenePlan};
+pub use rig::{ActPatch, JointFacts, JointPlaced, RigFacts, Shared, ACT_GAP_MS, JOINT_SNAP_PX};
 pub use selection_style::{ArrowType, ColorDomain, Edges, SelectionStyle};
 pub use text_session::{TextEditLayout, TextEditSession};
 pub(crate) use types::{default_measure, Interaction, PointSelection};
@@ -317,6 +319,10 @@ pub struct DrawEngine {
     /// When each element of the scene being played has arrived, in the scene's clock: the
     /// end of its entrance. What its motion is taken up from. Empty at rest.
     arrivals: HashMap<String, f64>,
+    /// The act being previewed at rest, and what is shown in place of what it says when a
+    /// value of it is being tried (`rig.rs` › `preview_act`). A way of looking, like the
+    /// rest of playback: in no scene, no history, no save.
+    act_preview: Option<(usize, Option<rig::ActPatch>)>,
     /// Whether the cel before is ghosted under each cel (`flipbook.rs`). A way of looking,
     /// like the grid: session state, in no scene and no save.
     onion_skin: bool,
@@ -464,6 +470,7 @@ impl DrawEngine {
             motion_clock: 0.0,
             moving: false,
             motion_shown: HashMap::new(),
+            act_preview: None,
             arrivals: HashMap::new(),
             onion_skin: false,
             alt_held: false,
@@ -527,6 +534,7 @@ impl DrawEngine {
 
     pub fn set_scene(&mut self, scene: Scene) {
         self.scene = scene;
+        self.act_preview = None;
         // Whatever the painter holds is a picture of the scene this replaced.
         self.scene.start_journal();
         // Built by adding every element, so every element was pending for the host —
@@ -1032,6 +1040,8 @@ impl DrawEngine {
         // all, a group expanding — so what someone else holds can never be let in, and
         // nothing that acts on the selection can touch it. See `peers.rs`.
         self.selected_ids = ids.into_iter().filter(|id| !self.is_held(id)).collect();
+        // A pose is of what was selected: another selection has none to show.
+        self.end_act_preview();
         // The point editor belongs to one element, and closes the moment that element
         // stops being the only thing held. Without this it survives onto whatever is
         // picked up next, which shows a stranger's corners over the new selection.

@@ -373,6 +373,15 @@ export interface DrawElement extends DrawElementStyle {
    * `MAX_MOTIONS`, applied in the order listed. Absent on everything nobody set moving.
    */
   motion?: Motion[];
+  /**
+   * The point it turns about, and what it is pinned to (`docs/reference/rig.md`). Absent
+   * on everything nobody gave one.
+   */
+  joint?: Joint;
+  /** What it does once, at a time after it has arrived: at most `MAX_ACTS`, in order. */
+  acts?: Act[];
+  /** Milliseconds after which its acts start over. Absent: once, and it stays. */
+  actsEvery?: number;
   /** A frame's timing as a scene; absent is the default hold and the flight. */
   scene?: SceneTiming;
   version: number;
@@ -1129,6 +1138,82 @@ export interface Motion {
   offset?: number;
 }
 
+/**
+ * Rig: a joint, what a thing is pinned to, and what it does once
+ * (`crates/draw-engine/src/scene/rig.rs`). No oracle. The contract's schema
+ * (`packages/contract/src/element.ts`) mirrors these.
+ */
+
+/** Where an element turns about, and what it is pinned to. */
+export interface Joint {
+  /** In the element's own unrotated coordinates, as its points are. */
+  x: number;
+  y: number;
+  /** The id of the element it is pinned to: when that moves, this goes with it. */
+  to?: string;
+  /** Milliseconds it trails behind what it is pinned to, 0 to 1000. Absent is 0. */
+  loose?: number;
+}
+
+export const ACT_EASES = ["bounce"] as const;
+/** How an act gets there when not along a smooth step: it overshoots and settles. */
+export type ActEase = (typeof ACT_EASES)[number];
+
+/** The most acts one element has. */
+export const MAX_ACTS = 8;
+
+/**
+ * One thing an element does once. Its values are from as drawn, never added to the act
+ * before: an act with nothing set is "back to how it was drawn". Absent is the default.
+ */
+export interface Act {
+  /** Milliseconds after the element arrived, 0 to 600,000. */
+  at: number;
+  /** Milliseconds it takes to get there, 0 to 60,000. Absent is 400. */
+  over?: number;
+  /** Degrees from as drawn, about the joint, clockwise; −1440 to 1440. */
+  turn?: number;
+  /** Units from as drawn, times the element's unit at depth. */
+  dx?: number;
+  dy?: number;
+  /** 1 is as drawn, about the joint; 0.05 to 20. */
+  scale?: number;
+  /** `false`: it is hidden from `at` on, at once. Absent is seen. */
+  seen?: boolean;
+  ease?: ActEase;
+}
+
+/** What `setAct` and a previewed draft take: each field given is one thing to set. */
+export interface ActPatch {
+  at?: number;
+  over?: number;
+  turn?: number;
+  dx?: number;
+  dy?: number;
+  scale?: number;
+  seen?: boolean;
+  /** Whether it overshoots and settles: `ease: "bounce"`, or none. */
+  bounce?: boolean;
+}
+
+/** The selection's joint, for the panel. */
+export interface JointFacts {
+  /** The live element it is pinned to; `null` for nothing, a deleted one included. */
+  to: string | null;
+  /** What kind of thing that is. */
+  toKind: DrawElementType | null;
+  /** How long it trails behind, in milliseconds. */
+  loose: number;
+  /** Whether "Reach for…" can bend the two: it is pinned to a thing with a joint. */
+  canReach: boolean;
+}
+
+/**
+ * What `setJointAt` did: the selection has its joint there, a stroke was cut in two there
+ * and its far piece is what is selected now, or nothing.
+ */
+export type JointPlaced = "set" | "cut" | null;
+
 /** An element's entrance as it is stored: every field optional, absent the default. */
 export interface Entrance {
   kind?: EnterKind;
@@ -1165,6 +1250,14 @@ export interface EnterFacts {
   motionTogether: boolean | null;
   /** The selection moves in more than one way, a still thing among moving ones included. */
   motionMixed: boolean;
+  /** Its joint: `null` for none, `"mixed"` when the selection differs. */
+  joint: JointFacts | null | "mixed";
+  /** Its acts in the order they happen — the index every act edit takes. */
+  acts: Act[] | "mixed";
+  /** How often its acts start over, in milliseconds; `null` for once. */
+  actsEvery: number | null | "mixed";
+  /** Every one of its motions, not only the first. */
+  motions: Motion[] | "mixed";
 }
 
 /** The selected scenes' timing, resolved: `null` for mixed. `hold` is in milliseconds. */

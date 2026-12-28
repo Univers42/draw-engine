@@ -1435,6 +1435,15 @@ fn paint_elements_faded(
         if reveal.is_some_and(|reveal| reveal.progress <= 0.0) {
             continue;
         }
+        // An act has hidden it (`scene/rig.rs`): it is not there at this moment, though
+        // whatever is pinned to it still goes where it would have carried it.
+        if view
+            .motion
+            .get(&element.id)
+            .is_some_and(|moved| moved.hidden)
+        {
+            continue;
+        }
         // A child that pokes out of its frame is cut off at the frame's edge — that
         // is what makes a frame read as a window onto a region rather than as a
         // rectangle drawn behind things. The engine decides which children need it.

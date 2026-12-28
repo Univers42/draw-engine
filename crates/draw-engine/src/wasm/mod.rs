@@ -17,6 +17,7 @@ mod flowchart_api;
 mod input;
 mod paint;
 mod playback_api;
+mod rig_api;
 mod vectorize_api;
 
 use paint::CanvasPainter;

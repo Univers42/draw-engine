@@ -450,7 +450,7 @@ fn chord_crossing(a: Point, b: Point, c: Point, d: Point) -> Option<f64> {
 
 /// The place on a flattened path nearest `at`: its position along the chords, and how
 /// far from `at` it is.
-fn nearest_on(flat: &[Point], at: Point) -> (f64, f64) {
+pub fn nearest_on(flat: &[Point], at: Point) -> (f64, f64) {
     let mut best = (0.0, f64::INFINITY);
     for (index, chord) in flat.windows(2).enumerate() {
         let (dx, dy) = (chord[1].x - chord[0].x, chord[1].y - chord[0].y);
@@ -602,7 +602,7 @@ pub fn trimmed_ranges(piece: &PathPiece, at: f64, met: &[f64]) -> Vec<Range> {
 }
 
 /// The point at a position along a flattened path.
-fn point_at(flat: &[Point], position: f64) -> Point {
+pub fn point_at(flat: &[Point], position: f64) -> Point {
     let last = flat.len() - 1;
     let index = (position.floor() as usize).min(last.saturating_sub(1));
     let t = position - index as f64;

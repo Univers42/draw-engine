@@ -43,7 +43,7 @@ pub struct ScenePlan {
 
 /// How the selection enters, for the panel: a value everything selected shares, or `None`
 /// for a mixed one — as every row of [`super::SelectionStyle`] reads.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnterFacts {
     pub kind: Option<EnterKind>,
@@ -62,6 +62,11 @@ pub struct EnterFacts {
     /// Whether the selection moves in more than one way, a still thing among moving ones
     /// included: Still is not pressed, and neither is any kind.
     pub motion_mixed: bool,
+    /// Its joint, its acts, how often they start over and every one of its motions
+    /// (`rig.rs`): `joint`, `acts`, `actsEvery` and `motions` beside the rest, each
+    /// `"mixed"` when the selection differs on it.
+    #[serde(flatten)]
+    pub rig: super::RigFacts,
 }
 
 /// The selected frames' timing as scenes, resolved: what nothing set means reads back as
@@ -117,6 +122,8 @@ impl DrawEngine {
     /// to, and has not jumped back, when the next one begins. `None` — and anything that
     /// is not a number — is the scene's own clock, as it always was.
     pub fn set_playback_at(&mut self, frame_id: &str, t_ms: f64, show_ms: Option<f64>) {
+        // A pose shown at rest gives way to the show.
+        self.end_act_preview();
         let cues = scene_cues(self.scene.iter_ordered(), frame_id);
         let mut reveal = reveal_at(&cues, t_ms);
         // When each thing of this scene has arrived: what its motion is taken up from
@@ -263,7 +270,14 @@ impl DrawEngine {
     /// Worked out when asked, so it is always of the scene as it is: a motion set while a
     /// scene is held is the next picture's. What [`Self::set_playback`] keeps of it is only
     /// for telling one moment's picture from the next, and is never what is painted.
+    ///
+    /// The one thing shown at rest is the **pose** of an act being set
+    /// (`rig.rs` › `preview_act`): the selection's rig as its acts have it, by the same
+    /// map, so the painter shows it with nothing more to know.
     pub fn motions_now(&self) -> HashMap<String, Moved> {
+        if !self.playing {
+            return self.posed_now();
+        }
         let told = self.scenes_told();
         if told.is_empty() {
             return HashMap::new();
@@ -449,6 +463,7 @@ impl DrawEngine {
             motion_amount: shared(entering.iter().map(|element| or_unsaid(element).amount())),
             motion_together: shared(entering.iter().map(|element| or_unsaid(element).together())),
             motion_mixed: motion.is_none(),
+            rig: self.rig_facts(&entering)?,
         })
     }
 

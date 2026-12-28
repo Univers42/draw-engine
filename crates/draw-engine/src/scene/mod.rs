@@ -13,6 +13,7 @@ pub mod outline_distance;
 pub mod path_cut;
 pub mod playback;
 pub mod recognize;
+pub mod rig;
 pub mod shape_path;
 pub mod sticky;
 pub mod store;

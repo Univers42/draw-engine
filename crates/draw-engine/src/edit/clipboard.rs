@@ -330,6 +330,14 @@ fn materialize_with(
                 }
                 element.container_id = element.container_id.as_deref().and_then(resolve);
                 element.bound_text_id = remap_ref(element.bound_text_id.as_deref(), &id_map);
+                // Pinned to something copied with it: to the copy. Pinned to something
+                // that was not: still to that, for the board it lands on to keep or let
+                // go (`engine/rig.rs` › `settle_pins`) — a second arm on the same body.
+                if let Some(joint) = element.joint.as_mut() {
+                    if let Some(copy) = joint.to.as_deref().and_then(|to| id_map.get(to)) {
+                        joint.to = Some(copy.clone());
+                    }
+                }
                 element.group_ids = group_ids;
                 element.version = 1;
                 element.updated = now;

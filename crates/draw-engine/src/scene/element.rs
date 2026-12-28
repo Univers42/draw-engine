@@ -521,6 +521,19 @@ pub struct DrawElement {
     /// nothing reads it: bounds, hit testing and selection never see a motion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion: Option<Vec<crate::scene::motion::Motion>>,
+    /// The point this element turns about, and what it is pinned to (`scene/rig.rs`): a
+    /// shoulder, a hip, a hinge. In its own unrotated coordinates, as its points are.
+    /// `None` on everything nobody gave one, which turns about its box as it always did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint: Option<crate::scene::rig::Joint>,
+    /// What this element does once, at a time after it has arrived, and stays
+    /// (`scene/rig.rs`): at most eight, sorted by when. `None` on everything nobody gave
+    /// any. Like a motion it is read only while a scene is played.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acts: Option<Vec<crate::scene::rig::Act>>,
+    /// Milliseconds after which its acts start over. `None`: they happen once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acts_every: Option<f64>,
     /// The image itself, as a `data:` URL.
     ///
     /// Carried on the element rather than keyed into a separate file store, which is
@@ -610,6 +623,11 @@ impl DrawElement {
         next.base_height = self.base_height.map(|height| height * by);
         next.corner_radius = self.corner_radius.map(|radius| radius * by);
         next.size_scale = self.size_scale.map(|scale| scale * by);
+        // Where it turns about is a place in its own coordinates, as its points are.
+        if let Some(joint) = next.joint.as_mut() {
+            joint.x *= by;
+            joint.y *= by;
+        }
         if let Some(points) = next.points.as_mut() {
             for point in points.iter_mut() {
                 point[0] *= by;
@@ -736,6 +754,9 @@ pub fn create_element(
         enter: None,
         scene: None,
         motion: None,
+        joint: None,
+        acts: None,
+        acts_every: None,
         data_url: None,
         embed_url: None,
         locked: None,
