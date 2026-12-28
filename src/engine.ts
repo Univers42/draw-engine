@@ -208,6 +208,15 @@ export class DrawEngine {
     this.inner.setTheme(JSON.stringify(theme));
   }
 
+  /**
+   * The colour the canvas draws a stored element colour in under the current theme, for
+   * what a host shows beside the canvas: a swatch, a preview. The stored colour itself
+   * unless the theme set `darkInk`.
+   */
+  inkOnScreen(color: string): string {
+    return this.inner.inkOnScreen(color);
+  }
+
   setViewport(width: number, height: number, dpr: number): void {
     this.inner.setViewport(width, height, dpr);
   }

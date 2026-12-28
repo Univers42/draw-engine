@@ -589,6 +589,15 @@ export interface DrawTheme {
   bindingHighlight?: string;
   /** A side midpoint an arrow end is near but would not snap to yet. Optional as above. */
   bindingMidpoint?: string;
+  /**
+   * Element colours are stored for a light sheet, and this theme's sheet is dark: the
+   * canvas draws each one through the dark-mode filter (Excalidraw's own model), so a
+   * stroke drawn on the light sheet still reads here. The theme's own colours (sheet,
+   * grid, accent) are never filtered. Off unless set: a colour is then drawn as stored.
+   */
+  darkInk?: boolean;
+  /** Stored colours `darkInk` draws as they are: whole strings, ASCII case aside. */
+  darkInkKeep?: string[];
 }
 
 // The accent is Excalidraw's primary, and the same one the chrome uses. The engine
