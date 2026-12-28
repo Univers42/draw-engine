@@ -66,6 +66,25 @@ impl WasmEngine {
         ok
     }
 
+    /// [`DrawEngine::insert_placed`]: a scene drawn by a program that read the board, put
+    /// where it says and attached to what is there. The id each authored one was given, as
+    /// JSON pairs in the order given; nothing when it was not placed.
+    #[wasm_bindgen(js_name = insertPlaced)]
+    pub fn insert_placed(&self, json: &str) -> Option<String> {
+        let given = self.cell.borrow_mut().engine.insert_placed(json);
+        self.flush();
+        given.map(|pairs| serde_json::to_string(&pairs).unwrap_or_else(|_| "[]".into()))
+    }
+
+    /// [`DrawEngine::edit_elements`]: edits by id, as one step. What became of each id, as
+    /// JSON; nothing when the payload did not read or the person is mid-gesture.
+    #[wasm_bindgen(js_name = editElements)]
+    pub fn edit_elements(&self, json: &str) -> Option<String> {
+        let outcome = self.cell.borrow_mut().engine.edit_elements(json);
+        self.flush();
+        outcome.map(|done| serde_json::to_string(&done).unwrap_or_else(|_| "{}".into()))
+    }
+
     /// [`DrawEngine::insert_json`]: a scene made elsewhere, placed with its labels laid out.
     #[wasm_bindgen(js_name = insertJson)]
     pub fn insert_json(&self, json: &str, x: Option<f64>, y: Option<f64>) -> bool {

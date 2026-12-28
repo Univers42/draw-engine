@@ -231,6 +231,40 @@ pub fn materialize_within(
     now: f64,
     editing: Option<&str>,
 ) -> Option<Vec<DrawElement>> {
+    materialize_with(source, offset_x, offset_y, now, editing, &|_| false)
+        .map(|(elements, _)| elements)
+}
+
+/// Fresh copies, and the id each one's source was given, in the source's order.
+pub type Placed = (Vec<DrawElement>, Vec<(String, String)>);
+
+/// [`materialize`] for a drawing placed by reference to the board it lands on: nothing is
+/// offset, and an arrow's end or a text's container that names something outside the
+/// payload is kept when `there` says the board has it. A paste lets every such reference
+/// go, because what it names belongs to wherever the copy was made; a program that read
+/// this board a moment ago is naming this board's own elements.
+///
+/// With the fresh copies comes the id each authored one was given, in the order given —
+/// every one of them, since an authored id may collide with anything.
+///
+/// A shape never claims a label that is already there: only `bound_text_id`s inside the
+/// payload survive, as in a paste.
+pub fn materialize_onto(
+    source: Vec<DrawElement>,
+    now: f64,
+    there: &dyn Fn(&str) -> bool,
+) -> Option<Placed> {
+    materialize_with(source, 0.0, 0.0, now, None, there)
+}
+
+fn materialize_with(
+    source: Vec<DrawElement>,
+    offset_x: f64,
+    offset_y: f64,
+    now: f64,
+    editing: Option<&str>,
+    there: &dyn Fn(&str) -> bool,
+) -> Option<Placed> {
     let source: Vec<DrawElement> = source
         .into_iter()
         .filter(|element| !element.is_deleted)
@@ -240,10 +274,21 @@ pub fn materialize_within(
     }
     let mut id_map = HashMap::new();
     let mut group_map = HashMap::new();
+    let mut given = Vec::with_capacity(source.len());
     for element in &source {
-        id_map.insert(element.id.clone(), new_element_id());
+        let id = new_element_id();
+        given.push((element.id.clone(), id.clone()));
+        id_map.insert(element.id.clone(), id);
     }
-    Some(
+    // What a reference names once copied: its copy, or — only where the caller vouches for
+    // it — the very element it named.
+    let resolve = |id: &str| -> Option<String> {
+        id_map
+            .get(id)
+            .cloned()
+            .or_else(|| there(id).then(|| id.to_owned()))
+    };
+    Some((
         source
             .into_iter()
             .map(|mut element| {
@@ -277,13 +322,13 @@ pub fn materialize_within(
                 for end in [End::Start, End::End] {
                     let copied = anchor(&element, end).and_then(|a| {
                         Some(Anchor {
-                            element_id: id_map.get(&a.element_id)?.clone(),
+                            element_id: resolve(&a.element_id)?,
                             ..a
                         })
                     });
                     set_anchor(&mut element, end, copied);
                 }
-                element.container_id = remap_ref(element.container_id.as_deref(), &id_map);
+                element.container_id = element.container_id.as_deref().and_then(resolve);
                 element.bound_text_id = remap_ref(element.bound_text_id.as_deref(), &id_map);
                 element.group_ids = group_ids;
                 element.version = 1;
@@ -299,7 +344,8 @@ pub fn materialize_within(
                 element
             })
             .collect(),
-    )
+        given,
+    ))
 }
 
 #[cfg(test)]

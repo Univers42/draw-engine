@@ -28,6 +28,7 @@ pub use edit::{
     materialize_elements, reorder_elements, serialize_selection, ungroup_patches, AlignMode,
     FlipAxis, ZOrderMode,
 };
+pub use engine::EditOutcome;
 pub use engine::{
     ConvertTo, DrawEngine, EmbedFrame, EngineEvents, FrameRenameRequest, HoverCursor, LinearType,
     LinkDirection, NoopPainter, Notice, PaintView, Painter, Peer, PeerMark, TextEditLayout,

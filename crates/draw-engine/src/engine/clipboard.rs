@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 
 use crate::camera::Point;
-use crate::edit::clipboard::{materialize_elements, serialize_selection};
+use crate::edit::clipboard::{materialize_elements, materialize_onto, serialize_selection};
+use crate::engine::bound_text::{as_label, holds_text};
 use crate::engine::DrawEngine;
 use crate::export::scene_to_json;
 use crate::interaction::DrawTool;
@@ -86,6 +87,11 @@ impl DrawEngine {
     /// was set rather than judged where it landed: the rectangle "Wrap text in a
     /// container" makes takes its text's (`actionBoundText.tsx@1118751f:313`).
     pub(super) fn push_history_keeping_frames(&mut self, given: &[String]) {
+        // One of several edits being made as one step: the step is taken at the end, and
+        // takes everything changed since the last one, as it always does.
+        if self.history_held {
+            return;
+        }
         self.judge_created_frame_membership(given);
         // Only a step that changed something is recorded. A click that selected, or a
         // commit after a peer's patch and nothing of ours, used to push an entry anyway —
@@ -415,6 +421,97 @@ impl DrawEngine {
             laid = self.laid_out(&smaller);
         }
         laid
+    }
+
+    /// Places a scene drawn by a program that has read this board — an AI, through the
+    /// host's link — exactly where its own coordinates say, attached to what is already
+    /// there, and says which id each element was given.
+    ///
+    /// [`Self::insert_json`] is a paste, and three things a paste does are wrong for that
+    /// caller. It centres what it is given on a point, so nothing can be put beside
+    /// something; it lets go of every reference that leaves the payload, so nothing can be
+    /// joined to what is on the board; and it takes the selection and the tool, which
+    /// belong to the person at the board, who did not ask for this. Here:
+    ///
+    /// - nothing is offset or snapped: an element lands at its own `x`, `y`;
+    /// - an arrow's end that names an element on the board is attached to it, and a text
+    ///   whose `containerId` names a shape there that holds no label becomes its label,
+    ///   centred and sizing itself as either bind action leaves one
+    ///   (`actionBoundText.tsx@1118751f:178-183`). A shape that has a label keeps it, and
+    ///   one a style may not change (locked, or held by someone else) is not written to:
+    ///   the newcomer is then a text of its own;
+    /// - every id is new, and the answer pairs each authored id with the one it got, in
+    ///   the order given;
+    /// - the selection and the tool stay as they were.
+    ///
+    /// What follows is the paste's own: every text laid out in this engine's fonts and
+    /// every shape grown to hold its label ([`Self::fitted`]), every bound end run to its
+    /// shape, one step of undo. `None`, with nothing changed, for what does not read as a
+    /// scene or holds no element.
+    ///
+    /// No oracle: Excalidraw has no call that adds to a scene by reference to it.
+    pub fn insert_placed(&mut self, json: &str) -> Option<Vec<(String, String)>> {
+        let source = crate::elements_from_json(json)?;
+        let (placed, given) = {
+            let scene = &self.scene;
+            materialize_onto(source, self.now_ms, &|id| {
+                scene.get(id).is_some_and(|element| !element.is_deleted)
+            })?
+        };
+        let own: HashSet<String> = placed.iter().map(|element| element.id.clone()).collect();
+        let mut texts = Vec::new();
+        // The labels given to shapes already there, each with its shape.
+        let mut labels = Vec::new();
+        for mut element in placed {
+            let outside = element
+                .container_id
+                .clone()
+                .filter(|container| !own.contains(container));
+            if let Some(container_id) = outside {
+                match self.label_taker(&element, &container_id) {
+                    Some(mut container) => {
+                        container.bound_text_id = Some(element.id.clone());
+                        self.scene.put(container);
+                        element = as_label(element, &container_id);
+                        labels.push((element.id.clone(), container_id));
+                    }
+                    None => element.container_id = None,
+                }
+            }
+            if element.kind == DrawElementType::Text {
+                texts.push(element.clone());
+            }
+            self.scene.add(element);
+        }
+        for text in texts {
+            let laid = self.fitted(&text);
+            self.put_laid(laid);
+        }
+        // `pushTextAboveContainer` (`actionBoundText.tsx@1118751f:218-236`).
+        for (label, container) in labels {
+            self.scene
+                .place_above(std::slice::from_ref(&label), &container);
+        }
+        self.apply_bindings();
+        self.push_history();
+        self.request_draw();
+        Some(given)
+    }
+
+    /// The shape on the board that `text` may become the label of: one that can hold a
+    /// label, holds none, and may be written to.
+    fn label_taker(&self, text: &DrawElement, container_id: &str) -> Option<DrawElement> {
+        if text.kind != DrawElementType::Text {
+            return None;
+        }
+        let container = self.scene.get(container_id)?;
+        let labelled = container
+            .bound_text_id
+            .as_deref()
+            .and_then(|id| self.scene.get(id))
+            .is_some_and(|label| !label.is_deleted);
+        (holds_text(container) && !labelled && !self.untouchable(container))
+            .then(|| container.clone())
     }
 
     fn place_json(&mut self, payload: &str, at: Option<(f64, f64)>, lay_out: bool) -> bool {
