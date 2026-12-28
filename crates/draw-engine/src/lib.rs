@@ -117,8 +117,8 @@ pub use scene::{
 };
 pub use scene::{
     embed_link, embed_src_of, is_allowed_embed_host, parse_timestamp, EmbedKind, EmbedLink,
-    ALLOWED_EMBED_HOSTS, DEFAULT_EMBED_HEIGHT, DEFAULT_EMBED_WIDTH, VIDEO_EMBED_HEIGHT,
-    VIDEO_EMBED_WIDTH,
+    ALLOWED_EMBED_HOSTS, DEFAULT_EMBED_HEIGHT, DEFAULT_EMBED_WIDTH, HOST_PANEL_HEIGHT,
+    HOST_PANEL_SCHEME, HOST_PANEL_WIDTH, VIDEO_EMBED_HEIGHT, VIDEO_EMBED_WIDTH,
 };
 pub use selection::{
     elements_in_lasso, elements_in_marquee, elements_in_marquee_among, handle_local_point,

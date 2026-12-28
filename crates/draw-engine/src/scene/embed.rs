@@ -43,6 +43,44 @@ pub enum EmbedKind {
     /// the host keeps a player's viewport legible when the board is zoomed out.
     Video,
     Generic,
+    /// Not a page at all: a box on the board the **host** fills with a panel of its own
+    /// — its chat, say — named by a `hydrawn:` address ([`host_panel`]). The engine keeps
+    /// the box, moves and resizes it like any embed, and says where it is; what is in it
+    /// is the host's. Nothing is ever framed from such an address.
+    Host,
+}
+
+/// The scheme of a host panel's address: `hydrawn:chat`.
+pub const HOST_PANEL_SCHEME: &str = "hydrawn:";
+/// The size a host panel is given when it is put on the board.
+pub const HOST_PANEL_WIDTH: f64 = 320.0;
+pub const HOST_PANEL_HEIGHT: f64 = 380.0;
+/// The longest a panel's name may be.
+const HOST_PANEL_NAME_MAX: usize = 32;
+
+/// `hydrawn:<name>` as a host panel, or nothing.
+///
+/// As tight as the allow-list beside it, and for its reason: the name is a lowercase
+/// letter followed by lowercase letters, digits and hyphens, and **nothing else** — no
+/// slash, no dot, no query, no authority. So `hydrawn://evil.test/x` is not a panel, and
+/// what is one names a panel and cannot carry an address. Which names mean something is
+/// the host's; one it does not know is an empty box.
+fn host_panel(raw: &str) -> Option<EmbedLink> {
+    let name = raw.trim().strip_prefix(HOST_PANEL_SCHEME)?;
+    let named = !name.is_empty()
+        && name.len() <= HOST_PANEL_NAME_MAX
+        && name.bytes().enumerate().all(|(at, byte)| {
+            byte.is_ascii_lowercase() || (at > 0 && (byte.is_ascii_digit() || byte == b'-'))
+        });
+    named.then(|| EmbedLink {
+        url: format!("{HOST_PANEL_SCHEME}{name}"),
+        intrinsic_width: HOST_PANEL_WIDTH,
+        intrinsic_height: HOST_PANEL_HEIGHT,
+        kind: EmbedKind::Host,
+        // There is no frame, so there is no origin to keep.
+        allow_same_origin: false,
+        document: None,
+    })
 }
 
 /// A link resolved into something embeddable.
@@ -384,6 +422,9 @@ pub fn embed_src_of(raw: &str) -> &str {
 /// caller has nothing useful to do differently between the two, and a host may not be
 /// embeddable today and be tomorrow.
 pub fn embed_link(raw: &str) -> Option<EmbedLink> {
+    if let Some(panel) = host_panel(raw) {
+        return Some(panel);
+    }
     let parts = split_url(embed_src_of(raw))?;
     let provider = provider_of(parts.host)?;
     let mut link = resolve(provider, parts)?;
