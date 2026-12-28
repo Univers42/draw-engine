@@ -755,3 +755,65 @@ fn a_locked_embed_stays_put_until_it_is_unlocked() {
     drag(&mut engine);
     assert_close(x_of(&engine), before + 100.0);
 }
+
+// ------------------------------------------------------------------- host panels
+
+/// A box the host fills with a panel of its own — its chat — is an embed whose address
+/// names the panel. It is never framed, so the only thing to hold is that nothing but a
+/// bare name gets to be one.
+#[test]
+fn a_host_panel_is_a_bare_name_and_never_an_address() {
+    let chat = embed_link("hydrawn:chat").expect("a panel");
+    assert_eq!(chat.kind, EmbedKind::Host);
+    assert_eq!(chat.url, "hydrawn:chat");
+    assert!(
+        !chat.allow_same_origin,
+        "there is no frame to have an origin"
+    );
+    assert!(chat.document.is_none());
+    assert_close(chat.intrinsic_width, HOST_PANEL_WIDTH);
+    assert_close(chat.intrinsic_height, HOST_PANEL_HEIGHT);
+    assert_eq!(
+        url_of("  hydrawn:notes-2  ").as_deref(),
+        Some("hydrawn:notes-2")
+    );
+
+    for raw in [
+        "hydrawn:",
+        "hydrawn://evil.test/x",
+        "hydrawn:chat/../x",
+        "hydrawn:chat?src=https://evil.test",
+        "hydrawn:chat.evil.test",
+        "hydrawn:Chat",
+        "hydrawn:-chat",
+        "hydrawn:2chat",
+        "hydrawn:chat room",
+        "HYDRAWN:chat",
+        "hydrawn:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "javascript:hydrawn:chat",
+    ] {
+        assert!(embed_link(raw).is_none(), "{raw:?} was taken for a panel");
+    }
+}
+
+#[test]
+fn a_host_panel_is_put_on_the_board_and_reported_as_the_hosts_to_fill() {
+    let mut engine = engine_with_scene(vec![]);
+    let id = engine
+        .insert_embed("hydrawn:chat", 400.0, 300.0)
+        .expect("a panel is embeddable");
+    let frames = engine.embed_frames();
+    let frame = frames
+        .iter()
+        .find(|frame| frame.id == id)
+        .expect("its frame");
+    assert_eq!(frame.kind, "host");
+    assert_eq!(frame.url, "hydrawn:chat");
+    assert!(frame.srcdoc.is_none());
+    // Fitted to the view like any embed, so its shape is the panel's and it is no larger.
+    assert_close(
+        frame.width / frame.height,
+        HOST_PANEL_WIDTH / HOST_PANEL_HEIGHT,
+    );
+    assert!(frame.width > 0.0 && frame.width <= HOST_PANEL_WIDTH);
+}

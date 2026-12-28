@@ -521,7 +521,8 @@ export class DrawEngine {
     url: string;
     intrinsicWidth: number;
     intrinsicHeight: number;
-    kind: "video" | "generic";
+    /** `host`: a box the host fills with a panel of its own (`hydrawn:chat`); nothing is framed. */
+    kind: "video" | "generic" | "host";
     allowSameOrigin: boolean;
     /** Framed as a document of its own rather than at an address — a gist. */
     document: boolean;
