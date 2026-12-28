@@ -1,0 +1,720 @@
+//! Depth: the board is the same board however far in or out the camera is.
+//!
+//! Excalidraw's camera runs from 10% to 3000% (`MIN_ZOOM`, `MAX_ZOOM`), and inside that
+//! range this engine is held to it, constant for constant. Past it there is no oracle,
+//! and the owner's rule (2026-12-28, "the depth entirely infinite") is the only one that
+//! needs no second design: **past the oracle's range, the board behaves on screen exactly
+//! as it does at the oracle's limit.** A hand that makes the same movements on the same
+//! screen makes the same drawing, a thousand times smaller or larger in board units.
+//!
+//! So every test here runs one session twice — the same presses at the same pixels — once
+//! at the oracle's limit and once far past it, and asks for the second scene to be the
+//! first with every length multiplied by the ratio of the two zooms. Whatever still
+//! thinks in fixed board units fails it: a draft thrown away because it is "under 2
+//! units", an arrow that cannot reach a shape "15 units" away, a label padded by 5, a font
+//! that may not go under 1.
+//!
+//! Both ways, and with Dynamic size on and off: off, the oracle's limit has no
+//! `size_scale` and depth gives one, which is the same rule seen from the element's side.
+
+mod common;
+use common::*;
+use draw_engine::engine::ArrowType;
+use draw_engine::*;
+use serde_json::Value;
+
+/// The oracle's two limits, and how far past each a session is taken.
+const DEEP: [(f64, f64); 2] = [(30.0, 1e4), (0.1, 1e-4)];
+
+/// A browser's measure: glyph widths in proportion to the font size, as
+/// `ci_dynamic_size`'s. The shared hook adds a fixed 4 a line, which no font does.
+fn in_proportion(text: &str, font_size: f64) -> (f64, f64) {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let widest = lines.iter().map(|line| line.len()).max().unwrap_or(0);
+    (
+        widest as f64 * font_size * 0.5,
+        lines.len() as f64 * font_size * TEXT_LINE_HEIGHT,
+    )
+}
+
+fn engine_at(zoom: f64, dynamic: bool) -> DrawEngine {
+    let mut engine = engine_with_scene(vec![]);
+    engine.set_measure_text(in_proportion);
+    engine.set_dynamic_size(dynamic);
+    engine.set_camera(Camera {
+        x: 0.0,
+        y: 0.0,
+        scale: zoom,
+    });
+    engine
+}
+
+/// A press at `from`, eight moves to `to`, and the release.
+fn drag(engine: &mut DrawEngine, from: (f64, f64), to: (f64, f64)) {
+    engine.begin_pointer(from.0, from.1, false, false);
+    for step in 1..=8 {
+        let t = f64::from(step) / 8.0;
+        engine.move_pointer(
+            from.0 + (to.0 - from.0) * t,
+            from.1 + (to.1 - from.1) * t,
+            false,
+            false,
+        );
+    }
+    engine.end_pointer();
+}
+
+fn draw(engine: &mut DrawEngine, tool: DrawTool, from: (f64, f64), to: (f64, f64)) {
+    engine.set_tool(tool);
+    drag(engine, from, to);
+}
+
+fn click(engine: &mut DrawEngine, at: (f64, f64)) {
+    engine.begin_pointer(at.0, at.1, false, false);
+    engine.end_pointer();
+}
+
+/// Types into whatever the last gesture opened for typing.
+fn type_text(engine: &mut DrawEngine, text: &str) {
+    engine.update_text_edit(text);
+    engine.commit_text_edit(text, true);
+}
+
+/// The fields that are lengths in board units, and so scale with the session.
+const LENGTHS: [&str; 12] = [
+    "x",
+    "y",
+    "width",
+    "height",
+    "strokeWidth",
+    "fontSize",
+    "sizeScale",
+    "points",
+    "cornerRadius",
+    "baseHeight",
+    "baseFontSize",
+    "fixedSegments",
+];
+
+/// What changes with every run and says nothing of the drawing.
+const VOLATILE: [&str; 5] = ["seed", "version", "versionNonce", "updated", "index"];
+
+fn scaled(value: &Value, by: f64) -> Value {
+    match value {
+        Value::Number(n) => serde_json::json!(n.as_f64().expect("a number") * by),
+        Value::Array(items) => Value::Array(items.iter().map(|item| scaled(item, by)).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, item)| (key.clone(), scaled(item, by)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// The live scene as a person would describe it: every length divided by `unit`, every
+/// id replaced by the order its element was made in, and the run's own stamps dropped.
+fn described(engine: &DrawEngine, unit: f64) -> Vec<Value> {
+    let live: Vec<DrawElement> = engine
+        .get_scene()
+        .into_iter()
+        .filter(|element| !element.is_deleted)
+        .collect();
+    let ids: Vec<String> = live.iter().map(|element| element.id.clone()).collect();
+    let name = |id: &str| {
+        ids.iter()
+            .position(|known| known == id)
+            .map(|at| format!("#{at}"))
+    };
+    fn rename(value: &Value, name: &dyn Fn(&str) -> Option<String>) -> Value {
+        match value {
+            Value::String(text) => Value::String(name(text).unwrap_or_else(|| text.clone())),
+            Value::Array(items) => Value::Array(items.iter().map(|v| rename(v, name)).collect()),
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(key, item)| (key.clone(), rename(item, name)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+    live.iter()
+        .map(|element| {
+            let Value::Object(map) = serde_json::to_value(element).expect("an element") else {
+                unreachable!("an element is an object");
+            };
+            let mut out = serde_json::Map::new();
+            for (key, value) in map {
+                if VOLATILE.contains(&key.as_str()) {
+                    continue;
+                }
+                let mut value = rename(&value, &name);
+                if LENGTHS.contains(&key.as_str()) {
+                    value = scaled(&value, 1.0 / unit);
+                }
+                // An element with no scale of its own is one at 1.
+                if key == "sizeScale" && value.is_null() {
+                    value = serde_json::json!(1.0 / unit);
+                }
+                out.insert(key, value);
+            }
+            out.entry("sizeScale")
+                .or_insert_with(|| serde_json::json!(1.0 / unit));
+            Value::Object(out)
+        })
+        .collect()
+}
+
+/// The first place two descriptions part, in words.
+fn difference(at: &str, limit: &Value, deep: &Value) -> Option<String> {
+    match (limit, deep) {
+        (Value::Number(a), Value::Number(b)) => {
+            let (a, b) = (a.as_f64()?, b.as_f64()?);
+            let close = (a - b).abs() <= 1e-6 * (1.0 + a.abs().max(b.abs()));
+            (!close).then(|| format!("{at}: {a} at the limit, {b} at depth"))
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            if a.len() != b.len() {
+                return Some(format!(
+                    "{at}: {} items at the limit, {} at depth",
+                    a.len(),
+                    b.len()
+                ));
+            }
+            a.iter()
+                .zip(b)
+                .enumerate()
+                .find_map(|(i, (a, b))| difference(&format!("{at}[{i}]"), a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            let mut keys: Vec<&String> = a.keys().chain(b.keys()).collect();
+            keys.sort();
+            keys.dedup();
+            keys.into_iter().find_map(|key| {
+                let null = Value::Null;
+                difference(
+                    &format!("{at}.{key}"),
+                    a.get(key).unwrap_or(&null),
+                    b.get(key).unwrap_or(&null),
+                )
+            })
+        }
+        (a, b) => (a != b).then(|| format!("{at}: {a} at the limit, {b} at depth")),
+    }
+}
+
+/// The rule, for one session: at each of the oracle's limits and far past it, with
+/// Dynamic size on and off, the same presses make the same drawing.
+fn assert_the_same_at_depth(what: &str, session: impl Fn(&mut DrawEngine)) {
+    for (limit, past) in DEEP {
+        for dynamic in [true, false] {
+            let how = format!(
+                "{what}, {}% against {}%, dynamic size {}",
+                limit * 100.0,
+                limit * past * 100.0,
+                if dynamic { "on" } else { "off" }
+            );
+            let mut at_limit = engine_at(limit, dynamic);
+            session(&mut at_limit);
+            let mut at_depth = engine_at(limit * past, dynamic);
+            session(&mut at_depth);
+            // A board unit at depth is `1 / past` of one at the limit.
+            let limit_scene = described(&at_limit, 1.0);
+            let depth_scene = described(&at_depth, 1.0 / past);
+            assert!(
+                !limit_scene.is_empty() || what.contains("nothing"),
+                "{how}: the session drew nothing at the limit"
+            );
+            if let Some(parted) = difference(
+                "scene",
+                &Value::Array(limit_scene),
+                &Value::Array(depth_scene),
+            ) {
+                panic!("{how}\n  {parted}");
+            }
+            let held = |engine: &DrawEngine| engine.get_selection().len();
+            assert_eq!(held(&at_limit), held(&at_depth), "{how}: the selection");
+        }
+    }
+}
+
+// ------------------------------------------------------------------ drawing
+
+#[test]
+fn shapes_are_drawn_the_same() {
+    assert_the_same_at_depth("three shapes", |engine| {
+        draw(engine, DrawTool::Rectangle, (100.0, 100.0), (300.0, 220.0));
+        draw(engine, DrawTool::Diamond, (340.0, 100.0), (480.0, 240.0));
+        draw(engine, DrawTool::Ellipse, (520.0, 120.0), (700.0, 200.0));
+    });
+}
+
+#[test]
+fn a_press_with_no_drag_draws_nothing() {
+    assert_the_same_at_depth(
+        "nothing: a shape tool pressed and let go a pixel on",
+        |engine| {
+            draw(engine, DrawTool::Rectangle, (100.0, 100.0), (101.0, 101.0));
+            draw(engine, DrawTool::Ellipse, (300.0, 100.0), (300.5, 100.5));
+        },
+    );
+}
+
+#[test]
+fn a_small_shape_is_still_a_shape() {
+    // 70px on screen at 3000% is 2.3 board units: past the oracle's "under 2 is a slip".
+    assert_the_same_at_depth("a shape 70px across", |engine| {
+        draw(engine, DrawTool::Rectangle, (100.0, 100.0), (170.0, 170.0));
+    });
+}
+
+#[test]
+fn a_stroke_is_drawn_the_same() {
+    assert_the_same_at_depth("a freehand wave", |engine| {
+        engine.set_tool(DrawTool::Freedraw);
+        engine.begin_pointer(100.0, 300.0, false, false);
+        for step in 1..=60 {
+            let x = 100.0 + f64::from(step) * 6.0;
+            let y = 300.0 + (f64::from(step) / 4.0).sin() * 40.0;
+            engine.move_pointer(x, y, false, false);
+        }
+        engine.end_pointer();
+    });
+}
+
+#[test]
+fn a_line_and_an_arrow_are_drawn_the_same() {
+    assert_the_same_at_depth("a line and a free arrow", |engine| {
+        draw(engine, DrawTool::Line, (100.0, 100.0), (300.0, 180.0));
+        draw(engine, DrawTool::Arrow, (100.0, 300.0), (360.0, 340.0));
+    });
+}
+
+// ------------------------------------------------------------------ text
+
+#[test]
+fn a_text_is_typed_the_same() {
+    assert_the_same_at_depth("a text typed at a click", |engine| {
+        engine.set_tool(DrawTool::Text);
+        click(engine, (200.0, 200.0));
+        type_text(engine, "Hello there\nsecond line");
+    });
+}
+
+#[test]
+fn a_label_is_laid_out_the_same() {
+    assert_the_same_at_depth("a shape with a label that wraps", |engine| {
+        draw(engine, DrawTool::Rectangle, (100.0, 100.0), (300.0, 220.0));
+        engine.handle_double_click(200.0, 160.0);
+        type_text(engine, "a label long enough that it has to wrap in its box");
+    });
+}
+
+// ------------------------------------------------------------------ joining
+
+#[test]
+fn an_arrow_finds_the_shapes_it_is_drawn_between() {
+    assert_the_same_at_depth("two shapes and an arrow between them", |engine| {
+        draw(engine, DrawTool::Rectangle, (100.0, 100.0), (260.0, 200.0));
+        draw(engine, DrawTool::Ellipse, (480.0, 100.0), (640.0, 200.0));
+        // Pressed just off the first and let go just off the second: near enough to hold.
+        draw(engine, DrawTool::Arrow, (268.0, 150.0), (472.0, 150.0));
+    });
+}
+
+// ------------------------------------------------------------------ selecting and moving
+
+#[test]
+fn a_marquee_takes_what_it_covers_and_the_keys_move_it() {
+    assert_the_same_at_depth("a marquee, then an arrow key", |engine| {
+        draw(engine, DrawTool::Rectangle, (100.0, 100.0), (260.0, 200.0));
+        draw(engine, DrawTool::Rectangle, (400.0, 100.0), (560.0, 200.0));
+        engine.set_tool(DrawTool::Select);
+        engine.clear_selection();
+        drag(engine, (80.0, 80.0), (280.0, 220.0));
+        let step = engine.nudge_step(false);
+        engine.nudge_selection(step, 0.0);
+        let leap = engine.nudge_step(true);
+        engine.nudge_selection(0.0, leap);
+    });
+}
+
+#[test]
+fn a_copy_is_pasted_the_same_step_aside() {
+    assert_the_same_at_depth("a copy pasted where no pointer is", |engine| {
+        draw(engine, DrawTool::Rectangle, (100.0, 100.0), (260.0, 200.0));
+        let copied = engine.copy_selection().expect("something is held");
+        assert!(engine.paste_json(Some(&copied), None));
+    });
+}
+
+#[test]
+fn a_shape_is_resized_and_turned_the_same() {
+    assert_the_same_at_depth("a corner dragged in, then the turn handle", |engine| {
+        draw(engine, DrawTool::Rectangle, (100.0, 100.0), (300.0, 260.0));
+        engine.set_tool(DrawTool::Select);
+        // The handle sits outside the corner; the corner is dragged almost shut.
+        drag(engine, (306.0, 266.0), (106.5, 106.5));
+    });
+}
+
+#[test]
+fn a_frame_takes_what_is_drawn_in_it() {
+    assert_the_same_at_depth("a frame round a shape", |engine| {
+        draw(engine, DrawTool::Rectangle, (140.0, 140.0), (260.0, 220.0));
+        draw(engine, DrawTool::Frame, (100.0, 100.0), (400.0, 300.0));
+    });
+}
+
+#[test]
+fn a_shape_from_the_palette_lands_the_same() {
+    assert_the_same_at_depth("a default shape placed at a point", |engine| {
+        engine.insert_default_shape(DrawElementType::Rectangle, 400.0, 300.0);
+    });
+}
+
+// ------------------------------------------------------------------ the rest of the tools
+
+#[test]
+fn a_sticky_note_is_dropped_and_written_the_same() {
+    assert_the_same_at_depth(
+        "a note dropped with a click, and one dragged out",
+        |engine| {
+            engine.set_tool(DrawTool::StickyNote);
+            click(engine, (200.0, 200.0));
+            type_text(engine, "remember the milk and the other thing too");
+            draw(engine, DrawTool::StickyNote, (420.0, 100.0), (640.0, 300.0));
+            type_text(engine, "a second");
+        },
+    );
+}
+
+#[test]
+fn an_elbow_arrow_is_routed_the_same() {
+    assert_the_same_at_depth("an elbow arrow between two shapes", |engine| {
+        draw(engine, DrawTool::Rectangle, (100.0, 100.0), (240.0, 180.0));
+        draw(engine, DrawTool::Rectangle, (460.0, 300.0), (600.0, 380.0));
+        engine.set_arrow_type(ArrowType::Elbow);
+        draw(engine, DrawTool::Arrow, (246.0, 140.0), (530.0, 294.0));
+    });
+}
+
+#[test]
+fn a_path_clicked_point_by_point_is_the_same() {
+    assert_the_same_at_depth("a line placed by four clicks", |engine| {
+        engine.set_tool(DrawTool::Line);
+        click(engine, (100.0, 100.0));
+        engine.move_pointer(200.0, 160.0, false, false);
+        click(engine, (200.0, 160.0));
+        engine.move_pointer(300.0, 110.0, false, false);
+        click(engine, (300.0, 110.0));
+        engine.move_pointer(380.0, 220.0, false, false);
+        click(engine, (380.0, 220.0));
+        engine.finish_linear();
+    });
+}
+
+#[test]
+fn a_column_of_text_wraps_the_same() {
+    assert_the_same_at_depth("a text box dragged out and filled", |engine| {
+        draw(engine, DrawTool::Text, (100.0, 100.0), (260.0, 130.0));
+        type_text(engine, "a column of words that has to wrap more than once");
+    });
+}
+
+#[test]
+fn a_text_box_is_not_a_slip_of_the_hand() {
+    // 9px of wobble on a click is a click; at 3000% it is a third of a board unit.
+    assert_the_same_at_depth("a text tool pressed and let go 9px on", |engine| {
+        draw(engine, DrawTool::Text, (100.0, 100.0), (109.0, 100.0));
+        type_text(engine, "one line, however long it runs on");
+    });
+}
+
+#[test]
+fn an_arrows_label_is_laid_out_the_same() {
+    assert_the_same_at_depth("an arrow with a label", |engine| {
+        draw(engine, DrawTool::Arrow, (100.0, 200.0), (420.0, 200.0));
+        engine.handle_double_click(260.0, 200.0);
+        type_text(engine, "calls");
+    });
+}
+
+#[test]
+fn pasted_text_is_laid_out_the_same() {
+    assert_the_same_at_depth("three lines pasted as text", |engine| {
+        // Where the pointer is, which a host hands over in board units.
+        let at = engine.screen_to_world(300.0, 200.0);
+        assert!(engine.paste_text("first\nsecond line\nthird", Some((at.x, at.y))));
+    });
+}
+
+#[test]
+fn a_lasso_takes_what_it_loops() {
+    assert_the_same_at_depth("a loop round one of two shapes, deleted", |engine| {
+        draw(engine, DrawTool::Rectangle, (184.0, 190.0), (280.0, 262.0));
+        draw(engine, DrawTool::Rectangle, (500.0, 190.0), (596.0, 262.0));
+        engine.set_tool(DrawTool::Lasso);
+        engine.begin_pointer(150.0, 160.0, false, false);
+        for (x, y) in [
+            (232.0, 150.0),
+            (310.0, 164.0),
+            (330.0, 226.0),
+            (312.0, 290.0),
+            (230.0, 304.0),
+            (150.0, 288.0),
+            (132.0, 224.0),
+            (150.0, 160.0),
+        ] {
+            engine.move_pointer(x, y, false, false);
+        }
+        engine.end_pointer();
+        engine.delete_selection();
+    });
+}
+
+#[test]
+fn an_eraser_swept_over_a_shape_takes_it() {
+    assert_the_same_at_depth("an eraser across one of two shapes", |engine| {
+        draw(engine, DrawTool::Rectangle, (184.0, 190.0), (280.0, 262.0));
+        draw(engine, DrawTool::Rectangle, (500.0, 190.0), (596.0, 262.0));
+        draw(engine, DrawTool::Eraser, (160.0, 225.0), (300.0, 225.0));
+    });
+}
+
+#[test]
+fn a_shape_dragged_takes_its_arrow_and_an_end_dropped_near_a_shape_holds_it() {
+    assert_the_same_at_depth("an arrow's end dragged to a third shape", |engine| {
+        draw(engine, DrawTool::Rectangle, (100.0, 100.0), (220.0, 180.0));
+        draw(engine, DrawTool::Rectangle, (400.0, 100.0), (520.0, 180.0));
+        draw(engine, DrawTool::Rectangle, (400.0, 360.0), (520.0, 440.0));
+        draw(engine, DrawTool::Arrow, (226.0, 140.0), (394.0, 140.0));
+        engine.set_tool(DrawTool::Select);
+        // The second shape, moved: its arrow follows.
+        engine.clear_selection();
+        drag(engine, (460.0, 102.0), (480.0, 60.0));
+    });
+}
+
+#[test]
+fn a_flowchart_grows_the_same() {
+    assert_the_same_at_depth("a node grown to the right of a shape", |engine| {
+        draw(engine, DrawTool::Rectangle, (100.0, 200.0), (240.0, 270.0));
+        engine.flowchart_create(LinkDirection::Right);
+        engine.flowchart_commit();
+    });
+}
+
+#[test]
+fn the_grid_holds_what_is_drawn_the_same() {
+    assert_the_same_at_depth("a shape drawn on the grid", |engine| {
+        let mut grid = engine.grid();
+        grid.enabled = true;
+        grid.snap = true;
+        engine.set_grid(grid);
+        // A cell is 20 board units, which is 600px at 3000% and 2px at 10%: one shape
+        // wide enough to hold a cell at the first, and it holds hundreds at the second.
+        draw(engine, DrawTool::Rectangle, (16.0, 8.0), (712.0, 664.0));
+    });
+}
+
+// ------------------------------------------------------------------ the camera itself
+
+/// The unit is exactly 1 wherever the oracle goes: nothing inside its range is touched.
+#[test]
+fn the_unit_is_one_anywhere_the_oracle_goes() {
+    for zoom in [0.1, 0.11, 0.5, 1.0, 2.159, 29.99, 30.0] {
+        assert_eq!(depth_unit(zoom), 1.0, "at {zoom}");
+        assert_eq!(grid_decade(zoom), 1.0, "the grid at {zoom}");
+    }
+    // Past it, a threshold of `n` world units is `n` units of this: the pixels it had at
+    // the limit.
+    assert_close(depth_unit(300.0) * 300.0, 30.0);
+    assert_close(depth_unit(3e6) * 3e6, 30.0);
+    assert_close(depth_unit(0.01) * 0.01, 0.1);
+    assert_close(depth_unit(1e-7) * 1e-7, 0.1);
+}
+
+/// A grid goes finer and coarser by tens, so that what was put on a line stays on one.
+#[test]
+fn the_grid_divides_in_tens_and_never_slides() {
+    // Zoomed in: a cell is between a tenth and the whole of what it is at 3000%.
+    for (zoom, decade) in [
+        (31.0, 0.1),
+        (299.0, 0.1),
+        (301.0, 0.01),
+        (3e5, 1e-4),
+        (2.9e9, 1e-8),
+    ] {
+        assert_close(grid_decade(zoom) / decade, 1.0);
+        let on_screen = 20.0 * grid_decade(zoom) * zoom;
+        assert!(
+            (59.0..=601.0).contains(&on_screen),
+            "at {zoom} a cell is {on_screen}px"
+        );
+    }
+    // Zoomed out: between what it is at 10% and ten times that.
+    for (zoom, decade) in [(0.09, 10.0), (0.011, 10.0), (0.009, 100.0), (1e-5, 1e4)] {
+        assert_close(grid_decade(zoom) / decade, 1.0);
+        let on_screen = 20.0 * grid_decade(zoom) * zoom;
+        assert!(
+            (1.99..=20.1).contains(&on_screen),
+            "at {zoom} a cell is {on_screen}px"
+        );
+    }
+    // And a round zoom is on one side of its decade, the same side every time.
+    assert_eq!(grid_decade(300.0), grid_decade(299.999_999));
+    assert_eq!(grid_decade(3e5), grid_decade(3e5 * (1.0 - 1e-12)));
+
+    // What snapped a decade out is still on a line a decade in.
+    let mut engine = engine_at(200.0, false);
+    let mut grid = engine.grid();
+    grid.enabled = true;
+    grid.snap = true;
+    engine.set_grid(grid);
+    draw(
+        &mut engine,
+        DrawTool::Rectangle,
+        (13.0, 7.0),
+        (707.0, 461.0),
+    );
+    let made = engine.get_scene().remove(0);
+    engine.set_camera(Camera {
+        x: 0.0,
+        y: 0.0,
+        scale: 2000.0,
+    });
+    let finer = engine.grid().size * grid_decade(2000.0);
+    for value in [made.x, made.y, made.x + made.width, made.y + made.height] {
+        let cells = value / finer;
+        assert!(
+            (cells - cells.round()).abs() < 1e-6,
+            "{value} is off the grid of {finer} it is looked at on"
+        );
+    }
+}
+
+/// The wheel stops where a point can no longer be put back under the cursor — which is
+/// the limit at the origin, and sooner the further out the point is.
+#[test]
+fn the_zoom_goes_as_deep_as_the_arithmetic_does_where_the_pointer_is() {
+    assert_eq!(precise_zoom(0.0, 0.0), MAX_ZOOM);
+    assert_eq!(precise_zoom(700.0, -300.0), MAX_ZOOM);
+    // A million units out there are ten decades fewer to give.
+    let far = precise_zoom(1e9, 0.0);
+    assert!(far < MAX_ZOOM && far > 1000.0, "{far}");
+    // Never under what the oracle itself can show.
+    assert_eq!(precise_zoom(1e300, 1e300), ORACLE_MAX_ZOOM);
+
+    // Anchored far out, a zoom stops there, and the anchor has not moved a pixel.
+    let camera = Camera {
+        x: -1e9,
+        y: 0.0,
+        scale: 1.0,
+    };
+    let anchor = screen_to_world(camera, 400.0, 300.0);
+    let deep = zoom_to(camera, 400.0, 300.0, MAX_ZOOM);
+    assert!(deep.scale < MAX_ZOOM);
+    assert_close(deep.scale, precise_zoom(anchor.x, anchor.y));
+    let back = world_to_screen(deep, anchor.x, anchor.y);
+    assert!(
+        (back.x - 400.0).abs() < 0.01 && (back.y - 300.0).abs() < 0.01,
+        "the anchor is at {back:?}"
+    );
+    // A camera already deeper than that is left where it is, and goes no deeper.
+    let past = Camera {
+        scale: deep.scale * 50.0,
+        ..deep
+    };
+    assert_eq!(zoom_to(past, 400.0, 300.0, MAX_ZOOM).scale, past.scale);
+    assert!(zoom_to(past, 400.0, 300.0, 1.0).scale == 1.0);
+}
+
+/// "In, up to 100%" is 100% of what is being fitted: a detail drawn at 200,000% is
+/// brought to 200,000%, not left a speck at the board's 100%.
+#[test]
+fn a_fit_brings_what_was_made_at_depth_to_its_own_hundred_percent() {
+    for dynamic in [true, false] {
+        let mut engine = engine_at(2000.0, dynamic);
+        engine.set_now(0.0);
+        engine.set_reduced_motion(true);
+        draw(
+            &mut engine,
+            DrawTool::Rectangle,
+            (300.0, 250.0),
+            (380.0, 310.0),
+        );
+        let made = engine.get_scene().remove(0);
+        engine.set_camera(Camera {
+            x: 0.0,
+            y: 0.0,
+            scale: 1.0,
+        });
+        engine.zoom_to_fit();
+        let natural = 1.0 / made.size_scale.expect("made at depth, it has a scale");
+        // To the sixth place, as every zoom is kept (`normalize_zoom`).
+        assert_eq!(engine.camera.scale, normalize_zoom(natural));
+        let middle = world_to_screen(
+            engine.camera,
+            made.x + made.width / 2.0,
+            made.y + made.height / 2.0,
+        );
+        assert_close(middle.x, 400.0);
+        assert_close(middle.y, 300.0);
+
+        // Beside something the oracle could have made, 100% is the board's again.
+        engine.set_tool(DrawTool::Rectangle);
+        drag(&mut engine, (100.0, 100.0), (300.0, 200.0));
+        engine.zoom_to_fit();
+        assert!(engine.camera.scale <= natural);
+    }
+}
+
+/// A text made at depth is measured at a size a browser can measure, and scaled.
+#[test]
+fn a_text_far_from_any_size_a_browser_measures_is_measured_at_one_it_can() {
+    use std::cell::RefCell;
+    thread_local! {
+        static ASKED: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
+    }
+    fn recording(text: &str, font_size: f64) -> (f64, f64) {
+        ASKED.with(|asked| asked.borrow_mut().push(font_size));
+        in_proportion(text, font_size)
+    }
+    for (zoom, least, most) in [
+        (1.0, 20.0, 20.0),
+        (40_000.0, 1.0, 1000.0),
+        (1e-6, 1.0, 1000.0),
+    ] {
+        ASKED.with(|asked| asked.borrow_mut().clear());
+        let mut engine = engine_at(zoom, true);
+        engine.set_measure_text(recording);
+        engine.set_tool(DrawTool::Text);
+        click(&mut engine, (200.0, 200.0));
+        type_text(&mut engine, "measured");
+        let text = engine.get_scene().remove(0);
+        // Eight glyphs at half the font each, whatever the font.
+        assert_close(text.width / text.font_size.expect("a font"), 4.0);
+        ASKED.with(|asked| {
+            let asked = asked.borrow();
+            assert!(!asked.is_empty(), "at {zoom} nothing was measured");
+            for size in asked.iter() {
+                assert!(
+                    (least..=most).contains(size),
+                    "at {zoom} the host was asked to measure at {size}px"
+                );
+            }
+        });
+    }
+}
+
+/// An arrow reaches as far for a shape, on screen, as it does at the oracle's limit.
+#[test]
+fn an_arrow_reaches_as_far_on_screen_as_at_the_limit() {
+    use draw_engine::scene::binding::max_binding_distance;
+    assert_eq!(max_binding_distance(1.0), 15.0);
+    assert_eq!(max_binding_distance(30.0), 15.0);
+    assert_eq!(max_binding_distance(0.1), 30.0);
+    assert_close(max_binding_distance(3000.0) * 3000.0, 15.0 * 30.0);
+    assert_close(max_binding_distance(1e-4) * 1e-4, 30.0 * 0.1);
+}

@@ -1138,7 +1138,8 @@ impl DrawEngine {
                 if on_note {
                     // A note's label takes the size as its ceiling (`getBaseFontSizeUpdate`),
                     // and never goes transparent: its note's ink stands in (`:160-170`).
-                    let ceiling = crate::scene::sticky::normalize_sticky_font_size(size);
+                    let ceiling =
+                        crate::scene::sticky::normalize_sticky_font_size_at(size, element.unit());
                     if element.base_font_size != Some(ceiling) {
                         element.base_font_size = Some(ceiling);
                     }

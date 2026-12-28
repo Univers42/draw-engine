@@ -154,7 +154,19 @@ pub fn elements_in_lasso<'a>(
     path: &[Point],
     mode: LassoMode,
 ) -> Vec<String> {
-    let simplified = simplify_path(path, LASSO_SIMPLIFY_DISTANCE);
+    elements_in_lasso_at(elements, path, mode, 1.0)
+}
+
+/// [`elements_in_lasso`] at a camera past the oracle's range, where the tremor a loop is
+/// cleaned of is `unit` times [`LASSO_SIMPLIFY_DISTANCE`] ([`crate::camera::depth_unit`]):
+/// two world units at 300,000% would clean away the loop.
+pub fn elements_in_lasso_at<'a>(
+    elements: impl Iterator<Item = &'a DrawElement>,
+    path: &[Point],
+    mode: LassoMode,
+    unit: f64,
+) -> Vec<String> {
+    let simplified = simplify_path(path, LASSO_SIMPLIFY_DISTANCE * unit);
     if simplified.len() < 3 {
         return Vec::new();
     }

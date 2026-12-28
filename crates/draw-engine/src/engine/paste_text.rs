@@ -45,6 +45,9 @@ impl DrawEngine {
     /// lines are one paragraph (`App.tsx@1118751f:5053-5062`).
     fn pasted_text_elements(&self, text: &str, at: Point) -> Vec<DrawElement> {
         let max_width = self.pasted_text_width();
+        // The gap is the oracle's for a text at 100%, and these are texts at the scale
+        // every new one takes (`compute_size_scale`): ten units of theirs.
+        let gap = LINE_GAP * self.compute_size_scale().unwrap_or(1.0);
         let mut made: Vec<DrawElement> = Vec::new();
         let mut current_y = at.y;
         // A line's own height, for a blank line to be worth one of. Every pasted line is
@@ -56,14 +59,14 @@ impl DrawEngine {
             let source = pasted_line(line);
             if source.is_empty() {
                 if !previous_blank {
-                    current_y += line_px + LINE_GAP;
+                    current_y += line_px + gap;
                 }
                 previous_blank = true;
                 continue;
             }
             let element = self.pasted_text_element(source, at.x, current_y, max_width);
             line_px = element.height;
-            current_y += line_px + LINE_GAP;
+            current_y += line_px + gap;
             made.push(element);
             previous_blank = false;
         }
@@ -75,7 +78,9 @@ impl DrawEngine {
     /// scene units, and at 2× zoom a viewport twice as wide holds twice as much text.
     fn pasted_text_width(&self) -> f64 {
         let visible = self.width / self.camera.scale;
-        (visible * 0.5).clamp(MIN_PASTE_TEXT_WIDTH, MAX_PASTE_TEXT_WIDTH)
+        // Capped and floored in the units of the text being made, as the gap is.
+        let unit = self.compute_size_scale().unwrap_or(1.0);
+        (visible * 0.5).clamp(MIN_PASTE_TEXT_WIDTH * unit, MAX_PASTE_TEXT_WIDTH * unit)
     }
 
     /// One pasted line, as the engine mints every other text: the next style, a fresh id

@@ -2,8 +2,83 @@ use serde::{Deserialize, Serialize};
 
 use crate::math::clamp;
 
-pub const MIN_ZOOM: f64 = 0.1;
-pub const MAX_ZOOM: f64 = 30.0;
+/// The oracle's zoom range, 10% to 3000% (`MIN_ZOOM`, `MAX_ZOOM`,
+/// `packages/common/src/constants.ts@1118751f:359-360`). Inside it this engine is held to
+/// Excalidraw, constant for constant. It is no longer where the camera stops: see
+/// [`MIN_ZOOM`] and [`depth_unit`].
+pub const ORACLE_MIN_ZOOM: f64 = 0.1;
+pub const ORACLE_MAX_ZOOM: f64 = 30.0;
+
+/// How far out and in the camera goes: ten decades each way of 100%.
+///
+/// **Beyond the oracle, by the owner's decision (2026-12-28):** the depth is meant to be
+/// without end, as a zooming presentation's is. These two are where the arithmetic ends
+/// rather than where the design does. A position on screen is `world * scale + offset` in
+/// `f64`, which holds about 15.9 digits: at `1e10`, something a thousand units from the
+/// origin is still placed to a ten-thousandth of a pixel, and at `1e-10` the screen is
+/// `1e13` units across with a unit to spare. Past that, a pan no longer lands on the
+/// pixel it was asked for. [`precise_zoom`] is the same limit away from the origin.
+pub const MIN_ZOOM: f64 = 1e-10;
+pub const MAX_ZOOM: f64 = 1e10;
+
+/// The length, in world units at `scale`, that stands for one world unit at the nearest
+/// zoom the oracle has.
+///
+/// **The one rule for everything past the oracle's range: the board behaves on screen as
+/// it does at the oracle's limit.** Excalidraw states a good many of its thresholds in
+/// world units — a draft under 2 across is a slip, an arrow reaches a shape 15 away, an
+/// arrow key moves by 1 — and each of those is a number of *pixels* at any zoom the oracle
+/// reaches: at most what it is at 3000%, at least what it is at 10%. Kept as world units
+/// past those, a slip at 300,000% would be 6,000 pixels and nothing could be drawn; at
+/// 0.001% an arrow key would move a ten-thousandth of a pixel. So each is multiplied by
+/// this, which is exactly 1 anywhere the oracle goes — nothing inside its range changes —
+/// and outside it holds the threshold at the pixels it had at the limit.
+/// `tests/ci_depth.rs` is the rule as a test: one session, run at the limit and far past
+/// it, makes one drawing.
+pub fn depth_unit(scale: f64) -> f64 {
+    clamp(scale, ORACLE_MIN_ZOOM, ORACLE_MAX_ZOOM) / scale
+}
+
+/// [`depth_unit`] as the power of ten a **grid** is taken at: what its cells are
+/// multiplied by so that there is still a grid to see and to snap to past the oracle's
+/// range.
+///
+/// A power of ten and not the unit itself, because a grid has to stay one grid: cells
+/// that shrank with every notch of the wheel would leave everything snapped a notch ago
+/// off the lines. In decades each finer grid divides the one before it in ten, so what was
+/// put on a line stays on a line however far in the camera goes. Zoomed in, the cell is
+/// between a tenth and the whole of what it is at 3000%; zoomed out, between what it is at
+/// 10% and ten times that. Exactly 1 anywhere the oracle goes.
+pub fn grid_decade(scale: f64) -> f64 {
+    let unit = depth_unit(scale);
+    // A hair's allowance: `30 / 300_000` is not the float `1e-4`, and a grid that
+    // changed decade either side of a round zoom would flicker there.
+    const HAIR: f64 = 1e-9;
+    if unit < 1.0 {
+        10f64.powf((unit.log10() + HAIR).floor())
+    } else if unit > 1.0 {
+        10f64.powf((unit.log10() - HAIR).ceil())
+    } else {
+        1.0
+    }
+}
+
+/// The closest zoom at which the world point `(wx, wy)` is still placed on screen to
+/// well under a pixel: where `f64` runs out *there*, which is sooner the further the
+/// point is from the origin.
+///
+/// `world * scale` is exact to one part in 2^53. Held to 2^43 it leaves a thousandth of a
+/// pixel, so a wheel notch anchored on a point always puts that point back under the
+/// cursor. Never under the oracle's own limit: a board that Excalidraw can show is shown.
+pub fn precise_zoom(wx: f64, wy: f64) -> f64 {
+    const EXACT: f64 = 8_796_093_022_208.0; // 2^43
+    let far = wx.abs().max(wy.abs());
+    if far > 0.0 && far.is_finite() {
+        (EXACT / far).clamp(ORACLE_MAX_ZOOM, MAX_ZOOM)
+    } else {
+        MAX_ZOOM
+    }
+}
 
 /// One zoom step, as a *proportion* of the current scale: a notch is 10% more picture.
 ///
@@ -64,10 +139,26 @@ fn js_sign(value: f64) -> f64 {
 /// round number — visible as a toolbar reading 99% when the board is plainly at rest.
 /// `+ f64::EPSILON` before rounding is theirs too; it is what makes 1.0000004999 land on
 /// 1 rather than on the float below it.
+///
+/// Six places are six *figures* at 10%, the smallest zoom the oracle has, and that is
+/// what is kept under it: the sixth figure of the scale, whatever its decade. Six fixed
+/// places there would round a notch away — at 0.0005% one notch moves the scale by less
+/// than a millionth, and the wheel would stop for no reason a person could see. At 10%
+/// and over it is the oracle's rounding, digit for digit.
 pub fn normalize_zoom(zoom: f64) -> f64 {
     const PLACES: f64 = 1e6;
+    if zoom.is_nan() {
+        return MIN_ZOOM;
+    }
+    let zoom = clamp(zoom, MIN_ZOOM, MAX_ZOOM);
+    let places = if zoom < ORACLE_MIN_ZOOM {
+        // The decade of 10% has six places; each decade under it has one more.
+        PLACES * 10f64.powf(-(zoom / ORACLE_MIN_ZOOM).log10().floor())
+    } else {
+        PLACES
+    };
     clamp(
-        ((zoom + f64::EPSILON) * PLACES).round() / PLACES,
+        ((zoom + f64::EPSILON) * places).round() / places,
         MIN_ZOOM,
         MAX_ZOOM,
     )
@@ -162,8 +253,15 @@ pub fn zoom_at(camera: Camera, sx: f64, sy: f64, factor: f64) -> Camera {
     zoom_to(camera, sx, sy, camera.scale * factor)
 }
 
+/// The camera at `next_scale` with the world point under `(sx, sy)` left where it is.
+///
+/// Stops at the limits, and — zooming in — where the point it is anchored on can no longer
+/// be placed exactly ([`precise_zoom`]). A camera already past that is not pulled back:
+/// it only goes no deeper.
 pub fn zoom_to(camera: Camera, sx: f64, sy: f64, next_scale: f64) -> Camera {
-    let scale = clamp(next_scale, MIN_ZOOM, MAX_ZOOM);
+    let anchor = screen_to_world(camera, sx, sy);
+    let deepest = precise_zoom(anchor.x, anchor.y).max(camera.scale.min(MAX_ZOOM));
+    let scale = clamp(next_scale, MIN_ZOOM, deepest);
     let ratio = scale / camera.scale;
     Camera {
         scale,
@@ -180,9 +278,17 @@ pub fn pan_by(camera: Camera, dx_screen: f64, dy_screen: f64) -> Camera {
     }
 }
 
+/// The camera that holds `bounds` in a `width` x `height` canvas, `padding` clear all round.
+///
+/// A box with no extent one way is fitted by the other; one with none at all — a single
+/// point — is centred at 100%.
 pub fn fit_bounds(bounds: WorldBounds, width: f64, height: f64, padding: f64) -> Camera {
-    let world_w = (bounds.max_x - bounds.min_x).max(1.0);
-    let world_h = (bounds.max_y - bounds.min_y).max(1.0);
+    let (world_w, world_h) = match (bounds.max_x - bounds.min_x, bounds.max_y - bounds.min_y) {
+        (w, h) if w > 0.0 && h > 0.0 => (w, h),
+        (w, _) if w > 0.0 => (w, f64::MIN_POSITIVE),
+        (_, h) if h > 0.0 => (f64::MIN_POSITIVE, h),
+        _ => (width - padding * 2.0, height - padding * 2.0),
+    };
     let scale = clamp(
         ((width - padding * 2.0) / world_w).min((height - padding * 2.0) / world_h),
         MIN_ZOOM,
@@ -239,13 +345,34 @@ pub fn zoom_to_fit_bounds(
     offsets: Offsets,
     fit: ViewportFit,
 ) -> Camera {
+    zoom_to_fit_bounds_at(bounds, width, height, offsets, fit, 1.0)
+}
+
+/// [`zoom_to_fit_bounds`] for what was made at depth: `natural` is the zoom at which the
+/// content is at its own 100% — 1 for anything the oracle could have made, `1 / size_scale`
+/// for what was drawn far in or out ([`depth_unit`]).
+///
+/// The oracle's two fixed zooms are measured from it. `ScaleDown` comes "in, up to 100%"
+/// on something small, and 100% of a detail drawn at 100,000% is 100,000% — stopped at
+/// the board's 100% it would be fitted to a speck. And the zoom empty bounds land on with
+/// `Contain`, the oracle's limit, is that limit seen from the content's own scale rather
+/// than the edge of the arithmetic.
+pub fn zoom_to_fit_bounds_at(
+    bounds: WorldBounds,
+    width: f64,
+    height: f64,
+    offsets: Offsets,
+    fit: ViewportFit,
+    natural: f64,
+) -> Camera {
     let room_w = width - offsets.left - offsets.right;
     let room_h = height - offsets.top - offsets.bottom;
     let fills =
         (room_w / (bounds.max_x - bounds.min_x)).min(room_h / (bounds.max_y - bounds.min_y));
     let zoom = normalize_zoom(match fit {
-        ViewportFit::ScaleDown => fills.min(1.0),
-        ViewportFit::Contain => fills,
+        ViewportFit::ScaleDown => fills.min(natural),
+        ViewportFit::Contain if fills.is_finite() => fills,
+        ViewportFit::Contain => ORACLE_MAX_ZOOM * natural,
     });
     let center_x = (bounds.min_x + bounds.max_x) / 2.0;
     let center_y = (bounds.min_y + bounds.max_y) / 2.0;

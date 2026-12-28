@@ -147,10 +147,23 @@ pub(crate) fn occludes(element: &DrawElement) -> bool {
 /// Excalidraw's `maxBindingDistance_simple` (`packages/element/src/binding.ts@1118751f:
 /// 133-143`): 15 at zoom 1 and above, growing as the view zooms out — damped, so the reach
 /// stays close to the binding gap — to at most 30.
+///
+/// Past the oracle's range it is what it is at the limit, on screen
+/// ([`crate::camera::depth_unit`]): 15 world units at 300,000% would bind an arrow to
+/// every shape on the board, and 30 at 0.001% to none.
 pub fn max_binding_distance(zoom: f64) -> f64 {
     const BASE: f64 = 15.0;
-    let zoom = if zoom > 0.0 && zoom < 1.0 { zoom } else { 1.0 };
-    (BASE / (zoom * 1.5)).clamp(BASE, BASE * 2.0)
+    let unit = if zoom > 0.0 {
+        crate::camera::depth_unit(zoom)
+    } else {
+        1.0
+    };
+    let zoom = if zoom > 0.0 && zoom < 1.0 {
+        zoom.max(crate::camera::ORACLE_MIN_ZOOM)
+    } else {
+        1.0
+    };
+    (BASE / (zoom * 1.5)).clamp(BASE, BASE * 2.0) * unit
 }
 
 pub fn element_center(element: &DrawElement) -> Point {

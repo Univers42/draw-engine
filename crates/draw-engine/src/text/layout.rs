@@ -97,6 +97,13 @@ pub(crate) fn js_round(value: f64) -> f64 {
     (value + 0.5).floor()
 }
 
+/// [`js_round`] to a whole number of `unit`s: the oracle's rounding for an element whose
+/// unit is not the world's ([`DrawElement::unit`]). Rounding a shape drawn at 100,000%
+/// to whole world units would round all of it away.
+pub(crate) fn round_at(value: f64, unit: f64) -> f64 {
+    js_round(value / unit) * unit
+}
+
 /// A container's box as the oracle reads it: its own unrotated `x`, `y`, `width` and
 /// `height`. A shape drawn right to left can carry negative extents here; the box is the
 /// same one either way. A line or arrow is as wide and tall as its points.
@@ -171,11 +178,12 @@ fn figure_text_inset_fraction(params: &FigureParams, axis_is_width: bool) -> f64
 /// `getContainerCoords`: the top-left corner of the box a label is laid out in.
 pub fn container_coords(container: &DrawElement) -> Point {
     let (x, y, width, height) = container_box(container);
-    let padding = if container.kind == DrawElementType::StickyNote {
-        STICKY_NOTE_PADDING
-    } else {
-        BOUND_TEXT_PADDING
-    };
+    let padding = container.unit()
+        * if container.kind == DrawElementType::StickyNote {
+            STICKY_NOTE_PADDING
+        } else {
+            BOUND_TEXT_PADDING
+        };
     let (mut dx, mut dy) = (padding, padding);
     match container.kind {
         DrawElementType::Ellipse => {
@@ -207,26 +215,31 @@ pub fn bound_text_max_width(container: &DrawElement, font_size: f64) -> f64 {
         return (ARROW_LABEL_WIDTH_FRACTION * width)
             .max(font_size * ARROW_LABEL_FONT_SIZE_TO_MIN_WIDTH_RATIO);
     }
+    // The oracle's constants, in the container's own units (`DrawElement::unit`).
+    let unit = container.unit();
+    let padding = BOUND_TEXT_PADDING * unit;
     match container.kind {
         DrawElementType::Ellipse => {
-            js_round(width / 2.0 * std::f64::consts::SQRT_2) - BOUND_TEXT_PADDING * 2.0
+            round_at(width / 2.0 * std::f64::consts::SQRT_2, unit) - padding * 2.0
         }
-        DrawElementType::Diamond => js_round(width / 2.0) - BOUND_TEXT_PADDING * 2.0,
-        DrawElementType::StickyNote => width - STICKY_NOTE_PADDING * 2.0,
+        DrawElementType::Diamond => round_at(width / 2.0, unit) - padding * 2.0,
+        DrawElementType::StickyNote => width - STICKY_NOTE_PADDING * unit * 2.0,
         DrawElementType::Figure => {
             let params = container.figure.clone().unwrap_or_default();
             let (ix, _) = figure_text_inset(&params, width, height);
-            width - 2.0 * (BOUND_TEXT_PADDING + ix)
+            width - 2.0 * (padding + ix)
         }
-        _ => width - BOUND_TEXT_PADDING * 2.0,
+        _ => width - padding * 2.0,
     }
 }
 
 /// `getBoundTextMaxHeight`: how tall a label may be in `container` before it grows.
 pub fn bound_text_max_height(container: &DrawElement, label_height: f64) -> f64 {
     let (_, _, width, height) = container_box(container);
+    let unit = container.unit();
+    let padding = BOUND_TEXT_PADDING * unit;
     if crate::scene::is_linear_element(container) {
-        return if height - BOUND_TEXT_PADDING * 8.0 * 2.0 <= 0.0 {
+        return if height - padding * 8.0 * 2.0 <= 0.0 {
             label_height
         } else {
             height
@@ -234,17 +247,17 @@ pub fn bound_text_max_height(container: &DrawElement, label_height: f64) -> f64 
     }
     match container.kind {
         DrawElementType::Ellipse => {
-            js_round(height / 2.0 * std::f64::consts::SQRT_2) - BOUND_TEXT_PADDING * 2.0
+            round_at(height / 2.0 * std::f64::consts::SQRT_2, unit) - padding * 2.0
         }
-        DrawElementType::Diamond => js_round(height / 2.0) - BOUND_TEXT_PADDING * 2.0,
+        DrawElementType::Diamond => round_at(height / 2.0, unit) - padding * 2.0,
         // The label's body ends above the date's footer.
-        DrawElementType::StickyNote => (height - STICKY_NOTE_BODY_INSET_Y).max(0.0),
+        DrawElementType::StickyNote => (height - STICKY_NOTE_BODY_INSET_Y * unit).max(0.0),
         DrawElementType::Figure => {
             let params = container.figure.clone().unwrap_or_default();
             let (_, iy) = figure_text_inset(&params, width, height);
-            height - 2.0 * (BOUND_TEXT_PADDING + iy)
+            height - 2.0 * (padding + iy)
         }
-        _ => height - BOUND_TEXT_PADDING * 2.0,
+        _ => height - padding * 2.0,
     }
 }
 
@@ -259,11 +272,24 @@ pub fn container_dimension_for_bound_text(
     figure: Option<&FigureParams>,
     axis_is_width: bool,
 ) -> f64 {
-    let dimension = dimension.ceil();
-    let padding = BOUND_TEXT_PADDING * 2.0;
+    container_dimension_for_bound_text_at(dimension, kind, figure, axis_is_width, 1.0)
+}
+
+/// [`container_dimension_for_bound_text`] for a container whose unit is not the world's
+/// ([`DrawElement::unit`]): the padding is that many of the oracle's, and its rounding up
+/// and to whole units is to whole units of the container's.
+pub fn container_dimension_for_bound_text_at(
+    dimension: f64,
+    kind: DrawElementType,
+    figure: Option<&FigureParams>,
+    axis_is_width: bool,
+    unit: f64,
+) -> f64 {
+    let dimension = (dimension / unit).ceil() * unit;
+    let padding = BOUND_TEXT_PADDING * unit * 2.0;
     match kind {
         DrawElementType::Ellipse => {
-            js_round((dimension + padding) / std::f64::consts::SQRT_2 * 2.0)
+            round_at((dimension + padding) / std::f64::consts::SQRT_2 * 2.0, unit)
         }
         DrawElementType::Arrow | DrawElementType::Line => dimension + padding * 8.0,
         DrawElementType::Diamond => 2.0 * (dimension + padding),
@@ -344,7 +370,7 @@ pub fn bound_text_position(container: &DrawElement, label: &DrawElement) -> Poin
         // up against the body's bottom only once it would overlap
         // (`textElement.ts@1118751f:271-283`).
         VerticalAlign::Middle if sticky => {
-            let padded = container_box(container).3 - STICKY_NOTE_PADDING * 2.0;
+            let padded = container_box(container).3 - STICKY_NOTE_PADDING * container.unit() * 2.0;
             coords.y + ((padded - label.height) / 2.0).min(max_height - label.height)
         }
         VerticalAlign::Middle => coords.y + (max_height / 2.0 - label.height / 2.0),
@@ -414,7 +440,9 @@ pub struct Laid {
 /// [`crate::selection::transform::MIN_FONT_SIZE`], where the oracle's loop may reach 0 and
 /// leave a label nothing can draw.
 pub fn fitting_font_size(label: &DrawElement, container: &DrawElement, measure: &Measure) -> f64 {
-    const MIN: f64 = crate::selection::transform::MIN_FONT_SIZE;
+    // A point, and the least a font may be, in the label's own units.
+    let unit = label.unit();
+    let min = crate::selection::transform::MIN_FONT_SIZE * unit;
     let font = font_of(label);
     let line_height = resolved_line_height(label);
     let drawn = label.text.as_deref().unwrap_or("");
@@ -423,8 +451,8 @@ pub fn fitting_font_size(label: &DrawElement, container: &DrawElement, measure: 
     let wrapped = measure.wrap(drawn, max_width, font);
     let (mut width, mut height) = measure.size(&wrapped, font, line_height);
     let mut size = font.size();
-    while (width > max_width || height > max_height) && size > MIN {
-        size = (size - 1.0).max(MIN);
+    while (width > max_width || height > max_height) && size > min {
+        size = (size - unit).max(min);
         (width, height) = measure.size(drawn, FontKey::new(font.family(), size), line_height);
     }
     size
@@ -490,22 +518,24 @@ pub fn layout_text(text: &DrawElement, container: Option<&DrawElement>, measure:
             grow(
                 &mut target,
                 None,
-                Some(container_dimension_for_bound_text(
+                Some(container_dimension_for_bound_text_at(
                     height,
                     container.kind,
                     container.figure.as_ref(),
                     false,
+                    container.unit(),
                 )),
             );
         }
         if width > max_width {
             grow(
                 &mut target,
-                Some(container_dimension_for_bound_text(
+                Some(container_dimension_for_bound_text_at(
                     width,
                     container.kind,
                     container.figure.as_ref(),
                     true,
+                    container.unit(),
                 )),
                 None,
             );
@@ -645,7 +675,7 @@ pub fn min_text_width(text: &DrawElement, measure: &Measure) -> f64 {
     measure
         .size("", font_of(text), resolved_line_height(text))
         .0
-        + BOUND_TEXT_PADDING * 2.0
+        + BOUND_TEXT_PADDING * text.unit() * 2.0
 }
 
 /// The chars `getApproxMinLineWidth` measures when it has none cached for the font
@@ -673,9 +703,10 @@ pub fn min_container_size(label: &DrawElement, measure: &Measure) -> (f64, f64) 
         .chars()
         .map(|c| metrics.char_width(c))
         .fold(0.0_f64, f64::max);
+    let padding = BOUND_TEXT_PADDING * label.unit() * 2.0;
     (
-        widest + BOUND_TEXT_PADDING * 2.0,
-        font.size() * resolved_line_height(label) + BOUND_TEXT_PADDING * 2.0,
+        widest + padding,
+        font.size() * resolved_line_height(label) + padding,
     )
 }
 
@@ -841,7 +872,50 @@ fn fit_sticky_font(
 /// note grown past its base height only when the text still overflows at the smallest
 /// size, and the label placed in it. An empty note, or a blank label, sits at its base
 /// height with the label at its ceiling.
+///
+/// A note that is not at 100% is laid out as the note it is at 100% and the result scaled
+/// ([`DrawElement::scaled`]): its floor of 75, its padding, the 16 its font may not go
+/// under and the 2 it steps by are the oracle's for a note a hundred and fifty across,
+/// and a note made at 3000% is five.
 pub fn sticky_layout(
+    note: &DrawElement,
+    label: Option<&DrawElement>,
+    opts: &StickyLayoutOpts,
+    measure: &Measure,
+) -> StickyLaid {
+    let unit = note.unit();
+    if unit == 1.0 {
+        return sticky_layout_at_100(note, label, opts, measure);
+    }
+    let at_100 = |element: &DrawElement| {
+        let mut plain = element.scaled(1.0 / unit);
+        plain.size_scale = None;
+        plain
+    };
+    let laid = sticky_layout_at_100(
+        &at_100(note),
+        label.map(at_100).as_ref(),
+        &StickyLayoutOpts {
+            base_height: opts.base_height.map(|height| height / unit),
+            base_font_size: opts.base_font_size.map(|size| size / unit),
+            ..opts.clone()
+        },
+        measure,
+    );
+    let back = |element: DrawElement, scale: Option<f64>| {
+        let mut own = element.scaled(unit);
+        own.size_scale = scale;
+        own
+    };
+    StickyLaid {
+        container: back(laid.container, note.size_scale),
+        text: laid
+            .text
+            .map(|text| back(text, label.and_then(|label| label.size_scale))),
+    }
+}
+
+fn sticky_layout_at_100(
     note: &DrawElement,
     label: Option<&DrawElement>,
     opts: &StickyLayoutOpts,

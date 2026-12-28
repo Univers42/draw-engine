@@ -92,6 +92,12 @@ pub fn normalize_sticky_font_size(font_size: f64) -> f64 {
     font_size.clamp(crate::selection::MIN_FONT_SIZE, STICKY_NOTE_MAX_FONT_SIZE)
 }
 
+/// [`normalize_sticky_font_size`] for a label whose unit is not the world's
+/// ([`DrawElement::unit`]): clamped as the size it is at 100%.
+pub fn normalize_sticky_font_size_at(font_size: f64, unit: f64) -> f64 {
+    normalize_sticky_font_size(font_size / unit) * unit
+}
+
 /// The size a text was given (`getBaseFontSize`): a note's label's ceiling, any other
 /// text's own size. Asks the container, because a label unbound from its note — or bound
 /// to a shape — can carry a stale `base_font_size` that means nothing there.
@@ -498,6 +504,13 @@ pub fn sticky_min_size(font_size: f64, line_height: f64) -> (f64, f64) {
         STICKY_NOTE_MIN_SIZE.max(line + STICKY_NOTE_PADDING * 2.0),
         STICKY_NOTE_MIN_SIZE.max(line + STICKY_NOTE_BODY_INSET_Y),
     )
+}
+
+/// [`sticky_min_size`] for a note whose unit is not the world's ([`DrawElement::unit`]):
+/// the smallest it may be made, as the note it is at 100%.
+pub fn sticky_min_size_at(font_size: f64, line_height: f64, unit: f64) -> (f64, f64) {
+    let (width, height) = sticky_min_size(font_size / unit, line_height);
+    (width * unit, height * unit)
 }
 
 /// The edge a note keeps when its height changes (`VerticalResizeAnchor`).

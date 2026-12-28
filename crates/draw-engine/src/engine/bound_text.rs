@@ -92,10 +92,11 @@ impl DrawEngine {
                     &label.stroke_color
                 },
             );
-            label.base_font_size = Some(crate::scene::sticky::normalize_sticky_font_size(
+            label.base_font_size = Some(crate::scene::sticky::normalize_sticky_font_size_at(
                 label
                     .base_font_size
                     .unwrap_or_else(|| layout::font_size_of(&label)),
+                label.unit(),
             ));
             label.stroke_color.clone_from(&ink);
             container.stroke_color = ink;
@@ -215,28 +216,35 @@ impl DrawEngine {
             return;
         }
         let style = self.get_next_style();
-        let pad = layout::BOUND_TEXT_PADDING;
         let mut containers = Vec::with_capacity(texts.len());
         for text in texts {
+            // The box is the text's own size of thing: its padding and its outline are in
+            // the text's units, and it carries the same scale (`DrawElement::unit`).
+            let unit = text.unit();
+            let pad = layout::BOUND_TEXT_PADDING * unit;
+            let mut style = style.clone();
+            style.stroke_width *= unit;
             let mut container = create_element(
                 DrawElementType::Rectangle,
                 Geometry {
                     x: text.x - pad,
                     y: text.y - pad,
-                    width: layout::container_dimension_for_bound_text(
+                    width: layout::container_dimension_for_bound_text_at(
                         text.width,
                         DrawElementType::Rectangle,
                         None,
                         true,
+                        unit,
                     ),
-                    height: layout::container_dimension_for_bound_text(
+                    height: layout::container_dimension_for_bound_text_at(
                         text.height,
                         DrawElementType::Rectangle,
                         None,
                         false,
+                        unit,
                     ),
                 },
-                style.clone(),
+                style,
                 self.now_ms,
             );
             container.opacity = 100.0;

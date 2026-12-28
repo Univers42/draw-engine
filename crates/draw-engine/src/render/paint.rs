@@ -113,8 +113,12 @@ impl Default for GridSettings {
 impl GridSettings {
     /// The spacing actually used, guarding against a zero or negative size reaching the
     /// renderer as an infinite loop or the snapper as a division by zero.
+    ///
+    /// Any size above nothing is a size: past the oracle's range the engine takes the
+    /// grid at a finer decade (`DrawEngine::grid_here`), and a cell there is well under a
+    /// unit. The oracle's own sizes are whole numbers of units, 1 and up.
     pub fn effective_size(&self) -> f64 {
-        if self.size.is_finite() && self.size >= 1.0 {
+        if self.size.is_finite() && self.size > 0.0 {
             self.size
         } else {
             DEFAULT_GRID_SIZE

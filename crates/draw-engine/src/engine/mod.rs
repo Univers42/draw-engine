@@ -547,15 +547,30 @@ impl DrawEngine {
         self.dynamic_size
     }
 
-    /// The `size_scale` a new element gets: `1/zoom`, clamped to `[0.1, 10]` so every
-    /// scaled width and font size stays inside the contract's limits. `None` with the
-    /// setting off, or at 100%, so an element drawn there is the oracle's, field for field.
+    /// The `size_scale` a new element gets.
+    ///
+    /// With the setting on it is `1/zoom`, at any zoom: what is made looks on screen as it
+    /// would at 100%. With it off it is [`crate::camera::depth_unit`] — nothing anywhere
+    /// the oracle goes, so an element drawn there is the oracle's, field for field, and
+    /// past its range the scale that makes the element look as it would at the oracle's
+    /// limit. Without that, a stroke drawn at 1,000,000% would be twenty thousand pixels
+    /// wide and one drawn at 0.001% a fifty-thousandth of one.
+    ///
+    /// `None` at exactly 1.
     pub(crate) fn compute_size_scale(&self) -> Option<f64> {
-        if !self.dynamic_size {
-            return None;
-        }
-        let scale = (1.0 / self.camera.scale).clamp(0.1, 10.0);
-        (scale != 1.0).then_some(scale)
+        let scale = if self.dynamic_size {
+            1.0 / self.camera.scale
+        } else {
+            self.unit()
+        };
+        (scale != 1.0 && scale.is_finite() && scale > 0.0).then_some(scale)
+    }
+
+    /// One world unit of the oracle's, at this camera: [`crate::camera::depth_unit`]. What
+    /// a threshold a gesture is judged by is multiplied by, so it is the same number of
+    /// pixels past the oracle's range as at its limit. Exactly 1 inside the range.
+    pub(crate) fn unit(&self) -> f64 {
+        crate::camera::depth_unit(self.camera.scale)
     }
 
     /// [`create_element`] at the camera's [`Self::compute_size_scale`]: the width and the
@@ -590,8 +605,19 @@ impl DrawEngine {
     /// Every gesture that positions something goes through this, so turning the grid on
     /// changes drawing, dragging and resizing together rather than only one of them.
     pub(crate) fn snap(&self, point: Point) -> Point {
-        let (x, y) = self.grid.snap_point(point.x, point.y);
+        let (x, y) = self.grid_here().snap_point(point.x, point.y);
         Point { x, y }
+    }
+
+    /// The grid as it stands at this camera: the person's own, with its cell taken at the
+    /// decade there is something to see at ([`crate::camera::grid_decade`]). Theirs exactly
+    /// anywhere the oracle goes. What snaps, what is painted and what an arrow key steps
+    /// by all read this one, so they cannot disagree about where the lines are.
+    pub(crate) fn grid_here(&self) -> GridSettings {
+        GridSettings {
+            size: self.grid.effective_size() * crate::camera::grid_decade(self.camera.scale),
+            ..self.grid
+        }
     }
 
     /// Where a **pointer gesture** lands: the grid, unless Ctrl/Cmd is held.

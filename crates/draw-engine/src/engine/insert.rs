@@ -38,11 +38,14 @@ impl DrawEngine {
         }
         let centre = self.screen_to_world(sx, sy);
         let (width, height) = DEFAULT_SHAPE_SIZE;
+        // Centred as the size it will have: the scale is applied to the box below, about
+        // its corner, so a box centred at the default size landed off the point given.
+        let scale = self.compute_size_scale().unwrap_or(1.0);
         let mut element = self.create_element_with_dynamic_size(
             kind,
             Geometry {
-                x: centre.x - width / 2.0,
-                y: centre.y - height / 2.0,
+                x: centre.x - width * scale / 2.0,
+                y: centre.y - height * scale / 2.0,
                 width,
                 height,
             },

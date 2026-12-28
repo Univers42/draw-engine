@@ -9,6 +9,11 @@ use crate::scene::{
 use crate::text::layout::{self, Laid, Measure};
 use crate::text::{FontKey, TextMetrics};
 
+/// The font sizes a host is asked to measure as they are: the oracle's own range
+/// (`MIN_FONT_SIZE` to its stats panel's 1000). Outside it, see [`DrawEngine::with_measure`].
+const MEASURED_MIN: f64 = 1.0;
+const MEASURED_MAX: f64 = 1000.0;
+
 impl DrawEngine {
     pub fn edit_selected_text(&mut self) -> bool {
         let Some(single) = self.single_selected() else {
@@ -157,7 +162,11 @@ impl DrawEngine {
         geometry: Geometry,
         size_scale: Option<f64>,
     ) -> DrawElement {
-        let style = merge_style(&default_element_style(), &self.next_style);
+        let mut style = merge_style(&default_element_style(), &self.next_style);
+        // Stored multiplied, as every element's is (`docs/reference/dynamic-size.md`): a
+        // text paints no outline, but the width is the key the style panel reads back and
+        // what the text keeps if it is ever given a box.
+        style.stroke_width *= size_scale.unwrap_or(1.0);
         let mut element = create_element(DrawElementType::Text, geometry, style, self.now_ms);
         element.text = Some(String::new());
         element.original_text = Some(String::new());
@@ -251,7 +260,7 @@ impl DrawEngine {
     ) -> crate::camera::Point {
         use crate::camera::Point;
         if self.grid.enabled && self.grid.snap {
-            let size = self.grid.effective_size();
+            let size = self.grid_here().size;
             return Point {
                 x: (world.x / size).floor() * size,
                 y: (world.y / size).floor() * size,
@@ -560,9 +569,26 @@ impl DrawEngine {
     /// the per-size hook standing in for it.
     pub(crate) fn with_measure<T>(&self, body: impl FnOnce(&Measure) -> T) -> T {
         let (line, text) = (self.measure_line, self.measure_text);
-        let line_width = move |line_text: &str, font: FontKey| match line {
-            Some(measure) => measure(line_text, font),
-            None => text(line_text, font.size()).0,
+        let line_width = move |line_text: &str, font: FontKey| {
+            // A text made at depth is stored at a size no browser measures: 0.0002px, or
+            // twenty million. It is measured at the default size and the answer scaled,
+            // which is what a glyph's width is — its size times a number. Any size the
+            // oracle can store is measured as it is, so nothing there moves by a hair.
+            let size = font.size();
+            let (asked, back) = if (MEASURED_MIN..=MEASURED_MAX).contains(&size) {
+                (font, 1.0)
+            } else if size.is_finite() && size > 0.0 {
+                (
+                    FontKey::new(font.family(), super::DEFAULT_FONT_SIZE),
+                    size / super::DEFAULT_FONT_SIZE,
+                )
+            } else {
+                (font, 1.0)
+            };
+            back * match line {
+                Some(measure) => measure(line_text, asked),
+                None => text(line_text, asked.size()).0,
+            }
         };
         body(&Measure {
             cache: &self.text_cache,

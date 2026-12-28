@@ -251,10 +251,30 @@ fn at_one_hundred_percent_the_setting_changes_nothing() {
     );
 }
 
+/// One over the zoom, however far. It was clamped to `[0.1, 10]` while the contract
+/// capped a width at 100 and a font between 1 and 1000; it no longer does, and a clamp
+/// here was the invariant above broken past 1000% and under 10%.
 #[test]
-fn the_scale_is_clamped_so_widths_stay_inside_the_contract() {
+fn the_scale_is_one_over_the_zoom_however_far() {
     let far = drawn(DrawTool::Rectangle, 0.01, true, drag);
-    assert_eq!(far[0].size_scale, Some(10.0));
+    assert_eq!(far[0].size_scale, Some(100.0));
+    let near = drawn(DrawTool::Rectangle, 400.0, true, drag);
+    assert_eq!(near[0].size_scale, Some(1.0 / 400.0));
+    assert_close(near[0].stroke_width * 400.0, far[0].stroke_width / 100.0);
+}
+
+/// With the setting off an element is the oracle's anywhere the oracle goes, and past
+/// its range is made as it would be at the limit: `depth_unit`.
+#[test]
+fn with_the_setting_off_the_scale_begins_where_the_oracle_ends() {
+    for zoom in [0.1, 0.5, 1.0, 7.0, 30.0] {
+        let made = drawn(DrawTool::Rectangle, zoom, false, drag);
+        assert_eq!(made[0].size_scale, None, "at {zoom}");
+    }
+    let deep = drawn(DrawTool::Rectangle, 3000.0, false, drag);
+    assert_close(deep[0].size_scale.expect("a scale past 3000%"), 0.01);
+    let high = drawn(DrawTool::Rectangle, 0.001, false, drag);
+    assert_close(high[0].size_scale.expect("a scale under 10%"), 100.0);
 }
 
 #[test]

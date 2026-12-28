@@ -248,10 +248,13 @@ impl DrawEngine {
             };
             storable_font_size(crate::text::layout::js_round(next)).unwrap_or(size)
         };
+        // Stepped as the size each text has at 100% (`DrawElement::unit`): the rounding
+        // is to a whole point of the text's own, and so are the limits. A text made at
+        // 100,000% is a five-thousandth of a point of the world's.
         let sizes: Vec<f64> = self
             .selected_texts()
             .iter()
-            .map(|text| step(self.user_font_size(text)))
+            .map(|text| step(self.user_font_size(text) / text.unit()))
             .collect();
         let Some(&first) = sizes.first() else {
             return;
@@ -272,7 +275,8 @@ impl DrawEngine {
                 } else {
                     crate::text::layout::font_size_of(text)
                 };
-                set_user_font_size(text, step(from), sticky);
+                let unit = text.unit();
+                set_user_font_size(text, step(from / unit) * unit, sticky);
             },
             true,
         );
@@ -780,7 +784,7 @@ impl DrawEngine {
     /// `setViewport({ fit: "scale-down", animation: { duration: 300 }, offsets: { ui:
     /// true } })` — which the flowchart runs on every press and at its commit and every
     /// Alt+Arrow step (`engine/flowchart.rs`).
-    pub(crate) fn reveal_if_hidden(&mut self, bounds: WorldBounds) {
+    pub(crate) fn reveal_if_hidden(&mut self, bounds: WorldBounds, natural: f64) {
         let offsets = self.room_offsets();
         let top_left = crate::screen_to_world(self.camera, offsets.left, offsets.top);
         let bottom_right = crate::screen_to_world(
@@ -795,12 +799,13 @@ impl DrawEngine {
         {
             return;
         }
-        let target = crate::zoom_to_fit_bounds(
+        let target = crate::zoom_to_fit_bounds_at(
             bounds,
             self.width,
             self.height,
             offsets,
             crate::ViewportFit::ScaleDown,
+            natural,
         );
         self.animate_camera_to(target, CAMERA_REVEAL_MS);
     }
@@ -846,19 +851,31 @@ impl DrawEngine {
         } else {
             Vec::new()
         };
-        let bounds = if selected.is_empty() {
-            crate::scene::scene_outline_bounds(self.scene.iter_ordered())
+        let (bounds, natural) = if selected.is_empty() {
+            (
+                crate::scene::scene_outline_bounds(self.scene.iter_ordered()),
+                natural_zoom(self.scene.iter_ordered()),
+            )
         } else {
-            crate::scene::scene_outline_bounds(selected.iter())
-        }
-        .unwrap_or(WorldBounds {
+            (
+                crate::scene::scene_outline_bounds(selected.iter()),
+                natural_zoom(selected.iter()),
+            )
+        };
+        let bounds = bounds.unwrap_or(WorldBounds {
             min_x: 0.0,
             min_y: 0.0,
             max_x: 0.0,
             max_y: 0.0,
         });
-        let target =
-            crate::zoom_to_fit_bounds(bounds, self.width, self.height, self.room_offsets(), fit);
+        let target = crate::zoom_to_fit_bounds_at(
+            bounds,
+            self.width,
+            self.height,
+            self.room_offsets(),
+            fit,
+            natural,
+        );
         self.animate_camera_to(target, CAMERA_ZOOM_MS);
     }
 
@@ -911,8 +928,27 @@ impl DrawEngine {
 /// ceiling its fit shrinks below, clamped; any other text as its size.
 pub(super) fn set_user_font_size(text: &mut DrawElement, size: f64, sticky: bool) {
     if sticky {
-        text.base_font_size = Some(crate::scene::sticky::normalize_sticky_font_size(size));
+        text.base_font_size = Some(crate::scene::sticky::normalize_sticky_font_size_at(
+            size,
+            text.unit(),
+        ));
     } else {
         text.font_size = Some(size);
+    }
+}
+
+/// The zoom at which `elements` are at their own 100%: 1 for anything the oracle could
+/// have made, and for what was made at depth, one over the largest of their units — the
+/// zoom at which the biggest-made thing among them is as it was drawn. What a fit that
+/// comes "in, up to 100%" stops at ([`crate::zoom_to_fit_bounds_at`]).
+pub(crate) fn natural_zoom<'a>(elements: impl Iterator<Item = &'a DrawElement>) -> f64 {
+    let largest = elements
+        .filter(|element| !element.is_deleted)
+        .map(DrawElement::unit)
+        .fold(0.0, f64::max);
+    if largest > 0.0 {
+        1.0 / largest
+    } else {
+        1.0
     }
 }
