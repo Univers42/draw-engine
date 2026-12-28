@@ -30,9 +30,10 @@ pub use edit::{
 };
 pub use engine::EditOutcome;
 pub use engine::{
-    ConvertTo, DrawEngine, EmbedFrame, EngineEvents, FrameRenameRequest, HoverCursor, LinearType,
-    LinkDirection, NoopPainter, Notice, PaintView, Painter, Peer, PeerMark, TextEditLayout,
-    TextEditRequest, TextEditSession,
+    ConvertTo, DrawEngine, EmbedFrame, EngineEvents, EraserMode, FrameRenameRequest, HoverCursor,
+    LinearType, LinkDirection, NoopPainter, Notice, PaintView, Painter, Peer, PeerMark,
+    TextEditLayout, TextEditRequest, TextEditSession, ERASER_SIZE_DEFAULT, ERASER_SIZE_MAX,
+    ERASER_SIZE_MIN,
 };
 pub use engine::{
     EnterFacts, OnionGhost, SceneFacts, ScenePlan, CEL_GAP, CEL_HOLD_MS, ONION_OPACITY,

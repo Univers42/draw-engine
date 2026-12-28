@@ -99,6 +99,7 @@ impl DrawEngine {
     /// outline a few units off an intersection lights whatever that intersection is over, and
     /// near the tolerance's edge it lights **nothing** at all.
     pub fn hover_pointer(&mut self, sx: f64, sy: f64) {
+        self.track_pointer(sx, sy);
         if self.tool != DrawTool::Arrow || self.interaction.is_some() || self.multi_linear.is_some()
         {
             return;
@@ -140,8 +141,10 @@ impl DrawEngine {
         self.bind_drag_origin = None;
     }
 
-    /// The pointer left the canvas: whatever [`Self::hover_pointer`] lit goes out.
+    /// The pointer left the canvas: whatever [`Self::hover_pointer`] lit goes out, and
+    /// so does the eraser's ring.
     pub fn end_hover(&mut self) {
+        self.forget_pointer();
         if self.interaction.is_some() || self.multi_linear.is_some() {
             return;
         }

@@ -113,6 +113,15 @@ export const SECONDARY_PAN_ENDS: SecondaryPanEnd[] = ["none", "drag", "menu"];
 export type VerticalAlign = "top" | "middle" | "bottom";
 export const VERTICAL_ALIGNS: VerticalAlign[] = ["top", "middle", "bottom"];
 
+/**
+ * What a sweep of the eraser does. `object` takes every element it touches, whole — the
+ * oracle's eraser, and the default. `cut` takes only what is under the ring and leaves
+ * the rest as pieces. `trim` takes the stretch of a stroke between the crossings either
+ * side of where it was touched.
+ */
+export type EraserMode = "object" | "cut" | "trim";
+export const ERASER_MODES: EraserMode[] = ["object", "cut", "trim"];
+
 export type DrawTool =
   | "select"
   /** Free-form selection: draw a loop, take what it encloses. */
@@ -822,6 +831,18 @@ export interface DebugSnapshot {
     objectsSnap: boolean;
     /** What the eraser sweep in progress has marked, sorted. Empty between sweeps. */
     markedForErasure: string[];
+    /** How wide the eraser is: a diameter in screen pixels. */
+    eraserSize: number;
+    eraserMode: EraserMode;
+    /**
+     * What the cut in progress has left of each element it touched: how many pieces, and
+     * how many points between them. Empty between sweeps, and in object mode.
+     */
+    cutPreview: Array<{ id: string; pieces: number; points: number }>;
+    /** How many times the sweep in progress could not carve an area and left it as it was. */
+    carvesRefused: number;
+    /** The eraser's ring as painted, `[x, y, radius]` in screen pixels; null when there is none. */
+    eraserRing: [number, number, number] | null;
   };
   rendering: {
     frames: number;

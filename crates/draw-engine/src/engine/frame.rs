@@ -132,6 +132,9 @@ pub struct PaintView<'a> {
     pub peer_marks: Vec<PeerMark<'a>>,
     /// What peers are doing right now, by id: painted in place of the scene's element.
     pub previews: std::collections::HashMap<&'a str, &'a DrawElement>,
+    /// The eraser's ring: its centre and radius, both in **screen** pixels. `None` unless
+    /// the eraser is the tool and the pointer is on the canvas. See `eraser.rs`.
+    pub eraser_ring: Option<(crate::camera::Point, f64)>,
 }
 
 impl<'a> PaintView<'a> {
@@ -176,7 +179,7 @@ fn no_reveal() -> &'static std::collections::HashMap<String, crate::scene::playb
 
 /// Strips a view of everything that is the editor over the drawing rather than the
 /// drawing: no selection, no handles, no marquee, no guides, no peers, no laser, no
-/// previews. An export is a picture of the drawing, so a host that wants one asks for it
+/// previews, no eraser ring. An export is a picture of the drawing, so a host that wants one asks for it
 /// and does not get to pick which of these to leave in.
 fn without_editor_chrome(view: &mut PaintView<'_>) {
     view.selected = Vec::new();
@@ -197,6 +200,7 @@ fn without_editor_chrome(view: &mut PaintView<'_>) {
     view.binding_highlight = None;
     view.binding_midpoint = None;
     view.erasing = no_marks();
+    view.eraser_ring = None;
     view.reveal = no_reveal();
     view.onion = std::collections::HashMap::new();
 }
@@ -493,21 +497,40 @@ impl DrawEngine {
         // What peers are doing right now, painted in place of what is committed: a shape
         // moves on every screen while it is being moved. See `peers.rs`.
         let previews = self.previews();
-        let mut elements: Vec<&DrawElement> = self
-            .scene
-            .iter_ordered()
-            .map(|element| {
-                previews
-                    .get(element.id.as_str())
-                    .copied()
-                    .unwrap_or(element)
-            })
-            .filter(|element| {
-                !element.is_deleted
-                    && editing != Some(element.id.as_str())
-                    && crate::render::bounds::intersects_viewport(element, &visible)
-            })
-            .collect();
+        let cutting = !self.cutting.is_empty();
+        let mut elements: Vec<&DrawElement> = Vec::new();
+        for element in self.scene.iter_ordered() {
+            if cutting {
+                // What the eraser is cutting is painted as the pieces left of it, in its
+                // place in the stack: the document is not touched until the release, and
+                // this is the only place the cut shows before then (`cut.rs`). A label
+                // goes with an arrow the sweep has taken whole.
+                if let Some(pieces) = self.cutting.preview_of(&element.id) {
+                    elements.extend(pieces.iter().filter(|piece| {
+                        crate::render::bounds::intersects_viewport(piece, &visible)
+                    }));
+                    continue;
+                }
+                let container_gone = element
+                    .container_id
+                    .as_deref()
+                    .and_then(|container| self.cutting.preview_of(container))
+                    .is_some_and(<[DrawElement]>::is_empty);
+                if container_gone {
+                    continue;
+                }
+            }
+            let element = previews
+                .get(element.id.as_str())
+                .copied()
+                .unwrap_or(element);
+            if !element.is_deleted
+                && editing != Some(element.id.as_str())
+                && crate::render::bounds::intersects_viewport(element, &visible)
+            {
+                elements.push(element);
+            }
+        }
         // What a peer is drawing that is not in the scene yet goes on top, where it will be.
         for peer in self.peers() {
             for element in &peer.preview {
@@ -597,6 +620,7 @@ impl DrawEngine {
             active_radius_handle,
             peer_marks,
             previews,
+            eraser_ring: self.eraser_ring(),
         }
     }
 

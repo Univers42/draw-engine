@@ -68,6 +68,7 @@ impl DrawEngine {
         }
         self.peers = peers;
         self.held = held;
+        self.release_held_cuts();
 
         // A style preview — the opacity slider mid-drag — changes elements with no gesture
         // in progress, and its release commits them. What someone else takes of it is

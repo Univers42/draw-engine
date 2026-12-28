@@ -1,5 +1,6 @@
 pub mod binding;
 pub mod bucket_fill;
+pub mod clip;
 pub mod elbow;
 pub mod element;
 pub mod embed;
@@ -8,8 +9,10 @@ pub mod frame;
 pub mod geometry;
 pub mod image;
 pub mod outline_distance;
+pub mod path_cut;
 pub mod playback;
 pub mod recognize;
+pub mod shape_path;
 pub mod sticky;
 pub mod store;
 

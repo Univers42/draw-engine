@@ -1305,7 +1305,7 @@ fn simplify_ring(ring: &[Point], options: &BucketFillOptions, budget: usize) -> 
 /// bridge back along the same line. The doubled bridge cancels under the even-odd rule the
 /// renderer fills with, so the hole's interior stays unpainted while the result is still a
 /// single closed polygon — which is what lets a fill with holes be one ordinary element.
-fn splice_hole_into_ring(ring: &[Point], hole: &[Point]) -> Vec<Point> {
+pub(crate) fn splice_hole_into_ring(ring: &[Point], hole: &[Point]) -> Vec<Point> {
     // Opposite winding. Even-odd does not care, but this keeps the path correct under the
     // non-zero rule too, which is what an SVG export may well use.
     let oriented: Vec<Point> =

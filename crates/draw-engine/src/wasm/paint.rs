@@ -1481,7 +1481,7 @@ impl Painter for CanvasPainter<'_> {
                 view.selected.len() + view.peer_marks.len() + view.flowchart_pending.len(),
                 view.marquee.is_some(),
                 view.lasso.len(),
-                view.laser.len() + view.peer_lasers.len(),
+                view.laser.len() + view.peer_lasers.len() + usize::from(view.eraser_ring.is_some()),
                 view.snap_guides.len(),
                 view.binding_highlight.is_some(),
                 view.linear_handles.len(),
@@ -1567,7 +1567,32 @@ impl Painter for CanvasPainter<'_> {
         // Last, so the beam is over the selection chrome as well as the drawing. It is
         // pointing at the board, so nothing on the board should cover it.
         paint_laser(ctx, view);
+        paint_eraser_ring(ctx, view);
     }
+}
+
+/// The eraser's ring: a circle at the pointer as wide as the eraser reaches.
+///
+/// Its centre and radius arrive in screen pixels and are drawn as given — the radius is
+/// the number the sweep tests with, so what is inside the ring is what goes. Two strokes,
+/// a light one under a dark one, because the ring crosses whatever is on the board and
+/// one colour disappears against half of it. The dark line sits on the last pixel inside
+/// the reach, so its outer edge is where the eraser stops.
+fn paint_eraser_ring(ctx: &CanvasRenderingContext2d, view: &PaintView) {
+    let Some((at, radius)) = view.eraser_ring else {
+        return;
+    };
+    let radius = (radius - 0.5).max(0.5);
+    ctx.save();
+    let _ = ctx.set_line_dash(&dash_js(None));
+    for (color, width) in [("rgba(255,255,255,0.85)", 3.0), ("rgba(0,0,0,0.75)", 1.0)] {
+        set_stroke(ctx, color);
+        ctx.set_line_width(width);
+        ctx.begin_path();
+        let _ = ctx.arc(at.x, at.y, radius, 0.0, std::f64::consts::TAU);
+        ctx.stroke();
+    }
+    ctx.restore();
 }
 
 /// The flowchart cluster previewed while Ctrl/Cmd is held, faded as Excalidraw paints its

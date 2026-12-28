@@ -29,6 +29,13 @@ impl DrawEngine {
     /// label grows.
     fn live_ids(&self) -> HashSet<String> {
         let mut ids = self.local_live_ids();
+        // What the eraser is cutting is drawn as its pieces, which change with every
+        // move — so it is live. Here and not in `local_live_ids`: the cut is in no
+        // element until the release, and there is nothing of it to send a peer.
+        for id in self.cutting.ids() {
+            ids.insert(id.clone());
+            ids.extend(self.scene.get(id).and_then(|cut| cut.bound_text_id.clone()));
+        }
         for id in self.previewed_ids() {
             ids.insert(id.clone());
             let line = self

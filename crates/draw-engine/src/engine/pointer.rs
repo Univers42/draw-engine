@@ -12,6 +12,7 @@ impl DrawEngine {
         // What the press selects is settled on the release, as the oracle captures at
         // pointer-up (`App.tsx@1118751f:12451-12464`): see `stamp.rs`.
         self.pointer_open = true;
+        self.track_pointer(sx, sy);
         self.begin_pointer_step(sx, sy, additive, duplicate);
         self.refresh_live();
     }
@@ -51,12 +52,21 @@ impl DrawEngine {
             DrawTool::Eraser => {
                 let at = self.screen_to_world(sx, sy);
                 self.clear_erasing();
-                self.interaction = Some(Interaction::Erase { last: at });
-                // The press marks what is under it whatever Alt says — a click erases
-                // it, Alt held or not, as Excalidraw's pointer-up does. Alt then governs
-                // the moves.
-                self.alt_held = false;
-                self.mark_along(at, at);
+                self.clear_cutting();
+                let mode = self.eraser_mode();
+                self.interaction = Some(Interaction::Erase { last: at, mode });
+                match mode {
+                    // A click is a dab: it takes what is under the ring.
+                    super::EraserMode::Cut => self.cut_along(at, at),
+                    super::EraserMode::Trim => self.trim_along(at, at),
+                    super::EraserMode::Object => {
+                        // The press marks what is under it whatever Alt says — a click
+                        // erases it, Alt held or not, as Excalidraw's pointer-up does.
+                        // Alt then governs the moves.
+                        self.alt_held = false;
+                        self.mark_along(at, at);
+                    }
+                }
                 self.alt_held = duplicate;
             }
             // A freedraw press is the **raw** pointer, and is the one place the oracle

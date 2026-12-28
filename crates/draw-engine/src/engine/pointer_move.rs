@@ -14,6 +14,7 @@ impl DrawEngine {
     /// `invert_snap` is the host's Ctrl/Cmd: it flips object snapping for this move, on
     /// when it is off and off when it is on, exactly as Excalidraw's `isSnappingEnabled`.
     pub fn move_pointer(&mut self, sx: f64, sy: f64, square: bool, invert_snap: bool) {
+        self.track_pointer(sx, sy);
         self.move_pointer_step(sx, sy, square, invert_snap);
         self.refresh_live();
     }
@@ -227,10 +228,14 @@ impl DrawEngine {
                 }
                 Some(it)
             }
-            Interaction::Erase { last } => {
+            Interaction::Erase { last, mode } => {
                 let at = self.screen_to_world(sx, sy);
-                self.mark_along(last, at);
-                Some(Interaction::Erase { last: at })
+                match mode {
+                    super::EraserMode::Cut => self.cut_along(last, at),
+                    super::EraserMode::Trim => self.trim_along(last, at),
+                    super::EraserMode::Object => self.mark_along(last, at),
+                }
+                Some(Interaction::Erase { last: at, mode })
             }
             Interaction::Pan { last_x, last_y } => {
                 self.pan_by(sx - last_x, sy - last_y);
