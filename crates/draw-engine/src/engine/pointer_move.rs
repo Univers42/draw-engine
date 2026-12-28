@@ -1123,7 +1123,7 @@ impl DrawEngine {
         };
         let (origin_width, origin_height) = (origin.width.abs(), origin.height.abs());
         let aspect = (proportional && origin_width > 0.0 && origin_height > 0.0)
-            .then(|| origin_width / origin_height);
+            .then_some(origin_width / origin_height);
         let min_size = match aspect {
             Some(_) => {
                 let scale = (min_width / origin_width).max(min_height / origin_height);
