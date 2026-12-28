@@ -479,7 +479,9 @@ impl WasmEngine {
         super::forget_measure_font();
         {
             let mut state = self.cell.borrow_mut();
-            super::paint::forget_font(&state.ctx);
+            if let Some(surface) = state.surface.as_ref() {
+                super::paint::forget_font(&surface.ctx);
+            }
             state.engine.fonts_loaded();
         }
         self.flush();
@@ -609,8 +611,8 @@ impl WasmEngine {
                 path_cache_hits: path_hits,
                 path_cache_misses: path_misses,
                 path_cache_len: crate::wasm::paint::path_cache_len(),
-                canvas_width: cell.canvas.width(),
-                canvas_height: cell.canvas.height(),
+                canvas_width: cell.surface.as_ref().map_or(0, |s| s.canvas.width()),
+                canvas_height: cell.surface.as_ref().map_or(0, |s| s.canvas.height()),
                 dirty: cell.engine.needs_frame(),
             },
         };

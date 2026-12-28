@@ -778,8 +778,7 @@ fn build_faces(raw_segments: &[SourceSegment], options: &BucketFillOptions) -> O
     // Each node tests only the segments in its own cell: the eps-inflated insertion above
     // guarantees any segment within `eps` of the node is there. No nodes are created in
     // this pass, so the grid stays complete throughout it.
-    for n in 0..store.nodes.len() {
-        let q = store.nodes[n];
+    for (n, &q) in store.nodes.iter().enumerate() {
         let key = (
             (q.x / seg_cell_size).floor() as i64,
             (q.y / seg_cell_size).floor() as i64,

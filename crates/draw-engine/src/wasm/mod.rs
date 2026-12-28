@@ -118,12 +118,21 @@ impl FrameLog {
     }
 }
 
+/// The canvas the host handed over, and its 2D context.
+///
+/// One value because they are given back together: `destroy` drops both, and nothing
+/// paints after that.
+pub(crate) struct Surface {
+    pub(crate) canvas: HtmlCanvasElement,
+    pub(crate) ctx: CanvasRenderingContext2d,
+}
+
 pub(crate) struct EngineCell {
     pub stats: PaintStats,
     pub frames: FrameLog,
     pub(crate) engine: DrawEngine,
-    pub(crate) canvas: HtmlCanvasElement,
-    pub(crate) ctx: CanvasRenderingContext2d,
+    /// `None` once the engine is destroyed.
+    pub(crate) surface: Option<Surface>,
     pub(crate) raf: Option<i32>,
     pub(crate) on_camera: Option<js_sys::Function>,
     pub(crate) on_tool: Option<js_sys::Function>,
@@ -213,8 +222,7 @@ impl WasmEngine {
             stats: PaintStats::default(),
             frames: FrameLog::default(),
             engine,
-            canvas,
-            ctx,
+            surface: Some(Surface { canvas, ctx }),
             raf: None,
             on_camera: None,
             on_tool: None,
@@ -271,16 +279,38 @@ impl WasmEngine {
         self.cell.borrow_mut().on_notice = cb;
     }
 
+    /// Stops the engine and gives back what the host handed it: the canvas, its context
+    /// and the seven callbacks.
+    ///
+    /// Two things used to keep a destroyed engine alive for the life of the page, and with
+    /// it the whole DOM tree the host had mounted around the canvas. Thirty mount/destroy
+    /// cycles of one host kept 25 000 nodes (Univers42/draw-engine#9).
+    ///
+    /// - The pending frame was cancelled. Its callback is a `Closure::once_into_js` that
+    ///   owns a strong handle on this cell, and such a closure is freed only by being
+    ///   called. So the frame is left to run: it finds the engine disposed, paints nothing,
+    ///   asks for no other frame, and is freed.
+    /// - The canvas and the callbacks sit in wasm-bindgen's reference table, which the
+    ///   garbage collector treats as a root. They lead back to the host, and the host holds
+    ///   this object's JS wrapper, so the wrapper was never collected and never freed the
+    ///   cell. Dropping them here breaks that cycle.
+    ///
+    /// What is left, the scene, goes when the wrapper is collected or the host calls
+    /// `free()`. A call made after this one still answers from that scene.
     pub fn destroy(&self) {
         let mut cell = self.cell.borrow_mut();
         cell.engine.destroy();
-        if let Some(id) = cell.raf.take() {
-            if let Some(window) = web_sys::window() {
-                let _ = window.cancel_animation_frame(id);
-            }
+        if let Some(surface) = cell.surface.take() {
+            surface.canvas.set_width(0);
+            surface.canvas.set_height(0);
         }
-        cell.canvas.set_width(0);
-        cell.canvas.set_height(0);
+        cell.on_camera = None;
+        cell.on_tool = None;
+        cell.on_selection = None;
+        cell.on_text = None;
+        cell.on_frame_rename = None;
+        cell.on_scene = None;
+        cell.on_notice = None;
     }
 }
 
@@ -386,21 +416,25 @@ fn paint_frame(cell: &Rc<RefCell<EngineCell>>) {
     if cell.engine.is_disposed() {
         return;
     }
+    let cell = &mut *cell;
+    let Some(surface) = cell.surface.as_ref() else {
+        return;
+    };
     let started = now_ms();
     cell.engine.set_now(now_ms());
     let view = cell.engine.paint_view();
     let dpr = view.dpr;
     let bw = (view.width * dpr).round().max(1.0) as u32;
     let bh = (view.height * dpr).round().max(1.0) as u32;
-    if cell.canvas.width() != bw {
-        cell.canvas.set_width(bw);
+    if surface.canvas.width() != bw {
+        surface.canvas.set_width(bw);
     }
-    if cell.canvas.height() != bh {
-        cell.canvas.set_height(bh);
+    if surface.canvas.height() != bh {
+        surface.canvas.set_height(bh);
     }
     let built = now_ms();
     let visible = view.elements.len();
-    CanvasPainter { ctx: &cell.ctx }.paint(&view);
+    CanvasPainter { ctx: &surface.ctx }.paint(&view);
     let painted = now_ms();
     drop(view);
 
