@@ -126,20 +126,30 @@ impl SceneTiming {
     }
 }
 
+// The pace. **Measured, not chosen**: the timings of the series this is modelled on, read
+// off one of its episodes at five frames a second (`docs/reference/playback.md` › "The
+// pace"). A drawing there is on the page in a fifth to a half of a second, a keyword is
+// written in under half of one, and a tableau is built in a second or two and then held.
+// The first numbers here were a guess at "drawn by hand" — a stroke at 700 units a second,
+// a shape in 0.7 s, a letter every 45 ms — and a scene spent five sixths of its time being
+// built. That is the wrong way round.
+
 /// The pause between one element arriving and the next beginning.
-pub const CUE_GAP_MS: f64 = 120.0;
+pub const CUE_GAP_MS: f64 = 90.0;
 /// A shape's outline and fill, traced.
-pub const SHAPE_DRAW_MS: f64 = 700.0;
+pub const SHAPE_DRAW_MS: f64 = 450.0;
 /// A stroke, a line or an arrow: this long for each world unit of its length…
-pub const DRAW_MS_PER_UNIT: f64 = 1.4;
+pub const DRAW_MS_PER_UNIT: f64 = 0.6;
 /// …and never quicker than this, so a dot is still seen being made…
-pub const MIN_DRAW_MS: f64 = 300.0;
+pub const MIN_DRAW_MS: f64 = 150.0;
 /// …nor slower than this, so a long scribble does not hold the scene up.
-pub const MAX_DRAW_MS: f64 = 2400.0;
+pub const MAX_DRAW_MS: f64 = 1200.0;
 /// A text, for each character.
-pub const TEXT_MS_PER_CHAR: f64 = 45.0;
-pub const FADE_MS: f64 = 450.0;
-pub const POP_MS: f64 = 350.0;
+pub const TEXT_MS_PER_CHAR: f64 = 30.0;
+/// A group, the whole of it: a figure of twenty strokes is one drawing, not twenty.
+pub const GROUP_DRAW_MS: f64 = 450.0;
+pub const FADE_MS: f64 = 350.0;
+pub const POP_MS: f64 = 280.0;
 pub const SLOW_FACTOR: f64 = 1.8;
 pub const FAST_FACTOR: f64 = 0.5;
 /// How long a finished scene stays, when its frame says nothing.
@@ -199,6 +209,14 @@ fn draw_ms(element: &DrawElement) -> f64 {
     }
 }
 
+fn speed_factor(speed: EnterSpeed) -> f64 {
+    match speed {
+        EnterSpeed::Slow => SLOW_FACTOR,
+        EnterSpeed::Normal => 1.0,
+        EnterSpeed::Fast => FAST_FACTOR,
+    }
+}
+
 fn entrance_ms(element: &DrawElement, entrance: &Entrance) -> f64 {
     let base = match entrance.kind() {
         EnterKind::None => return 0.0,
@@ -206,11 +224,15 @@ fn entrance_ms(element: &DrawElement, entrance: &Entrance) -> f64 {
         EnterKind::Pop => POP_MS,
         EnterKind::Draw => draw_ms(element),
     };
-    base * match entrance.speed() {
-        EnterSpeed::Slow => SLOW_FACTOR,
-        EnterSpeed::Normal => 1.0,
-        EnterSpeed::Fast => FAST_FACTOR,
-    }
+    base * speed_factor(entrance.speed())
+}
+
+/// Whether `label` has anything to write.
+fn has_words(label: &DrawElement) -> bool {
+    label
+        .text
+        .as_deref()
+        .is_some_and(|text| !text.trim().is_empty())
 }
 
 /// The timeline of the scene `frame_id`: a cue for each live child, in the order
@@ -242,29 +264,49 @@ pub fn scene_cues<'a>(ordered: impl Iterator<Item = &'a DrawElement>, frame_id: 
     }
     let default = Entrance::default();
     let mut cues: Vec<Cue> = Vec::with_capacity(children.len());
-    // When the next element that waits its turn begins, and when the last one that did began.
+    // When the next entrance that waits its turn begins, and when the last one that did began.
     let mut next_start = 0.0_f64;
     let mut previous_start = 0.0_f64;
-    let mut labels: Vec<Cue> = Vec::new();
-    for element in children
-        .iter()
-        .filter(|element| element.container_id.is_none())
-    {
-        let entrance = element.enter.as_ref().unwrap_or(&default);
-        let duration = entrance_ms(element, entrance);
-        let kind = entrance.kind();
-        let label = children
+    let label_of = |element: &DrawElement| {
+        children
             .iter()
-            .find(|label| label.container_id.as_deref() == Some(element.id.as_str()));
-        if kind == EnterKind::None {
-            for id in std::iter::once(&element.id).chain(label.map(|label| &label.id)) {
-                cues.push(Cue {
-                    id: id.clone(),
-                    start: 0.0,
-                    end: 0.0,
-                    kind,
-                });
+            .copied()
+            .find(|label| label.container_id.as_deref() == Some(element.id.as_str()))
+    };
+    // An entrance is one element, or one **group**: a run of children that share their
+    // outermost group. A drawing is many strokes and arrives as one thing — the first
+    // member says how (its kind, its speed, whether it waits), and the rest follow it.
+    let own: Vec<&DrawElement> = children
+        .iter()
+        .copied()
+        .filter(|element| element.container_id.is_none())
+        .collect();
+    let mut at = 0;
+    while at < own.len() {
+        let group = own[at].group_ids.last();
+        let mut end_of_unit = at + 1;
+        if group.is_some() {
+            while end_of_unit < own.len() && own[end_of_unit].group_ids.last() == group {
+                end_of_unit += 1;
             }
+        }
+        let unit = &own[at..end_of_unit];
+        at = end_of_unit;
+
+        let entrance = unit[0].enter.as_ref().unwrap_or(&default);
+        let kind = entrance.kind();
+        // Every member with its label behind it: a label is written once its shape is
+        // drawn, as a text on its own is — a speech bubble, then what is said in it.
+        let members = unit
+            .iter()
+            .flat_map(|element| std::iter::once(*element).chain(label_of(element)));
+        if kind == EnterKind::None {
+            cues.extend(members.map(|element| Cue {
+                id: element.id.clone(),
+                start: 0.0,
+                end: 0.0,
+                kind,
+            }));
             continue;
         }
         let start = if entrance.with() {
@@ -272,46 +314,54 @@ pub fn scene_cues<'a>(ordered: impl Iterator<Item = &'a DrawElement>, frame_id: 
         } else {
             next_start
         };
-        let end = start + duration;
-        cues.push(Cue {
-            id: element.id.clone(),
-            start,
-            end,
-            kind,
-        });
-        // A label is **written**: letter by letter once its shape is drawn, as a text on
-        // its own is — a speech bubble, then what is said in it. It used to fade in under
-        // the end of the outline, which is the one thing a hand never does. Under a shape
-        // that fades or pops in there is nothing to write after: it does as its shape does.
-        let mut done = end;
-        if let Some(label) = label {
-            let written = kind == EnterKind::Draw
-                && label
-                    .text
-                    .as_deref()
-                    .is_some_and(|text| !text.trim().is_empty());
-            let cue = if written {
-                Cue {
-                    id: label.id.clone(),
-                    start: end,
-                    end: end + entrance_ms(label, entrance),
-                    kind: EnterKind::Draw,
-                }
+        let done = if kind == EnterKind::Draw {
+            // One after another, end to end. A label with nothing to write takes no time.
+            let timed: Vec<(&DrawElement, f64)> = members
+                .map(|element| {
+                    let silent = element.container_id.is_some() && !has_words(element);
+                    let ms = if silent {
+                        0.0
+                    } else {
+                        entrance_ms(element, entrance)
+                    };
+                    (element, ms)
+                })
+                .collect();
+            let total: f64 = timed.iter().map(|(_, ms)| ms).sum();
+            // A group has one short entrance for the whole of it, and is never slower
+            // than its members one after another would be.
+            let whole = if unit.len() > 1 {
+                total.min(GROUP_DRAW_MS * speed_factor(entrance.speed()))
             } else {
-                Cue {
-                    id: label.id.clone(),
-                    start,
+                total
+            };
+            let scale = if total > 0.0 { whole / total } else { 0.0 };
+            let mut clock = start;
+            for (element, ms) in timed {
+                let end = clock + ms * scale;
+                cues.push(Cue {
+                    id: element.id.clone(),
+                    start: clock,
                     end,
                     kind,
-                }
-            };
-            done = cue.end;
-            labels.push(cue);
-        }
+                });
+                clock = end;
+            }
+            clock
+        } else {
+            // Faded or popped: all of it over the same moment, labels with their shapes.
+            let end = start + entrance_ms(unit[0], entrance);
+            cues.extend(members.map(|element| Cue {
+                id: element.id.clone(),
+                start,
+                end,
+                kind,
+            }));
+            end
+        };
         previous_start = start;
         next_start = next_start.max(done + CUE_GAP_MS);
     }
-    cues.extend(labels);
     cues
 }
 

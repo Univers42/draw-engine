@@ -541,3 +541,129 @@ fn a_mixed_selection_reads_as_mixed_and_a_frame_reads_as_a_scene() {
         Some(DEFAULT_HOLD_MS as u32)
     );
 }
+
+/// A stroke of `length` in the group `group`.
+fn grouped(id: &str, length: f64, group: &str) -> DrawElement {
+    let mut element = stroke(id, length);
+    element.group_ids = vec![group.into()];
+    element
+}
+
+/// A drawing is many strokes, and it arrives as one thing. Measured on the series this is
+/// modelled on (`docs/reference/playback.md` › "The pace"): a figure of twenty strokes is on
+/// the page in half a second, and traced one stroke at a time it took six. So a group is
+/// one entrance: its strokes in their order, end to end with no pause, the whole of it in
+/// `GROUP_DRAW_MS` — and what comes next waits for the group, not for a stroke.
+#[test]
+fn a_group_is_drawn_as_one_thing_in_one_short_entrance() {
+    let elements = [
+        scene_frame(),
+        grouped("a", 400.0, "figure"),
+        grouped("b", 1200.0, "figure"),
+        grouped("c", 800.0, "figure"),
+        inside(box_at(400.0, 0.0, 100.0, 80.0), "next"),
+    ];
+    let cues = scene_cues(elements.iter(), FRAME);
+    let (a, b, c) = (cue(&cues, "a"), cue(&cues, "b"), cue(&cues, "c"));
+    assert_close(a.start, 0.0);
+    assert_close(b.start, a.end);
+    assert_close(c.start, b.end);
+    assert_close(c.end - a.start, GROUP_DRAW_MS);
+    // Each has the share of it its own length is of the whole: the pen moves at one speed.
+    assert_close((b.end - b.start) / (a.end - a.start), 3.0);
+    assert_close((c.end - c.start) / (a.end - a.start), 2.0);
+    assert!([a, b, c].iter().all(|cue| cue.kind == EnterKind::Draw));
+    assert_close(cue(&cues, "next").start, c.end + CUE_GAP_MS);
+
+    // One by one, the same three take far longer: that is what a group is for.
+    let alone = [
+        scene_frame(),
+        stroke("a", 400.0),
+        stroke("b", 1200.0),
+        stroke("c", 800.0),
+    ];
+    let one_by_one = cues_end(&scene_cues(alone.iter(), FRAME));
+    assert!(
+        one_by_one > GROUP_DRAW_MS * 2.0,
+        "one by one they take {one_by_one} ms"
+    );
+}
+
+#[test]
+fn a_group_is_never_slower_than_its_strokes_one_after_another() {
+    // Two dots: together they are quicker than a group's whole entrance would be.
+    let elements = [
+        scene_frame(),
+        grouped("a", 10.0, "eyes"),
+        grouped("b", 10.0, "eyes"),
+    ];
+    let cues = scene_cues(elements.iter(), FRAME);
+    assert_close(cues_end(&cues), MIN_DRAW_MS * 2.0);
+    const { assert!(MIN_DRAW_MS * 2.0 < GROUP_DRAW_MS) };
+}
+
+#[test]
+fn a_group_takes_its_speed_and_its_kind_from_its_first_member() {
+    let fast = Entrance {
+        speed: Some(EnterSpeed::Fast),
+        ..Default::default()
+    };
+    let elements = [
+        scene_frame(),
+        entering(grouped("a", 900.0, "figure"), fast),
+        grouped("b", 900.0, "figure"),
+    ];
+    let cues = scene_cues(elements.iter(), FRAME);
+    assert_close(cues_end(&cues), GROUP_DRAW_MS * FAST_FACTOR);
+
+    // A group that fades, fades as one: every member over the same moment.
+    let fade = Entrance {
+        kind: Some(EnterKind::Fade),
+        ..Default::default()
+    };
+    let elements = [
+        scene_frame(),
+        entering(grouped("a", 900.0, "figure"), fade),
+        grouped("b", 900.0, "figure"),
+    ];
+    let cues = scene_cues(elements.iter(), FRAME);
+    let (a, b) = (cue(&cues, "a"), cue(&cues, "b"));
+    assert_eq!((a.kind, b.kind), (EnterKind::Fade, EnterKind::Fade));
+    assert_close(b.start, a.start);
+    assert_close(b.end, a.end);
+    assert_close(a.end - a.start, FADE_MS);
+}
+
+#[test]
+fn two_groups_are_two_entrances_and_a_bubble_is_written_inside_its_own() {
+    let mut bubble = inside(ellipse_at(0.0, 0.0, 200.0, 100.0), "bubble");
+    bubble.group_ids = vec!["speech".into()];
+    bubble.bound_text_id = Some("words".into());
+    let mut words = inside(text_at(20.0, 30.0, 100.0, 25.0), "words");
+    words.text = Some("Bonjour!".into());
+    words.container_id = Some("bubble".into());
+    words.group_ids = vec!["speech".into()];
+    let mut tail = grouped("tail", 60.0, "speech");
+    tail.id = "tail".into();
+    let elements = [
+        scene_frame(),
+        grouped("a", 900.0, "figure"),
+        grouped("b", 900.0, "figure"),
+        tail,
+        bubble,
+        words,
+    ];
+    let cues = scene_cues(elements.iter(), FRAME);
+    let (b, tail, bubble, words) = (
+        cue(&cues, "b"),
+        cue(&cues, "tail"),
+        cue(&cues, "bubble"),
+        cue(&cues, "words"),
+    );
+    assert_close(tail.start, b.end + CUE_GAP_MS);
+    assert_close(bubble.start, tail.end);
+    // The words are written once the bubble is drawn, and inside the group's own time.
+    assert_eq!(words.kind, EnterKind::Draw);
+    assert_close(words.start, bubble.end);
+    assert!(words.end - tail.start <= GROUP_DRAW_MS + 1e-9);
+}

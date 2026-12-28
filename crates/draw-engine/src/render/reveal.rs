@@ -39,6 +39,16 @@ pub fn fill_progress(progress: f64) -> f64 {
     ((progress - FILL_FROM) / (1.0 - FILL_FROM)).clamp(0.0, 1.0)
 }
 
+/// [`fill_progress`] for an element that has a line round it, and the whole of the
+/// entrance for one that has none: a wash has no outline to wait for.
+pub fn laying_in(progress: f64, has_line: bool) -> f64 {
+    if has_line {
+        fill_progress(progress)
+    } else {
+        progress.clamp(0.0, 1.0)
+    }
+}
+
 /// How many sweeps of the marker lay a colour in.
 pub const BRUSH_SWEEPS: usize = 6;
 /// The slant of a sweep, in radians: up to the right, the way a right hand colours.

@@ -14,8 +14,8 @@ use crate::render::cache::{shape_fingerprint, ShapeCache};
 use crate::render::default_arrowhead;
 use crate::render::opts::{dash_array, generate_rough_options};
 use crate::render::reveal::{
-    brush_sweeps, ease_out, fill_box, fill_progress, outline_progress, partial_outline,
-    partial_points, partial_text, pop_scale, sketch_so_far,
+    brush_sweeps, ease_out, fill_box, laying_in, outline_progress, partial_outline, partial_points,
+    partial_text, pop_scale, sketch_so_far,
 };
 use crate::render::scroll::{chrome_digest, layer_key, LayerKey};
 use crate::scene::element::StrokeStyle;
@@ -323,7 +323,8 @@ fn replay(ctx: &CanvasRenderingContext2d, element: &DrawElement) {
 /// The rough geometry itself still comes from [`SHAPES`], so the jitter is the element's
 /// own and the finished outline is exactly the one painted from then on.
 fn replay_traced(ctx: &CanvasRenderingContext2d, element: &DrawElement, progress: f64) {
-    let fill = fill_progress(progress);
+    let has_line = !crate::scene::is_transparent(&element.stroke_color);
+    let fill = laying_in(progress, has_line);
     let fill_weight = element.stroke_width / 2.0;
     SHAPES.with(|shapes| {
         let mut shapes = shapes.borrow_mut();

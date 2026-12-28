@@ -284,3 +284,22 @@ fn a_filled_loop_exports_its_colour() {
         "a loop with no colour exports ink only"
     );
 }
+
+/// A colour with no line round it — a wash of sky, a cheek — has nothing to wait for: it is
+/// laid in from the first moment of its entrance, over the whole of it. With a line, the
+/// colour waits for the end of the line; waiting for a line that is not there was a third
+/// of a second of blank page at the start of every scene that opens on a wash.
+#[test]
+fn a_colour_with_no_line_is_laid_in_from_the_first_moment() {
+    use draw_engine::render::reveal::laying_in;
+    // With a line: nothing until the line is nearly round.
+    assert_eq!(laying_in(0.0, true), 0.0);
+    assert_eq!(laying_in(FILL_FROM, true), 0.0);
+    assert_eq!(laying_in(1.0, true), 1.0);
+    assert_eq!(laying_in(0.8, true), fill_progress(0.8));
+    // Without one: all of the entrance.
+    assert_eq!(laying_in(0.0, false), 0.0);
+    assert!((laying_in(0.25, false) - 0.25).abs() < 1e-12);
+    assert!((laying_in(FILL_FROM, false) - FILL_FROM).abs() < 1e-12);
+    assert_eq!(laying_in(1.0, false), 1.0);
+}
