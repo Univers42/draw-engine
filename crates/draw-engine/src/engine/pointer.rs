@@ -596,46 +596,28 @@ impl DrawEngine {
                     return;
                 }
                 if let Some(handle) = handle {
-                    let ratio = if single.height.abs() > 0.01 {
-                        Some((single.width / single.height).abs())
-                    } else {
-                        None
-                    };
-                    let origin = crate::selection::Geometry {
-                        x: single.x,
-                        y: single.y,
-                        width: single.width,
-                        height: single.height,
-                    };
                     // From the unsnapped press, as the oracle measures it from the raw
                     // pointer-down (`App.tsx@1118751f:9406-9416`).
                     let edge =
                         crate::selection::handle_edge_point(&single, handle).unwrap_or(press);
-                    let sticky = crate::scene::sticky::is_sticky_note(&single).then(|| {
-                        crate::scene::sticky::StickyOrigin::of(
-                            &single,
-                            self.live_label(&single)
-                                .filter(|label| label.kind == DrawElementType::Text),
-                        )
-                    });
+                    let super::pointer_move::ResizeStart {
+                        ratio,
+                        origin,
+                        origin_points,
+                        label_font,
+                        sticky,
+                    } = self.resize_start(&single);
                     self.interaction = Some(Interaction::Resize {
                         id: single.id,
                         handle,
                         ratio,
                         origin,
-                        origin_points: single.points.clone(),
+                        origin_points,
                         grab: Point {
                             x: press.x - edge.x,
                             y: press.y - edge.y,
                         },
-                        label_font: single
-                            .bound_text_id
-                            .as_deref()
-                            .and_then(|id| self.scene.get(id))
-                            .filter(|label| {
-                                !label.is_deleted && label.kind == DrawElementType::Text
-                            })
-                            .map(|label| (label.id.clone(), label.font_size)),
+                        label_font,
                         sticky,
                     });
                     return;
