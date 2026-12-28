@@ -918,3 +918,178 @@ fn a_picture_of_what_was_drawn_at_depth_is_the_size_it_was_drawn_at() {
     assert_eq!(pixels(0.5, true), (540, 300));
     assert_eq!(pixels(20.0, true), (33, 27));
 }
+
+// ------------------------------------------------------------------ far inside something large
+
+/// Whether `p` is inside any of `polygons`: what their nonzero fill paints.
+fn filled(polygons: &[Vec<[f64; 2]>], p: [f64; 2]) -> bool {
+    polygons.iter().any(|polygon| {
+        let mut winding = 0i32;
+        for (i, a) in polygon.iter().enumerate() {
+            let b = polygon[(i + 1) % polygon.len()];
+            let left = (b[0] - a[0]) * (p[1] - a[1]) - (p[0] - a[0]) * (b[1] - a[1]);
+            if a[1] <= p[1] && b[1] > p[1] && left > 0.0 {
+                winding += 1;
+            } else if a[1] > p[1] && b[1] <= p[1] && left < 0.0 {
+                winding -= 1;
+            }
+        }
+        winding != 0
+    })
+}
+
+/// How far `p` is from the sketched outline of `ops`, measured the slow way: every curve
+/// cut into four hundred pieces, in the element's own units.
+fn distance_to_sketch(ops: &[draw_rough::ops::Op], p: [f64; 2]) -> f64 {
+    use draw_rough::ops::Op;
+    let to_segment = |a: [f64; 2], b: [f64; 2]| {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let length = dx * dx + dy * dy;
+        let t = if length > 0.0 {
+            (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (a[0] + t * dx - p[0]).hypot(a[1] + t * dy - p[1])
+    };
+    let mut nearest = f64::INFINITY;
+    let mut at = [0.0, 0.0];
+    for op in ops {
+        match *op {
+            Op::Move(to) => at = to,
+            Op::LineTo(to) => {
+                nearest = nearest.min(to_segment(at, to));
+                at = to;
+            }
+            Op::BCurveTo([x1, y1, x2, y2, x, y]) => {
+                let mut previous = at;
+                for step in 1..=400 {
+                    let t = f64::from(step) / 400.0;
+                    let u = 1.0 - t;
+                    let next = [
+                        u * u * u * at[0]
+                            + 3.0 * u * u * t * x1
+                            + 3.0 * u * t * t * x2
+                            + t * t * t * x,
+                        u * u * u * at[1]
+                            + 3.0 * u * u * t * y1
+                            + 3.0 * u * t * t * y2
+                            + t * t * t * y,
+                    ];
+                    nearest = nearest.min(to_segment(previous, next));
+                    previous = next;
+                }
+                at = [x, y];
+            }
+        }
+    }
+    nearest
+}
+
+/// Ten thousand and ten million times into the outline of a shape drawn at 100%: what
+/// is handed to the canvas is ink exactly where the outline's own geometry says there is
+/// ink, and every point of it is on the canvas. A canvas given the outline whole paints
+/// nothing of it at this depth.
+#[test]
+fn far_inside_a_shape_its_outline_is_where_its_geometry_says() {
+    use draw_engine::render::deep::{flatten, stroke_polygons, Rect, Step};
+    use draw_rough::ops::{Op, OpSetKind};
+    let view = Rect {
+        min_x: 0.0,
+        min_y: 0.0,
+        max_x: 1200.0,
+        max_y: 800.0,
+    };
+    for shape in [
+        box_at(300.0, 250.0, 400.0, 300.0),
+        ellipse_at(300.0, 250.0, 400.0, 300.0),
+    ] {
+        let drawable = draw_engine::render::shape::element_drawable(&shape).expect("a sketch");
+        let outline = drawable
+            .sets
+            .iter()
+            .find(|set| set.kind == OpSetKind::Path)
+            .expect("an outline");
+        // Whether any view had both ink and paper in it: the edge of the ink on screen,
+        // which is what a canvas gets wrong first.
+        let mut saw_an_edge = false;
+        for (scale, off) in [(1e3, 1.3), (1e3, -1.2), (1e4, 0.0), (1e7, 0.0), (1e7, 1.0)] {
+            // The view put on the outline: a point of the sketch at the middle of the
+            // canvas, or `off` units beside it — where the edge of the ink runs through.
+            let on_it = match outline.ops[0] {
+                Op::Move(p) => p,
+                _ => panic!("a sketch starts with a move"),
+            };
+            let focus = [on_it[0] + off + 0.3 / scale, on_it[1] + off - 0.2 / scale];
+            // Element units to device pixels, the element at its own place on the board.
+            let matrix = [
+                scale,
+                0.0,
+                0.0,
+                scale,
+                600.0 - focus[0] * scale,
+                400.0 - focus[1] * scale,
+            ];
+            let width = shape.stroke_width * scale;
+            let steps = outline.ops.iter().map(|op| match *op {
+                Op::Move(p) => Step::Move(p),
+                Op::LineTo(p) => Step::Line(p),
+                Op::BCurveTo([x1, y1, x2, y2, x, y]) => Step::Cubic([x1, y1], [x2, y2], [x, y]),
+            });
+            let lines = flatten(steps, matrix, view.grown(width * 5.0 + 2.0));
+            let ink = stroke_polygons(&lines, width, view.grown(1.0));
+            for polygon in &ink {
+                for p in polygon {
+                    assert!(
+                        (-1.0..=1201.0).contains(&p[0]) && (-1.0..=801.0).contains(&p[1]),
+                        "{:?} at {scale}: {p:?} was handed to the canvas from off it",
+                        shape.kind
+                    );
+                }
+            }
+            // A grid of the canvas, each point asked both ways. Within two pixels of the
+            // edge of the ink either answer is fair: the flattening is allowed a fifth.
+            let (mut inked, mut bare) = (0, 0);
+            for row in 0..=16 {
+                for column in 0..=24 {
+                    let device = [f64::from(column) * 50.0, f64::from(row) * 50.0];
+                    let local = [
+                        (device[0] - matrix[4]) / scale,
+                        (device[1] - matrix[5]) / scale,
+                    ];
+                    let from_edge = (distance_to_sketch(&outline.ops, local)
+                        - shape.stroke_width / 2.0)
+                        * scale;
+                    if from_edge.abs() < 2.0 {
+                        continue;
+                    }
+                    let should = from_edge < 0.0;
+                    assert_eq!(
+                        filled(&ink, device),
+                        should,
+                        "{:?} at {scale}: {device:?} is {from_edge:.1}px from the edge of the ink",
+                        shape.kind
+                    );
+                    if should {
+                        inked += 1;
+                    } else {
+                        bare += 1;
+                    }
+                }
+            }
+            // On the outline the view is ink; beside it, the edge of the ink runs
+            // through the view and there is paper too.
+            assert!(
+                inked > 0 || off != 0.0,
+                "{:?} at {scale}: the view is on the outline and none of it is ink",
+                shape.kind
+            );
+            saw_an_edge |= inked > 0 && bare > 0;
+        }
+        assert!(
+            saw_an_edge,
+            "{:?}: no view had the edge of the ink in it, so none was checked",
+            shape.kind
+        );
+    }
+}
