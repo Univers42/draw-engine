@@ -41,16 +41,11 @@ const CARVE_ERROR_PX: f64 = 0.25;
 /// An island or a hole smaller than this many square screen pixels is dust.
 const DUST_PX2: f64 = 1.0;
 
-/// The most points what is left of one carved area may have. Under the ten thousand a
-/// host allows any one element (`MAX_POINTS_PER_ELEMENT`, in the host repository's
-/// contract), with room for the bridges its holes are joined by. A carve that would go
-/// past it is refused — the area stays as it was for that stretch of the sweep — rather
-/// than written as a scene the server will not take.
-///
-/// ponytail: a number of this engine's own, set below the host's rather than handed in
-/// by it. A host with a lower cap is not known here; the one host there is has ten
-/// thousand.
-const CARVE_MAX_POINTS: usize = 8_000;
+/// The most points what is left of one carved area may have: what any element the
+/// eraser writes may. A carve that would go past it is refused — the area stays as it
+/// was for that stretch of the sweep — rather than written as a scene the server will
+/// not take.
+const CARVE_MAX_POINTS: usize = crate::scene::shape_path::MAX_PIECE_POINTS;
 
 /// What a sweep has left of one element: its strokes as runs, and its area as regions.
 /// A stroke, a line or a hollow shape has only runs; a filled one has regions, and runs

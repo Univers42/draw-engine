@@ -725,3 +725,28 @@ fn a_piece_has_no_more_points_than_what_it_was_cut_from() {
         assert!(piece.points.as_ref().unwrap().len() <= 401);
     }
 }
+
+/// A curve is given four points a span before it is cut, so its pieces lie where it lay.
+/// On a curve of thousands of points that would be more than an element may hold — ten
+/// thousand, by the host's contract — and a scene with such a piece in it is one the
+/// server will not save. A curve that long is cut as it is.
+#[test]
+fn a_very_long_curve_is_not_given_more_points_than_an_element_may_hold() {
+    let mut curve = line(100.0, 200.0, 3100.0, 200.0);
+    curve.roundness = Some(8.0);
+    curve.points = Some(
+        (0..3000)
+            .map(|i| [f64::from(i), if i % 2 == 0 { 0.0 } else { 3.0 }])
+            .collect(),
+    );
+    let mut engine = cutter(vec![curve]);
+    // Near its start: almost all of it is one piece.
+    sweep_down(&mut engine, 130.0);
+
+    let pieces = kinds(&engine, DrawElementType::Line);
+    assert_eq!(pieces.len(), 2, "the curve was not cut");
+    for piece in pieces {
+        let count = piece.points.as_ref().unwrap().len();
+        assert!(count <= 10_000, "a piece has {count} points");
+    }
+}

@@ -34,6 +34,16 @@ use crate::selection::linear::{
 /// storing the cubics, which a line does not have.
 const PINS_PER_SPAN: usize = 4;
 
+/// The most points the eraser will give one element it writes. Under the ten thousand a
+/// host allows any element (`MAX_POINTS_PER_ELEMENT`, in the host repository's contract),
+/// with room for the bridges a fill's holes are joined by: an element past the host's
+/// number is a scene the server will not save.
+///
+/// ponytail: a number of this engine's own, set below the host's rather than handed in
+/// by it. A host with a lower cap is not known here; the one host there is has ten
+/// thousand.
+pub const MAX_PIECE_POINTS: usize = 8_000;
+
 /// What cutting means for an element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CutClass {
@@ -266,7 +276,11 @@ pub fn path_piece_of(element: &DrawElement) -> Option<PathPiece> {
     }
     let smooth = element.kind != DrawElementType::Freedraw && element.roundness.is_some();
     let closed = element.is_polygon();
-    if smooth && points.len() >= 3 {
+    // Pinned, unless pinning would make it more than an element may hold: a curve of
+    // thousands of points is cut as it is, and its pieces sag a little where a span was
+    // cut — the lesser harm beside a scene that cannot be saved.
+    let pinned_count = points.len().saturating_sub(1) * PINS_PER_SPAN + 1;
+    if smooth && points.len() >= 3 && pinned_count <= MAX_PIECE_POINTS {
         return Some(PathPiece::whole(pinned(&points), true, closed));
     }
     Some(PathPiece::whole(points, smooth, closed))
