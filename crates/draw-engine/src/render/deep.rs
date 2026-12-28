@@ -102,14 +102,20 @@ fn hull(points: &[Pt]) -> Rect {
     rect
 }
 
-/// How far `p` is from the line through `a` and `b` — from `a` itself when they coincide.
+/// How far `p` is from the chord `a`–`b` — from `a` itself when they coincide.
+///
+/// From the chord and not the line through it: a control point on that line but past an
+/// end pulls the curve out past the end and back, which a chord does not do.
 fn off_the_chord(p: Pt, a: Pt, b: Pt) -> f64 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let length = dx.hypot(dy);
     if length <= f64::EPSILON {
         return (p[0] - a[0]).hypot(p[1] - a[1]);
     }
-    ((p[0] - a[0]) * dy - (p[1] - a[1]) * dx).abs() / length
+    let along = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length;
+    let aside = ((p[0] - a[0]) * dy - (p[1] - a[1]) * dx).abs() / length;
+    let past = (-along).max(along - length).max(0.0);
+    aside.hypot(past)
 }
 
 fn mid(a: Pt, b: Pt) -> Pt {
@@ -287,6 +293,10 @@ fn inside(a: Pt, b: Pt, rect: Rect) -> Option<(f64, f64)> {
     Some((from, to))
 }
 
+/// The shortest a dash and its gap may be together, in device pixels, and still be walked
+/// ([`dashed`]).
+pub const FINEST_DASHES: f64 = 0.1;
+
 /// The parts of `lines` a dash pattern leaves drawn, as polylines of their own: `pattern`
 /// is dash, gap, dash, gap… in device pixels, begun afresh at the start of each line as a
 /// canvas begins it at each subpath.
@@ -297,12 +307,15 @@ fn inside(a: Pt, b: Pt, rect: Rect) -> Option<(f64, f64)> {
 /// drawn of a dash that began before the view is the part from where the path comes near.
 ///
 /// With a pattern that is not one — empty, or with nothing in it but zeros — every line
-/// comes back whole.
+/// comes back whole. So does one whose dash and gap together are under [`FINEST_DASHES`]:
+/// **that is an approximation**. A canvas would paint such a line as a paler one; here it
+/// is solid. Nobody can see a dash a twentieth of a pixel long, and a view's width of them
+/// is tens of thousands of pieces a frame.
 pub fn dashed(lines: &[Measured], pattern: &[f64], near: Rect) -> Vec<Vec<Pt>> {
     let period: f64 = pattern.iter().sum();
     let usable = !pattern.is_empty()
         && pattern.iter().all(|part| part.is_finite() && *part >= 0.0)
-        && period > 0.0;
+        && period >= FINEST_DASHES;
     if !usable {
         return lines.iter().map(|line| line.points.clone()).collect();
     }
@@ -352,26 +365,43 @@ pub fn dashed(lines: &[Measured], pattern: &[f64], near: Rect) -> Vec<Vec<Pt>> {
                 // What was being drawn went out of sight before this stretch.
                 out.extend(drawing.take());
             }
+            // The pattern is asked where it is once, on coming into sight, and counted
+            // through from there. Asked again after each part, a part that ended a
+            // rounding error short of its end answered "a sliver left" — too little to
+            // move by — and the rest of the stretch was never drawn.
+            let (mut index, into) = place(travelled + done);
+            let mut left = pattern[index] - into;
+            // Parts in a row that were too short to move by. So far along a path that a
+            // whole pattern is under what the arithmetic can tell apart, there is no dash
+            // to place: the stretch is left as it stands rather than walked for ever.
+            let mut stuck = 0;
             while done < until_here {
-                let (index, into) = place(travelled + done);
-                let left = pattern[index] - into;
-                // A part of no length would never be got past.
-                let step = if left > 0.0 { left } else { f64::MIN_POSITIVE };
-                let until = (done + step).min(until_here);
+                let until = (done + left).min(until_here);
+                let ends_here = done + left <= until_here;
                 if index % 2 == 0 {
-                    let piece = drawing.get_or_insert_with(|| vec![along(done)]);
-                    piece.push(along(until));
+                    if until > done || drawing.is_some() {
+                        let piece = drawing.get_or_insert_with(|| vec![along(done)]);
+                        piece.push(along(until));
+                    }
                     // The dash ends inside this stretch: the piece is whole.
-                    if done + step < until_here {
+                    if ends_here && until < until_here {
                         out.extend(drawing.take());
                     }
                 } else if let Some(finished) = drawing.take() {
                     out.push(finished);
                 }
-                if until <= done {
+                if !ends_here {
+                    break;
+                }
+                stuck = if until > done { 0 } else { stuck + 1 };
+                if stuck > pattern.len() {
                     break;
                 }
                 done = until;
+                // On to the next part. The pattern has something in it that is longer
+                // than nothing (`usable`), so this comes round to a part that moves.
+                index = (index + 1) % pattern.len();
+                left = pattern[index];
             }
             if until_here < length {
                 // And it goes out of sight again before the segment ends.
@@ -780,10 +810,79 @@ mod tests {
         let odd = dashed(&line, &[100.0, 50.0, 30.0], VIEW.grown(10.0));
         let spans: Vec<(f64, f64)> = odd.iter().map(|p| (p[0][0], p[p.len() - 1][0])).collect();
         assert_eq!(&spans[..3], &[(0.0, 100.0), (150.0, 180.0), (280.0, 330.0)]);
-        // And what is no pattern leaves the line whole.
-        for none in [&[][..], &[0.0, 0.0], &[f64::NAN, 4.0]] {
+        // And what is no pattern leaves the line whole, as does one too fine to be seen.
+        for none in [&[][..], &[0.0, 0.0], &[f64::NAN, 4.0], &[0.04, 0.05]] {
             assert_eq!(dashed(&line, none, VIEW), vec![line[0].points.clone()]);
         }
+    }
+
+    /// Found in review of the change that added this file: the walk asked the pattern
+    /// where it was after every part, and where a part ended on a rounding error short of
+    /// its end the answer was "a sliver left", too small to move by — and the rest of the
+    /// stretch was dropped. A 2,000-unit dashed line at 1010% lost its dashes past 444px.
+    #[test]
+    fn every_dash_in_sight_is_drawn_whatever_the_pattern_rounds_to() {
+        for tenths in 10..=300 {
+            let scale = f64::from(tenths) / 10.0;
+            let (dash, gap) = (8.0 * scale, 10.0 * scale);
+            let line = flatten_measured(
+                [
+                    Step::Move([0.0, 400.0]),
+                    Step::Line([2000.0 * scale, 400.0]),
+                ],
+                IDENTITY,
+                VIEW.grown(10.0),
+            );
+            let pieces = dashed(&line, &[dash, gap], VIEW.grown(10.0));
+            // What is in sight of it: from its start to the right edge of `near`.
+            let in_sight = (2000.0 * scale).min(1010.0);
+            let expected: Vec<(f64, f64)> = (0..)
+                .map(|k| f64::from(k) * (dash + gap))
+                .take_while(|start| *start < in_sight - 1e-6)
+                .map(|start| (start, (start + dash).min(in_sight)))
+                .collect();
+            assert_eq!(pieces.len(), expected.len(), "at {scale}: {pieces:?}");
+            for (piece, (from, to)) in pieces.iter().zip(&expected) {
+                let (first, last) = (piece[0][0], piece[piece.len() - 1][0]);
+                assert!(
+                    (first - from).abs() < 1e-6 && (last - to).abs() < 1e-6,
+                    "at {scale}: a dash from {first} to {last}, not {from} to {to}"
+                );
+            }
+        }
+    }
+
+    /// Four thousand million million pixels along, two numbers half a pixel apart are
+    /// the same number, and a pattern finer than that has no part long enough to move by.
+    #[test]
+    fn a_pattern_finer_than_the_arithmetic_is_given_up_not_walked_for_ever() {
+        let line = flatten_measured(
+            [Step::Move([-4e15, 400.0]), Step::Line([4e15, 400.0])],
+            IDENTITY,
+            VIEW.grown(10.0),
+        );
+        let pieces = dashed(&line, &[0.06, 0.06], VIEW.grown(10.0));
+        assert!(pieces.len() < 100_000, "{} pieces", pieces.len());
+    }
+
+    /// Found in review: flatness was measured to the line through the ends, and control
+    /// points on that line but past an end are on it too — so a curve that runs on past
+    /// where it finishes and comes back was taken for its chord, and the part past the
+    /// end was never drawn. A rounded line through three points in a row makes one.
+    #[test]
+    fn a_curve_that_runs_past_its_end_and_back_is_followed_there() {
+        let line = flatten(
+            [
+                Step::Move([0.0, 400.0]),
+                Step::Cubic([300.0, 400.0], [300.0, 400.0], [100.0, 400.0]),
+            ],
+            IDENTITY,
+            VIEW,
+        );
+        let furthest = line[0].iter().map(|p| p[0]).fold(f64::MIN, f64::max);
+        // 900t(1 - t) + 100t^3 is at its most a little under 240.
+        assert!(furthest > 235.0, "it went no further than {furthest}");
+        assert_eq!(line[0].last(), Some(&[100.0, 400.0]));
     }
 
     #[test]

@@ -516,6 +516,37 @@ fn a_wheel_tick_at_the_limit_does_not_redraw() {
     assert_close(engine.camera.scale, MAX_ZOOM);
 }
 
+/// The other ceiling: far from the origin the zoom stops where a point can still be put
+/// back where it was (`precise_zoom`), well short of `MAX_ZOOM`. A tick asks for more, so
+/// "the asked-for scale is the scale" does not catch it — the camera that comes back does.
+#[test]
+fn a_wheel_tick_at_the_ceiling_far_from_the_origin_does_not_redraw() {
+    let mut engine = DrawEngine::new();
+    // A thousand million units out, under the pointer.
+    engine.set_camera(Camera {
+        x: 400.0 - 1e9 * 1000.0,
+        y: 300.0,
+        scale: 1000.0,
+    });
+    for _ in 0..80 {
+        engine.wheel_zoom(400.0, 300.0, -100.0);
+    }
+    let at_the_ceiling = engine.camera;
+    assert!(
+        at_the_ceiling.scale < MAX_ZOOM / 1000.0,
+        "{at_the_ceiling:?}"
+    );
+    let _ = engine.drain_events();
+
+    engine.wheel_zoom(400.0, 300.0, -100.0);
+
+    assert_eq!(engine.camera, at_the_ceiling);
+    assert!(
+        engine.drain_events().camera.is_none(),
+        "a tick at the ceiling published a camera change"
+    );
+}
+
 #[test]
 fn a_wheel_zoom_does_publish_a_camera_change_when_it_moves() {
     // The counterpart, so the no-op above cannot be satisfied by never publishing at all.

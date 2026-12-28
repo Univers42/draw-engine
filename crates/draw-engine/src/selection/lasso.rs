@@ -166,7 +166,27 @@ pub fn elements_in_lasso_at<'a>(
     mode: LassoMode,
     unit: f64,
 ) -> Vec<String> {
-    let simplified = simplify_path(path, LASSO_SIMPLIFY_DISTANCE * unit);
+    // Cleaned as the loop it is at the oracle's limit, and scaled back: the simplifier has
+    // thresholds of its own in world units ("these two points are one"), and far in every
+    // segment of a loop was under them.
+    let simplified = if unit == 1.0 {
+        simplify_path(path, LASSO_SIMPLIFY_DISTANCE)
+    } else {
+        let at_the_limit: Vec<Point> = path
+            .iter()
+            .map(|point| Point {
+                x: point.x / unit,
+                y: point.y / unit,
+            })
+            .collect();
+        simplify_path(&at_the_limit, LASSO_SIMPLIFY_DISTANCE)
+            .into_iter()
+            .map(|point| Point {
+                x: point.x * unit,
+                y: point.y * unit,
+            })
+            .collect()
+    };
     if simplified.len() < 3 {
         return Vec::new();
     }

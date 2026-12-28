@@ -316,7 +316,7 @@ pub fn validate_points(points: &[[f64; 2]]) -> bool {
 }
 
 /// `shape` as it stands in the frame an arrow of another scale is routed in ([`update`]):
-/// `origin` at the origin, lengths in `unit`s, and no scale of its own.
+/// `origin` at the origin, lengths in `unit`s, and its scale the one it has beside `unit`.
 fn in_frame(shape: &DrawElement, origin: Pt, unit: f64) -> DrawElement {
     let mut local = shape.clone();
     local.x = (shape.x - origin[0]) / unit;
@@ -325,7 +325,11 @@ fn in_frame(shape: &DrawElement, origin: Pt, unit: f64) -> DrawElement {
     local.height /= unit;
     local.stroke_width /= unit;
     local.corner_radius = shape.corner_radius.map(|radius| radius / unit);
-    local.size_scale = None;
+    // Its scale beside the arrow's. Of the same scale it has none in this frame; of
+    // another it keeps the difference, which is what rounds its corners
+    // (`render::shape::corner_radius`).
+    let beside = shape.unit() / unit;
+    local.size_scale = (beside != 1.0 && beside.is_finite()).then_some(beside);
     local
 }
 
@@ -1086,4 +1090,27 @@ pub fn bind_and_route<'a>(
         updates,
         &Options::default(),
     );
+}
+
+#[cfg(test)]
+mod frame {
+    use super::*;
+
+    /// Found in review. A shape keeps the scale it has *beside the arrow's* in the arrow's
+    /// frame: its corners are rounded by a rule that reads it, and with none a shape made
+    /// at 100% had, to an arrow made at 10,000%, corners a hundredth of their size.
+    #[test]
+    fn a_shape_of_another_scale_keeps_its_own_corners_in_the_arrows_frame() {
+        let mut shape = crate::scene::element::create_element_default(
+            DrawElementType::Rectangle,
+            crate::scene::element::Geometry::default(),
+        );
+        (shape.width, shape.height) = (200.0, 200.0);
+        let local = in_frame(&shape, [0.0, 0.0], 0.01);
+        assert_eq!(local.width, 20_000.0);
+        assert_eq!(local.unit(), 100.0);
+        // And one of the arrow's own scale is, in its frame, a shape with none.
+        shape.size_scale = Some(0.01);
+        assert_eq!(in_frame(&shape, [0.0, 0.0], 0.01).size_scale, None);
+    }
 }

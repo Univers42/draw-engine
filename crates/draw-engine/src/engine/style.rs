@@ -679,8 +679,14 @@ impl DrawEngine {
         if next == self.camera.scale {
             return;
         }
+        // Nor when the step asked for more and got nothing: far from the origin the zoom
+        // stops short of the limit (`camera::precise_zoom`), and every tick past that asks.
+        let camera = crate::zoom_to(self.camera, sx, sy, next);
+        if camera == self.camera {
+            return;
+        }
         self.camera_anim = None;
-        self.set_camera(crate::zoom_to(self.camera, sx, sy, next));
+        self.set_camera(camera);
         self.bump_motion();
     }
 

@@ -473,6 +473,28 @@ fn a_sticky_note_is_dropped_and_written_the_same() {
     );
 }
 
+/// Found in review: the two changes this file's rule was merged from each scaled the
+/// note's floor, and merged they scaled it twice — a note made far in could not be made
+/// smaller, it sprang out to its floor times the scale again.
+#[test]
+fn a_note_is_made_as_small_as_a_note_goes_the_same() {
+    assert_the_same_at_depth(
+        "a written note and a blank one, each dragged shut",
+        |engine| {
+            // A note is square: this one ends at (400, 400), its corner handle just outside.
+            draw(engine, DrawTool::StickyNote, (100.0, 100.0), (400.0, 380.0));
+            type_text(engine, "milk");
+            engine.set_tool(DrawTool::Select);
+            drag(engine, (406.0, 406.0), (110.0, 110.0));
+
+            draw(engine, DrawTool::StickyNote, (500.0, 100.0), (800.0, 380.0));
+            type_text(engine, "");
+            engine.set_tool(DrawTool::Select);
+            drag(engine, (806.0, 406.0), (510.0, 110.0));
+        },
+    );
+}
+
 #[test]
 fn an_elbow_arrow_is_routed_the_same() {
     assert_the_same_at_depth("an elbow arrow between two shapes", |engine| {
@@ -917,6 +939,60 @@ fn a_picture_of_what_was_drawn_at_depth_is_the_size_it_was_drawn_at() {
     assert_eq!(pixels(0.5, false), (540, 300));
     assert_eq!(pixels(0.5, true), (540, 300));
     assert_eq!(pixels(20.0, true), (33, 27));
+}
+
+/// Found in review: the SVG wrote the frame's world size as its own, so a drawing made at
+/// 30,000,000% was a picture 0.00028 pixels wide — all there, and nothing to look at. Its
+/// declared size is the picture's; its `viewBox` and everything in it stay in world units.
+#[test]
+fn an_svg_of_what_was_drawn_at_depth_is_the_size_the_picture_is() {
+    use draw_engine::export::{ExportFrame, ExportOptions};
+    let svg = |zoom: f64| {
+        let mut engine = engine_at(zoom, true);
+        draw(
+            &mut engine,
+            DrawTool::Rectangle,
+            (100.0, 100.0),
+            (360.0, 240.0),
+        );
+        let scene = engine.get_scene();
+        let options = ExportOptions {
+            embed_scene: false,
+            ..Default::default()
+        };
+        let frame = ExportFrame::for_scene(scene.iter(), &options);
+        let borrowed: Vec<&DrawElement> = scene.iter().collect();
+        let svg = draw_engine::scene_to_svg(&borrowed, &frame, &options, &light_theme());
+        let number = |name: &str| -> f64 {
+            let from = svg.find(&format!(" {name}=\"")).expect(name) + name.len() + 3;
+            let to = from + svg[from..].find('"').unwrap();
+            svg[from..to].parse().expect(name)
+        };
+        let view_box: Vec<f64> = {
+            let from = svg.find("viewBox=\"").unwrap() + 9;
+            let to = from + svg[from..].find('"').unwrap();
+            svg[from..to]
+                .split(' ')
+                .map(|n| n.parse().unwrap())
+                .collect()
+        };
+        (number("width"), number("height"), view_box, frame)
+    };
+    for zoom in [300_000.0, 4e7, 1e-3, 1e-5] {
+        let (width, height, view_box, frame) = svg(zoom);
+        assert!(
+            (width - 280.0).abs() < 1.0 && (height - 160.0).abs() < 1.0,
+            "drawn at {zoom}: an SVG of {width} by {height}"
+        );
+        // What is inside is untouched: the box is the frame's, in world units.
+        assert_eq!(view_box, vec![0.0, 0.0, frame.width, frame.height]);
+    }
+    // Anywhere the oracle goes, nothing changes: the size is the frame's, as written.
+    for zoom in [1.0, 0.5, 20.0] {
+        let (width, height, view_box, frame) = svg(zoom);
+        assert_eq!((width, height), (frame.width, frame.height), "at {zoom}");
+        assert_eq!(view_box, vec![0.0, 0.0, frame.width, frame.height]);
+    }
 }
 
 // ------------------------------------------------------------------ far inside something large

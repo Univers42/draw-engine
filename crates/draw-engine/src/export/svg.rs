@@ -482,6 +482,17 @@ pub fn scene_to_svg(
 ) -> String {
     let width = frame.width;
     let height = frame.height;
+    // The size the picture says it is. The frame's own, anywhere the oracle goes — this
+    // export has never applied `exportScale`, and still does not. Past that the frame
+    // carries the scale its subject was made at over the options' (`export::png` ›
+    // `at_depth`), and that part is applied: a drawing made at 30,000,000% was otherwise
+    // an SVG 0.00028 pixels wide. The `viewBox` and all inside it stay in world units.
+    let depth = if options.scale > 0.0 && frame.scale.is_finite() {
+        frame.scale / options.scale
+    } else {
+        1.0
+    };
+    let (shown_width, shown_height) = (width * depth, height * depth);
     let camera = frame.camera();
     let defs = crate::export::font_face::font_face_defs(elements);
     let palette = ExportPalette::of(theme, options);
@@ -501,7 +512,7 @@ pub fn scene_to_svg(
         .embed_scene
         .then(|| crate::export::scene_payload(elements));
     format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">{source}{metadata}{defs}{paper}<g transform=\"translate({x} {y})\">{body}</g></svg>",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{shown_width}\" height=\"{shown_height}\" viewBox=\"0 0 {width} {height}\">{source}{metadata}{defs}{paper}<g transform=\"translate({x} {y})\">{body}</g></svg>",
         x = camera.x,
         y = camera.y,
         source = crate::export::roundtrip::svg_source_comment(),

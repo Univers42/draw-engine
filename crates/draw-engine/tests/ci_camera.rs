@@ -314,7 +314,8 @@ fn ported_fit_bounds_clamps_to_the_engines_own_zoom_limits() {
         100.0,
         0.0,
     );
-    assert_close(cosmos.scale, MIN_ZOOM);
+    // Exactly: the limit is smaller than `assert_close` can tell from nothing.
+    assert_eq!(cosmos.scale, MIN_ZOOM);
 }
 
 /// A zero scale is the degenerate input the two functions differ on, and the

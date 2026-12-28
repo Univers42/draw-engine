@@ -1232,20 +1232,18 @@ impl DrawEngine {
         // label's (`resizeElements.ts@1118751f:770-778`), which a proportional move has
         // already scaled — so each move of an inward drag lowered the floor for the next,
         // and the note stopped where the pointer's step count left it.
-        // The floor is the 100% note's, at this note's scale (`size_scale`).
-        let scale = crate::text::layout::unit_of(&note);
+        // The floor is the 100% note's, at this note's scale — once: `sticky_min_size_at`
+        // takes the ceiling as it is stored and answers in the note's own units.
         let (min_width, min_height) = match &label {
             Some(label) => sticky_min_size_at(
                 sticky
                     .ceiling
-                    .unwrap_or_else(|| crate::scene::sticky::label_ceiling(label, Some(&note)))
-                    / scale,
+                    .unwrap_or_else(|| crate::scene::sticky::label_ceiling(label, Some(&note))),
                 crate::scene::resolved_line_height(label),
                 unit,
             ),
             None => (STICKY_NOTE_MIN_SIZE * unit, STICKY_NOTE_MIN_SIZE * unit),
         };
-        let (min_width, min_height) = (min_width * scale, min_height * scale);
         let (origin_width, origin_height) = (origin.width.abs(), origin.height.abs());
         let aspect = (proportional && origin_width > 0.0 && origin_height > 0.0)
             .then_some(origin_width / origin_height);

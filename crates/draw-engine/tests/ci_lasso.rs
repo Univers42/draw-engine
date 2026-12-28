@@ -442,3 +442,39 @@ fn an_additive_loop_keeps_what_was_already_selected() {
     got.sort();
     assert_eq!(got, vec!["a".to_string(), "b".to_string()]);
 }
+
+/// Found in review: the tolerance followed the zoom and the simplifier's own "these two
+/// points are one" (a billionth of a unit squared) did not, so far in every segment of a
+/// loop was a point and a different loop came out of the cleaning.
+#[test]
+fn a_loop_far_in_is_cleaned_as_the_same_loop_at_the_limit() {
+    use draw_engine::selection::lasso::elements_in_lasso_at;
+    let loop_at = |unit: f64| -> Vec<Point> {
+        [
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 10.0),
+            (5.0, 9.0),
+            (0.0, 10.0),
+            (0.0, 0.0),
+        ]
+        .iter()
+        .map(|(x, y)| p(x * unit, y * unit))
+        .collect()
+    };
+    let taken = |unit: f64| {
+        let mut shape = box_at(4.75 * unit, 9.5 * unit, 0.5 * unit, 0.3 * unit);
+        shape.stroke_width = 0.0;
+        elements_in_lasso_at([shape].iter(), &loop_at(unit), LassoMode::Contain, unit).len()
+    };
+    assert_eq!(
+        taken(1.0),
+        1,
+        "the notch is a tremor, and the box is inside"
+    );
+    assert_eq!(
+        taken(1e-7),
+        taken(1.0),
+        "and it is the same loop ten million times smaller"
+    );
+}
