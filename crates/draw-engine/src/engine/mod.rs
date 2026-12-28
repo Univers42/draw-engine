@@ -48,6 +48,7 @@ pub mod vectorize;
 
 pub use convert::{ConvertTo, LinearType};
 pub use debug::{DebugInteraction, DebugScene, DebugState, DebugViewport};
+pub use eraser::{ERASER_SIZE_DEFAULT, ERASER_SIZE_MAX, ERASER_SIZE_MIN};
 pub use flowchart::LinkDirection;
 pub use frame::{NoopPainter, PaintView, Painter, PeerMark};
 pub use hover::HoverCursor;
@@ -271,6 +272,11 @@ pub struct DrawEngine {
     /// Bumped whenever `erasing` changes, so the painter's cached layer, which holds the
     /// faded picture, is redrawn when the marks move.
     erasing_revision: u64,
+    /// How wide the eraser is: a diameter in screen pixels. See `eraser.rs`, "The size".
+    eraser_size_px: f64,
+    /// Where the pointer last was on the canvas, in screen pixels, or `None` once it has
+    /// left. Only the eraser's ring is drawn from it.
+    pointer_at: Option<Point>,
     /// Alt, as of the last pointer move. See `set_alt_held`.
     alt_held: bool,
     /// Ctrl/Cmd, as of the last press or move: while held, an arrow end binds to nothing,
@@ -400,6 +406,8 @@ impl DrawEngine {
             peer_lasers: HashMap::new(),
             erasing: HashSet::new(),
             erasing_revision: 0,
+            eraser_size_px: eraser::ERASER_SIZE_DEFAULT,
+            pointer_at: None,
             alt_held: false,
             ctrl_held: false,
             history: SnapshotHistory::new(stamp::HistoryEntry::default(), |entry| entry.seq, 200),
@@ -829,7 +837,11 @@ impl DrawEngine {
         if !crate::is_toggle_tool(self.tool) {
             self.tool_before_toggle = self.tool;
         }
+        // The eraser's ring comes and goes with it, wherever the pointer is resting: a
+        // frame for the one that was there, and one for the one that now is.
+        self.redraw_eraser_ring();
         self.tool = tool;
+        self.redraw_eraser_ring();
         self.events.tool = Some(tool);
         // The arrow tool's hover suggestion goes with it.
         self.clear_binding_suggestion();
@@ -886,8 +898,10 @@ impl DrawEngine {
                 self.abandon_sweep();
             }
             let back = self.tool_before_toggle;
+            self.redraw_eraser_ring();
             self.tool = back;
             self.events.tool = Some(back);
+            self.redraw_eraser_ring();
             return;
         }
         // The arrow key again, with the arrow tool already out, moves the next arrow on to

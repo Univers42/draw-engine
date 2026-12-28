@@ -116,6 +116,11 @@ pub struct DebugInteraction {
     pub objects_snap: bool,
     /// What the eraser sweep in progress has marked, sorted. Empty between sweeps.
     pub marked_for_erasure: Vec<String>,
+    /// How wide the eraser is: a diameter in screen pixels.
+    pub eraser_size: f64,
+    /// The eraser's ring as it is painted, `[x, y, radius]` in screen pixels, or `null`
+    /// when there is none: another tool, or the pointer off the canvas.
+    pub eraser_ring: Option<[f64; 3]>,
 }
 
 /// The name of a gesture, for a human reading a snapshot.
@@ -208,6 +213,8 @@ impl DrawEngine {
                 editing_group_id: self.editing_group_id.clone(),
                 objects_snap: self.objects_snap,
                 marked_for_erasure: self.marked_for_erasure(),
+                eraser_size: self.eraser_size(),
+                eraser_ring: self.eraser_ring().map(|(at, r)| [at.x, at.y, r]),
             },
         }
     }

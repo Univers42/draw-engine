@@ -807,6 +807,10 @@ export interface DebugSnapshot {
     objectsSnap: boolean;
     /** What the eraser sweep in progress has marked, sorted. Empty between sweeps. */
     markedForErasure: string[];
+    /** How wide the eraser is: a diameter in screen pixels. */
+    eraserSize: number;
+    /** The eraser's ring as painted, `[x, y, radius]` in screen pixels; null when there is none. */
+    eraserRing: [number, number, number] | null;
   };
   rendering: {
     frames: number;

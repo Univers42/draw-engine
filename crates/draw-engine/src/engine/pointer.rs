@@ -12,6 +12,7 @@ impl DrawEngine {
         // What the press selects is settled on the release, as the oracle captures at
         // pointer-up (`App.tsx@1118751f:12451-12464`): see `stamp.rs`.
         self.pointer_open = true;
+        self.track_pointer(sx, sy);
         self.begin_pointer_step(sx, sy, additive, duplicate);
         self.refresh_live();
     }

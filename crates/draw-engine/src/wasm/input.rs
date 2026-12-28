@@ -511,6 +511,21 @@ impl WasmEngine {
         self.cell.borrow_mut().engine.set_alt_held(held);
     }
 
+    /// Sets how wide the eraser is, a diameter in screen pixels, and returns what the
+    /// engine kept after clamping. See `DrawEngine::set_eraser_size`.
+    #[wasm_bindgen(js_name = setEraserSize)]
+    pub fn set_eraser_size(&self, size: f64) -> f64 {
+        let kept = self.cell.borrow_mut().engine.set_eraser_size(size);
+        self.flush();
+        kept
+    }
+
+    /// How wide the eraser is: a diameter in screen pixels.
+    #[wasm_bindgen(js_name = eraserSize)]
+    pub fn eraser_size(&self) -> f64 {
+        self.cell.borrow().engine.eraser_size()
+    }
+
     #[wasm_bindgen(js_name = setObjectsSnap)]
     pub fn set_objects_snap(&self, on: bool) {
         self.cell.borrow_mut().engine.set_objects_snap(on);

@@ -124,6 +124,9 @@ pub struct PaintView<'a> {
     pub peer_marks: Vec<PeerMark<'a>>,
     /// What peers are doing right now, by id: painted in place of the scene's element.
     pub previews: std::collections::HashMap<&'a str, &'a DrawElement>,
+    /// The eraser's ring: its centre and radius, both in **screen** pixels. `None` unless
+    /// the eraser is the tool and the pointer is on the canvas. See `eraser.rs`.
+    pub eraser_ring: Option<(crate::camera::Point, f64)>,
 }
 
 impl<'a> PaintView<'a> {
@@ -159,7 +162,7 @@ fn no_marks() -> &'static std::collections::HashSet<String> {
 
 /// Strips a view of everything that is the editor over the drawing rather than the
 /// drawing: no selection, no handles, no marquee, no guides, no peers, no laser, no
-/// previews. An export is a picture of the drawing, so a host that wants one asks for it
+/// previews, no eraser ring. An export is a picture of the drawing, so a host that wants one asks for it
 /// and does not get to pick which of these to leave in.
 fn without_editor_chrome(view: &mut PaintView<'_>) {
     view.selected = Vec::new();
@@ -180,6 +183,7 @@ fn without_editor_chrome(view: &mut PaintView<'_>) {
     view.binding_highlight = None;
     view.binding_midpoint = None;
     view.erasing = no_marks();
+    view.eraser_ring = None;
 }
 
 /// One peer's hold, as the painter draws it. See `peers.rs`.
@@ -575,6 +579,7 @@ impl DrawEngine {
             active_radius_handle,
             peer_marks,
             previews,
+            eraser_ring: self.eraser_ring(),
         }
     }
 

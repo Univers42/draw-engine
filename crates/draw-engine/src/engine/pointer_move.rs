@@ -14,6 +14,7 @@ impl DrawEngine {
     /// `invert_snap` is the host's Ctrl/Cmd: it flips object snapping for this move, on
     /// when it is off and off when it is on, exactly as Excalidraw's `isSnappingEnabled`.
     pub fn move_pointer(&mut self, sx: f64, sy: f64, square: bool, invert_snap: bool) {
+        self.track_pointer(sx, sy);
         self.move_pointer_step(sx, sy, square, invert_snap);
         self.refresh_live();
     }

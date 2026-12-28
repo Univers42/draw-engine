@@ -908,6 +908,19 @@ export class DrawEngine {
     this.inner.setAltHeld(held);
   }
 
+  /**
+   * Sets how wide the eraser is — a diameter in screen pixels — and returns what the
+   * engine kept after clamping. Show and store the answer, not the request.
+   */
+  setEraserSize(size: number): number {
+    return this.inner.setEraserSize(size);
+  }
+
+  /** How wide the eraser is: a diameter in screen pixels. The ring at the pointer is this wide. */
+  eraserSize(): number {
+    return this.inner.eraserSize();
+  }
+
   /** Ctrl/Cmd, as held for the pointer event about to be reported: an arrow binds to nothing while it is down. */
   setCtrlHeld(held: boolean): void {
     this.inner.setCtrlHeld(held);
