@@ -145,8 +145,13 @@ fn sketch(element: &DrawElement) -> Vec<f64> {
 /// setting off, with every length ten times over. Seeds are the 100% scene's, so the two
 /// are the same hand-drawn stroke.
 fn assert_invariant(tool: DrawTool, gesture: impl Fn(&mut DrawEngine)) {
+    assert_invariant_at(SCALE, tool, gesture);
+}
+
+/// The same at any zoom: drawn at `1 / scale`, every length is `scale` times over.
+fn assert_invariant_at(scale: f64, tool: DrawTool, gesture: impl Fn(&mut DrawEngine)) {
     let normal = drawn(tool, 1.0, false, &gesture);
-    let mut zoomed = drawn(tool, 1.0 / SCALE, true, &gesture);
+    let mut zoomed = drawn(tool, 1.0 / scale, true, &gesture);
     assert_eq!(normal.len(), zoomed.len(), "{tool:?}: the same elements");
     for (z, n) in zoomed.iter_mut().zip(&normal) {
         assert_eq!(z.kind, n.kind, "{tool:?}: in the same order");
@@ -156,17 +161,18 @@ fn assert_invariant(tool: DrawTool, gesture: impl Fn(&mut DrawEngine)) {
         );
         assert_eq!(
             z.size_scale,
-            Some(SCALE),
-            "{tool:?}: drawn at 10%, scale 10"
+            Some(scale),
+            "{tool:?}: drawn at {}%, scale {scale}",
+            100.0 / scale
         );
         z.seed = n.seed;
     }
     let bounds = union(&normal);
     let scaled = WorldBounds {
-        min_x: bounds.min_x * SCALE,
-        min_y: bounds.min_y * SCALE,
-        max_x: bounds.max_x * SCALE,
-        max_y: bounds.max_y * SCALE,
+        min_x: bounds.min_x * scale,
+        min_y: bounds.min_y * scale,
+        max_x: bounds.max_x * scale,
+        max_y: bounds.max_y * scale,
     };
     // The canvas paints the sketch; the export draws clean geometry. Both are checked.
     for (z, n) in zoomed.iter().zip(&normal) {
@@ -174,8 +180,8 @@ fn assert_invariant(tool: DrawTool, gesture: impl Fn(&mut DrawEngine)) {
         assert_eq!(z_ops.len(), n_ops.len(), "{tool:?}: the same sketch");
         for (i, (z, n)) in z_ops.iter().zip(&n_ops).enumerate() {
             assert!(
-                (z - n * SCALE).abs() <= 1e-6 * (1.0 + z.abs()),
-                "{tool:?}: sketch value #{i} is {z} at 10%, {n} at 100% — not {SCALE} times over"
+                (z - n * scale).abs() <= 1e-6 * (1.0 + z.abs()),
+                "{tool:?}: sketch value #{i} is {z} zoomed, {n} at 100% — not {scale} times over"
             );
         }
     }
@@ -183,9 +189,11 @@ fn assert_invariant(tool: DrawTool, gesture: impl Fn(&mut DrawEngine)) {
     let at_10 = lengths(&svg_at(&zoomed, scaled, 0.0));
     assert_eq!(at_100.len(), at_10.len(), "{tool:?}: the same markup");
     for (i, (z, n)) in at_10.iter().zip(&at_100).enumerate() {
+        // The export writes hundredths (`render/path_data.rs`), so each side is off by up
+        // to half of one: the 100% length's half, `scale` times over, and the zoomed one's.
         assert!(
-            (z - n * SCALE).abs() <= 0.06 + 1e-9 * z.abs(),
-            "{tool:?}: length #{i} is {z} at 10%, {n} at 100% — not {SCALE} times over"
+            (z - n * scale).abs() <= 0.005 * scale + 0.01 + 1e-9 * z.abs(),
+            "{tool:?}: length #{i} is {z} zoomed, {n} at 100% — not {scale} times over"
         );
     }
 }
@@ -251,10 +259,33 @@ fn at_one_hundred_percent_the_setting_changes_nothing() {
     );
 }
 
+/// The two ends of the zoom, 1% and 10,000%: what is drawn there is still the 100% drawing,
+/// a hundred times over or a hundredth of it. Depth is only worth having if the pen is the
+/// same pen all the way down.
 #[test]
-fn the_scale_is_clamped_so_widths_stay_inside_the_contract() {
-    let far = drawn(DrawTool::Rectangle, 0.01, true, drag);
-    assert_eq!(far[0].size_scale, Some(10.0));
+fn every_kind_keeps_the_invariant_at_both_ends_of_the_zoom() {
+    for scale in [100.0, 0.01] {
+        for tool in [
+            DrawTool::Rectangle,
+            DrawTool::Diamond,
+            DrawTool::Ellipse,
+            DrawTool::Line,
+            DrawTool::Arrow,
+            DrawTool::Freedraw,
+        ] {
+            assert_invariant_at(scale, tool, drag);
+        }
+        assert_invariant_at(scale, DrawTool::Text, |engine| type_at(engine, "Hydrawn"));
+        assert_invariant_at(scale, DrawTool::StickyNote, |engine| type_at(engine, "Hi"));
+    }
+}
+
+#[test]
+fn the_scale_stops_where_the_zoom_does_so_widths_stay_inside_the_contract() {
+    let far = drawn(DrawTool::Rectangle, 0.001, true, drag);
+    assert_eq!(far[0].size_scale, Some(100.0));
+    let near = drawn(DrawTool::Rectangle, 1000.0, true, drag);
+    assert_eq!(near[0].size_scale, Some(0.01));
 }
 
 #[test]

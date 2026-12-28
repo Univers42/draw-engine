@@ -2,8 +2,34 @@ use serde::{Deserialize, Serialize};
 
 use crate::math::clamp;
 
-pub const MIN_ZOOM: f64 = 0.1;
-pub const MAX_ZOOM: f64 = 30.0;
+/// The zoom's two ends: 1% and 10,000%.
+///
+/// **Beyond the oracle, by the owner's decision.** Excalidraw stops at 10% and 3,000%
+/// (`MIN_ZOOM`/`MAX_ZOOM`, `packages/common/src/constants.ts@1118751f`), a ratio of 300
+/// between the widest view and the closest. A board that is to be flown through — a scene
+/// inside a detail of a scene (`docs/reference/playback.md`) — needs more room than that:
+/// these are 10,000 apart, two more levels of a scene twenty times smaller than its own.
+///
+/// Why these and not further:
+/// - **in**, a hundredth of a unit is a pixel at 10,000%, and a hundredth is the grain the
+///   SVG export writes in (`render/path_data.rs` › `number`). Past it, what is drawn at
+///   the closest zoom could not be exported as drawn;
+/// - **out**, nothing forces 1%. It is the same two decades the other way, which keeps
+///   dynamic size's scale and the contract's limits on a width and a font size round.
+///
+/// What had to follow them is in `tests/ci_deep_zoom.rs`: every rule that was written in
+/// drawing units and is now a hundred times too much, or a hundredth of enough.
+pub const MIN_ZOOM: f64 = 0.01;
+pub const MAX_ZOOM: f64 = 100.0;
+
+/// Excalidraw's floor, 10%: where its rounding stops being fine enough (`normalize_zoom`).
+const ORACLE_MIN_ZOOM: f64 = 0.1;
+
+/// Dynamic size's scale, `1/zoom`, at the two ends of the zoom: what is drawn at either
+/// end is still the 100% drawing on screen (`docs/reference/dynamic-size.md`). The
+/// contract's limits on a width and a font size are these times the keys'.
+pub const SIZE_SCALE_MIN: f64 = 1.0 / MAX_ZOOM;
+pub const SIZE_SCALE_MAX: f64 = 1.0 / MIN_ZOOM;
 
 /// One zoom step, as a *proportion* of the current scale: a notch is 10% more picture.
 ///
@@ -64,10 +90,15 @@ fn js_sign(value: f64) -> f64 {
 /// round number — visible as a toolbar reading 99% when the board is plainly at rest.
 /// `+ f64::EPSILON` before rounding is theirs too; it is what makes 1.0000004999 land on
 /// 1 rather than on the float below it.
+///
+/// Below 10% — past the oracle's own floor — it is eight places, not six. The rounding is
+/// an absolute correction, so against a zoom ten times smaller it is ten times coarser: at
+/// 1% six places bent a wheel notch from 1.1 to 1.10002, and a notch back no longer undid
+/// a notch (`tests/ci_zoom_wheel.rs`). Over the oracle's range nothing changes.
 pub fn normalize_zoom(zoom: f64) -> f64 {
-    const PLACES: f64 = 1e6;
+    let places = if zoom < ORACLE_MIN_ZOOM { 1e8 } else { 1e6 };
     clamp(
-        ((zoom + f64::EPSILON) * PLACES).round() / PLACES,
+        ((zoom + f64::EPSILON) * places).round() / places,
         MIN_ZOOM,
         MAX_ZOOM,
     )

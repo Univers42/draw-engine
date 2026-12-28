@@ -496,8 +496,16 @@ impl DrawEngine {
     /// Excalidraw's reach at this zoom ([`crate::scene::binding::max_binding_distance`]).
     /// The same number for the hover outline, the press that starts an arrow and the drop
     /// that ends it, so the three agree on what counts as near.
+    ///
+    /// With dynamic size on, it is the 100% reach at the scale things are being made at
+    /// (`compute_size_scale`) — the same fifteen pixels of screen at any zoom. The oracle's
+    /// is fifteen *units* from 100% up, which at 10,000% is fifteen hundred pixels: an
+    /// arrow dropped anywhere on the screen attached to whatever was on it.
     pub(crate) fn binding_tolerance(&self) -> f64 {
-        crate::scene::binding::max_binding_distance(self.camera.scale)
+        match self.compute_size_scale() {
+            Some(scale) => crate::scene::binding::max_binding_distance(1.0) * scale,
+            None => crate::scene::binding::max_binding_distance(self.camera.scale),
+        }
     }
 
     /// What dropping one end of `element` at `world` binds it to, with the modifiers
@@ -1106,7 +1114,8 @@ impl DrawEngine {
                     / crate::text::layout::bound_text_max_width(&latest, size)
             };
             let next = size * scale;
-            if !(next.is_finite() && next >= crate::selection::MIN_FONT_SIZE) {
+            let floor = crate::selection::MIN_FONT_SIZE * crate::text::layout::unit_of(&label);
+            if !(next.is_finite() && next >= floor) {
                 return;
             }
             label.font_size = Some(next);
@@ -1216,15 +1225,19 @@ impl DrawEngine {
         // label's (`resizeElements.ts@1118751f:770-778`), which a proportional move has
         // already scaled — so each move of an inward drag lowered the floor for the next,
         // and the note stopped where the pointer's step count left it.
+        // The floor is the 100% note's, at this note's scale (`size_scale`).
+        let scale = crate::text::layout::unit_of(&note);
         let (min_width, min_height) = match &label {
             Some(label) => sticky_min_size(
                 sticky
                     .ceiling
-                    .unwrap_or_else(|| crate::scene::sticky::label_ceiling(label, Some(&note))),
+                    .unwrap_or_else(|| crate::scene::sticky::label_ceiling(label, Some(&note)))
+                    / scale,
                 crate::scene::resolved_line_height(label),
             ),
             None => (STICKY_NOTE_MIN_SIZE, STICKY_NOTE_MIN_SIZE),
         };
+        let (min_width, min_height) = (min_width * scale, min_height * scale);
         let (origin_width, origin_height) = (origin.width.abs(), origin.height.abs());
         let aspect = (proportional && origin_width > 0.0 && origin_height > 0.0)
             .then_some(origin_width / origin_height);
@@ -1371,7 +1384,8 @@ impl DrawEngine {
             }
             let ratio = next_height / latest.height;
             let size = crate::text::layout::font_size_of(&latest) * ratio;
-            if !(size.is_finite() && size >= MIN_FONT_SIZE) {
+            if !(size.is_finite() && size >= MIN_FONT_SIZE * crate::text::layout::unit_of(&latest))
+            {
                 return;
             }
             let width = latest.width * ratio;

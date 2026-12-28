@@ -344,10 +344,9 @@ pub fn resize_group(
                     origin
                         .font_size
                         .map(|size| if keep_aspect { size * sx.abs() } else { size });
-                if label
-                    .font_size
-                    .is_some_and(|size| size < super::MIN_FONT_SIZE)
-                {
+                // The floor is the 100% text's: one made at depth is small in units, by design.
+                let floor = super::MIN_FONT_SIZE * crate::text::layout::unit_of(&label);
+                if label.font_size.is_some_and(|size| size < floor) {
                     font_below_minimum.set(true);
                 }
                 return Some(label);
@@ -390,7 +389,7 @@ pub fn resize_group(
             // scaling a selection up should not thicken every line in it.
             if let Some(size) = origin.font_size {
                 let size = size * sx.abs();
-                if size < super::MIN_FONT_SIZE {
+                if size < super::MIN_FONT_SIZE * crate::text::layout::unit_of(element) {
                     font_below_minimum.set(true);
                 }
                 next.font_size = Some(size);

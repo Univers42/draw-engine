@@ -553,7 +553,7 @@ pub struct DrawElement {
     /// field (there is none: `kind` is always present when this is `Some`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub figure: Option<FigureParams>,
-    /// Dynamic size: `1/zoom` for an element made zoomed out, in `[0.1, 10]`. Its
+    /// Dynamic size: `1/zoom` for an element made zoomed in or out, in `[0.01, 100]`. Its
     /// `stroke_width` and `font_size` are stored already multiplied, and it is drawn as
     /// the element it stands for at 100%, scaled (`render::shape::element_drawable`).
     /// Absent on everything else, which draws exactly as before.

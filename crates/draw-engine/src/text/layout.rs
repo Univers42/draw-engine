@@ -39,6 +39,96 @@ use super::{FontKey, MeasureCache};
 /// Excalidraw's `BOUND_TEXT_PADDING` (`packages/common/src/constants.ts@1118751f:417`):
 /// the air between a label and its shape's outline.
 pub const BOUND_TEXT_PADDING: f64 = 5.0;
+
+/// Depth (`docs/reference/dynamic-size.md`). A shape made zoomed in or out carries a
+/// `size_scale`, and every rule below that is written in drawing units — the padding round
+/// a label, a note's floor and its font grid, the whole units a size is rounded to — would
+/// be a hundred times too much at 10,000% and a hundredth of enough at 1%. So a container
+/// with a scale is laid out **as the container it stands for at 100%** and the answer is
+/// scaled back, which is the rule it is drawn by (`render::shape::element_drawable`).
+///
+/// `None` for a container with no scale — laid out exactly as before, field for field —
+/// and for a line or an arrow: its label sits on its path, and none of that is in units.
+fn depth(container: &DrawElement) -> Option<f64> {
+    if crate::scene::is_linear_element(container) {
+        return None;
+    }
+    own_depth(container)
+}
+
+/// An element's own scale, when it has one and it is not 1.
+fn own_depth(element: &DrawElement) -> Option<f64> {
+    element
+        .size_scale
+        .filter(|s| s.is_finite() && *s > 0.0 && *s != 1.0)
+}
+
+/// What a length written in drawing units is multiplied by for `element`: its scale, or 1.
+pub fn unit_of(element: &DrawElement) -> f64 {
+    own_depth(element).unwrap_or(1.0)
+}
+
+/// `element` as it stands at 100%: every place and length a layout reads, divided by `s`.
+fn to_unit(element: &DrawElement, s: f64) -> DrawElement {
+    let mut unit = element.clone();
+    unit.size_scale = None;
+    unit.x /= s;
+    unit.y /= s;
+    unit.width /= s;
+    unit.height /= s;
+    unit.font_size = unit.font_size.map(|size| size / s);
+    unit.base_font_size = unit.base_font_size.map(|size| size / s);
+    unit.base_height = unit.base_height.map(|height| height / s);
+    if let Some(points) = unit.points.as_mut() {
+        for point in points.iter_mut() {
+            point[0] /= s;
+            point[1] /= s;
+        }
+    }
+    unit
+}
+
+/// `laid`, which is what a layout made of `unit`, back at the scale `original` has.
+///
+/// What the layout left alone is given back as it was rather than divided and multiplied:
+/// `x / s * s` is not always `x`, and a caller asks "did the shape grow" by comparing.
+fn from_unit(laid: DrawElement, unit: &DrawElement, original: &DrawElement, s: f64) -> DrawElement {
+    let back = |now: f64, before: f64, was: f64| if now == before { was } else { now * s };
+    let back_option = |now: Option<f64>, before: Option<f64>, was: Option<f64>| match (now, was) {
+        (Some(now), Some(was)) if Some(now) == before => Some(was),
+        (Some(now), _) => Some(now * s),
+        (None, _) => None,
+    };
+    let mut out = laid;
+    out.size_scale = original.size_scale;
+    out.x = back(out.x, unit.x, original.x);
+    out.y = back(out.y, unit.y, original.y);
+    out.width = back(out.width, unit.width, original.width);
+    out.height = back(out.height, unit.height, original.height);
+    out.font_size = back_option(out.font_size, unit.font_size, original.font_size);
+    out.base_font_size = back_option(
+        out.base_font_size,
+        unit.base_font_size,
+        original.base_font_size,
+    );
+    out.base_height = back_option(out.base_height, unit.base_height, original.base_height);
+    if out.points == unit.points {
+        out.points.clone_from(&original.points);
+    } else if let Some(points) = out.points.as_mut() {
+        for point in points.iter_mut() {
+            point[0] *= s;
+            point[1] *= s;
+        }
+    }
+    out
+}
+
+fn point_from_unit(point: Point, s: f64) -> Point {
+    Point {
+        x: point.x * s,
+        y: point.y * s,
+    }
+}
 /// `ARROW_LABEL_WIDTH_FRACTION` (`constants.ts@1118751f:418`): how much of an arrow's
 /// width its label's lines may take.
 pub const ARROW_LABEL_WIDTH_FRACTION: f64 = 0.7;
@@ -170,6 +260,13 @@ fn figure_text_inset_fraction(params: &FigureParams, axis_is_width: bool) -> f64
 
 /// `getContainerCoords`: the top-left corner of the box a label is laid out in.
 pub fn container_coords(container: &DrawElement) -> Point {
+    match depth(container) {
+        Some(s) => point_from_unit(unit_container_coords(&to_unit(container, s)), s),
+        None => unit_container_coords(container),
+    }
+}
+
+fn unit_container_coords(container: &DrawElement) -> Point {
     let (x, y, width, height) = container_box(container);
     let padding = if container.kind == DrawElementType::StickyNote {
         STICKY_NOTE_PADDING
@@ -202,6 +299,13 @@ pub fn container_coords(container: &DrawElement) -> Point {
 
 /// `getBoundTextMaxWidth`: how wide a label's lines may be in `container`.
 pub fn bound_text_max_width(container: &DrawElement, font_size: f64) -> f64 {
+    match depth(container) {
+        Some(s) => unit_bound_text_max_width(&to_unit(container, s), font_size / s) * s,
+        None => unit_bound_text_max_width(container, font_size),
+    }
+}
+
+fn unit_bound_text_max_width(container: &DrawElement, font_size: f64) -> f64 {
     let (_, _, width, height) = container_box(container);
     if crate::scene::is_linear_element(container) {
         return (ARROW_LABEL_WIDTH_FRACTION * width)
@@ -224,9 +328,17 @@ pub fn bound_text_max_width(container: &DrawElement, font_size: f64) -> f64 {
 
 /// `getBoundTextMaxHeight`: how tall a label may be in `container` before it grows.
 pub fn bound_text_max_height(container: &DrawElement, label_height: f64) -> f64 {
+    match depth(container) {
+        Some(s) => unit_bound_text_max_height(&to_unit(container, s), label_height / s) * s,
+        None => unit_bound_text_max_height(container, label_height),
+    }
+}
+
+fn unit_bound_text_max_height(container: &DrawElement, label_height: f64) -> f64 {
     let (_, _, width, height) = container_box(container);
     if crate::scene::is_linear_element(container) {
-        return if height - BOUND_TEXT_PADDING * 8.0 * 2.0 <= 0.0 {
+        // A line is never taken to 100% (`depth`): the one length here is scaled instead.
+        return if height - BOUND_TEXT_PADDING * unit_of(container) * 8.0 * 2.0 <= 0.0 {
             label_height
         } else {
             height
@@ -279,6 +391,18 @@ pub fn container_dimension_for_bound_text(
     }
 }
 
+/// [`container_dimension_for_bound_text`] for a container made at `scale` ([`unit_of`]):
+/// the padding, and the whole unit the label is rounded up to, are the 100% container's.
+pub fn container_dimension_at(
+    dimension: f64,
+    kind: DrawElementType,
+    figure: Option<&FigureParams>,
+    axis_is_width: bool,
+    scale: f64,
+) -> f64 {
+    container_dimension_for_bound_text(dimension / scale, kind, figure, axis_is_width) * scale
+}
+
 /// Where an arrow's label is centred: where it was put, if anybody has put it, and
 /// otherwise on the middle point of an odd count or half way along the middle segment of an
 /// even one — along its curve when it is round.
@@ -320,6 +444,16 @@ pub fn linear_label_center(container: &DrawElement, label: &DrawElement) -> Opti
 
 /// `computeBoundTextPosition`: where `label`, at its current size, goes in `container`.
 pub fn bound_text_position(container: &DrawElement, label: &DrawElement) -> Point {
+    match depth(container) {
+        Some(s) => point_from_unit(
+            unit_bound_text_position(&to_unit(container, s), &to_unit(label, s)),
+            s,
+        ),
+        None => unit_bound_text_position(container, label),
+    }
+}
+
+fn unit_bound_text_position(container: &DrawElement, label: &DrawElement) -> Point {
     if crate::scene::is_linear_element(container) {
         return linear_label_center(container, label).map_or(
             Point {
@@ -414,6 +548,13 @@ pub struct Laid {
 /// [`crate::selection::transform::MIN_FONT_SIZE`], where the oracle's loop may reach 0 and
 /// leave a label nothing can draw.
 pub fn fitting_font_size(label: &DrawElement, container: &DrawElement, measure: &Measure) -> f64 {
+    match depth(container) {
+        Some(s) => unit_fitting_font_size(&to_unit(label, s), &to_unit(container, s), measure) * s,
+        None => unit_fitting_font_size(label, container, measure),
+    }
+}
+
+fn unit_fitting_font_size(label: &DrawElement, container: &DrawElement, measure: &Measure) -> f64 {
     const MIN: f64 = crate::selection::transform::MIN_FONT_SIZE;
     let font = font_of(label);
     let line_height = resolved_line_height(label);
@@ -445,6 +586,37 @@ pub fn fitting_font_size(label: &DrawElement, container: &DrawElement, measure: 
 /// A free text stays where it is: which edge it keeps as it grows is the caller's to say
 /// ([`edit_anchor`], [`font_resize_anchor`]).
 pub fn layout_text(text: &DrawElement, container: Option<&DrawElement>, measure: &Measure) -> Laid {
+    let Some((container, s)) = container.and_then(|c| depth(c).map(|s| (c, s))) else {
+        // A text on its own, made at depth: measured as the text it stands for at 100%.
+        // Nothing here is in units, but a browser cannot shape a font of a fifth of a
+        // pixel, and that is the size a text typed at 10,000% has (`font::shaped`).
+        return match own_depth(text).filter(|_| container.is_none()) {
+            Some(s) => {
+                let unit = to_unit(text, s);
+                let laid = unit_layout_text(&unit, None, measure);
+                Laid {
+                    text: from_unit(laid.text, &unit, text, s),
+                    container: None,
+                }
+            }
+            None => unit_layout_text(text, container, measure),
+        };
+    };
+    let (unit_text, unit_container) = (to_unit(text, s), to_unit(container, s));
+    let laid = unit_layout_text(&unit_text, Some(&unit_container), measure);
+    Laid {
+        text: from_unit(laid.text, &unit_text, text, s),
+        container: laid
+            .container
+            .map(|grown| from_unit(grown, &unit_container, container, s)),
+    }
+}
+
+fn unit_layout_text(
+    text: &DrawElement,
+    container: Option<&DrawElement>,
+    measure: &Measure,
+) -> Laid {
     // A note's fit owns both halves: the label's size and the note's height.
     if let Some(note) = container.filter(|c| c.kind == DrawElementType::StickyNote) {
         let laid = sticky_layout(note, Some(text), &StickyLayoutOpts::default(), measure);
@@ -642,6 +814,13 @@ pub fn auto_resize_anchor(prev: &DrawElement, next_width: f64, next_height: f64)
 /// `getMinTextElementWidth` (`textMeasurements.ts@1118751f:46-51`): the narrowest a text's
 /// side can make it — a space, and the padding either side.
 pub fn min_text_width(text: &DrawElement, measure: &Measure) -> f64 {
+    match own_depth(text) {
+        Some(s) => unit_min_text_width(&to_unit(text, s), measure) * s,
+        None => unit_min_text_width(text, measure),
+    }
+}
+
+fn unit_min_text_width(text: &DrawElement, measure: &Measure) -> f64 {
     measure
         .size("", font_of(text), resolved_line_height(text))
         .0
@@ -665,6 +844,17 @@ const DUMMY_TEXT: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 /// here it is always the alphabet's, so the minimum does not depend on what was typed
 /// before.
 pub fn min_container_size(label: &DrawElement, measure: &Measure) -> (f64, f64) {
+    // A label has its shape's scale (`engine/text.rs` › `edit_label`).
+    match own_depth(label) {
+        Some(s) => {
+            let (width, height) = unit_min_container_size(&to_unit(label, s), measure);
+            (width * s, height * s)
+        }
+        None => unit_min_container_size(label, measure),
+    }
+}
+
+fn unit_min_container_size(label: &DrawElement, measure: &Measure) -> (f64, f64) {
     use super::TextMetrics;
     let font = font_of(label);
     let line_width = |line: &str| (measure.line_width)(line, font);
@@ -842,6 +1032,33 @@ fn fit_sticky_font(
 /// size, and the label placed in it. An empty note, or a blank label, sits at its base
 /// height with the label at its ceiling.
 pub fn sticky_layout(
+    note: &DrawElement,
+    label: Option<&DrawElement>,
+    opts: &StickyLayoutOpts,
+    measure: &Measure,
+) -> StickyLaid {
+    let Some(s) = depth(note) else {
+        return unit_sticky_layout(note, label, opts, measure);
+    };
+    let unit_note = to_unit(note, s);
+    let unit_label = label.map(|label| to_unit(label, s));
+    let unit_opts = StickyLayoutOpts {
+        original_text: opts.original_text.clone(),
+        base_height: opts.base_height.map(|height| height / s),
+        base_font_size: opts.base_font_size.map(|size| size / s),
+        anchor: opts.anchor,
+    };
+    let laid = unit_sticky_layout(&unit_note, unit_label.as_ref(), &unit_opts, measure);
+    StickyLaid {
+        container: from_unit(laid.container, &unit_note, note, s),
+        text: match (laid.text, &unit_label, label) {
+            (Some(text), Some(unit), Some(label)) => Some(from_unit(text, unit, label, s)),
+            (text, _, _) => text,
+        },
+    }
+}
+
+fn unit_sticky_layout(
     note: &DrawElement,
     label: Option<&DrawElement>,
     opts: &StickyLayoutOpts,

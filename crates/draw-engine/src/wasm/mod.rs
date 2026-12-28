@@ -570,8 +570,15 @@ pub(crate) fn forget_measure_font() {
 /// The width of one line in `font`, as the browser will actually draw it — the engine's
 /// line measure ([`crate::DrawEngine::set_measure_line`]).
 pub(crate) fn measure_font_line(line: &str, font: crate::text::FontKey) -> f64 {
-    with_measure_ctx(font, |ctx| {
-        ctx.measure_text(line).map(|m| m.width()).unwrap_or(0.0)
+    // At a size the browser shapes faithfully, and scaled: asked for a font under a pixel
+    // it answers nothing (`font::shaped`). A text made at depth never gets here that small
+    // — its layout already asks for the font it has at 100% — so this is the net under
+    // anything else that does.
+    let (shaped, by) = crate::text::font::shaped(font, 1.0);
+    with_measure_ctx(shaped, |ctx| {
+        ctx.measure_text(line)
+            .map(|m| m.width() * by)
+            .unwrap_or(0.0)
     })
     .unwrap_or_else(|| estimate_line(line, font.size()))
 }

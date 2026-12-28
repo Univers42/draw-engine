@@ -195,8 +195,10 @@ thread_local! {
     static STICKY_PATHS_USED: std::cell::RefCell<std::collections::HashSet<u64>> =
         std::cell::RefCell::new(std::collections::HashSet::new());
 
-    /// The detail level of the frame being painted. See `PaintView::detail_scale`.
-    static DETAIL_LEVEL: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+    /// The detail scale of the frame being painted. See `PaintView::detail_scale`. The
+    /// scale and not its level: a stroke made at depth takes its level from this times
+    /// its own scale (`path_data::freehand_outline`).
+    static DETAIL_SCALE: std::cell::Cell<f64> = const { std::cell::Cell::new(1.0) };
 
     /// This frame's clock, read at most once and shared by every sticky note painted in
     /// it.
@@ -1172,9 +1174,7 @@ fn paint_elements_faded(
     faded: bool,
 ) {
     let dpr = view.dpr;
-    DETAIL_LEVEL.with(|level| {
-        level.set(crate::render::path_data::lod_level(view.detail_scale));
-    });
+    DETAIL_SCALE.with(|scale| scale.set(view.detail_scale));
     FRAME_NOW.with(|now| now.set(None));
     // Device pixel ratio and camera, folded into one matrix and combined with each
     // element's own transform rather than pushed and popped around every element.
@@ -1817,15 +1817,21 @@ fn paint_sticky(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawEl
         ctx.restore();
 
         if let Some(footer) = sticky_footer(element, frame_now()) {
+            // The 100% note's date, scaled with the note: a canvas cannot paint the font
+            // of a tenth of a pixel a note made at 10,000% would ask for (`font::shaped`).
+            let by = crate::text::layout::unit_of(element);
             ctx.set_font(&format!(
                 "{}px {STICKY_NOTE_FOOTER_FONT_FAMILY}",
-                footer.font_size
+                footer.font_size / by
             ));
             FONT.with(|f| *f.borrow_mut() = None);
             ctx.set_text_align("right");
             ctx.set_text_baseline("alphabetic");
             set_fill(ctx, &element.stroke_color);
-            let _ = ctx.fill_text(&footer.text, footer.x, footer.y);
+            if by != 1.0 {
+                let _ = ctx.scale(by, by);
+            }
+            let _ = ctx.fill_text(&footer.text, footer.x / by, footer.y / by);
         }
     });
 }
@@ -2077,7 +2083,9 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
     if points.len() < 2 {
         return;
     }
-    let level = DETAIL_LEVEL.with(std::cell::Cell::get);
+    let detail = DETAIL_SCALE.with(std::cell::Cell::get);
+    // The outline is the 100% stroke's, and the canvas scales it (`freehand_outline`).
+    let unit = crate::text::layout::unit_of(element);
     // Still being traced as its scene is played: the stroke so far, along its length. Not
     // cached, for the reason `replay_traced` is not.
     if let Some(progress) = tracing(element) {
@@ -2087,13 +2095,16 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
         }
         with_element_transform(ctx, view, element, || {
             set_fill(ctx, &element.stroke_color);
-            if let Some(path) = freehand_path(&traced, element.stroke_width, level) {
+            if let Some(path) = freehand_path(&traced, element.stroke_width, unit, detail) {
+                if unit != 1.0 {
+                    let _ = ctx.scale(unit, unit);
+                }
                 ctx.fill_with_path_2d(&path);
             }
         });
         return;
     }
-    let key = crate::render::path_data::freehand_fingerprint(points, element.stroke_width, level);
+    let key = crate::render::path_data::freehand_key(points, element.stroke_width, unit, detail);
     FREEHAND_USED.with(|used| used.borrow_mut().insert(key));
     with_element_transform(ctx, view, element, || {
         // Filled, not stroked. The width varies along the stroke — faster means thinner,
@@ -2105,9 +2116,12 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
             let mut cache = cache.borrow_mut();
             let path = cache.entry(key).or_insert_with(|| {
                 count_path_lookup(false);
-                freehand_path(points, element.stroke_width, level)
+                freehand_path(points, element.stroke_width, unit, detail)
             });
             if let Some(path) = path {
+                if unit != 1.0 {
+                    let _ = ctx.scale(unit, unit);
+                }
                 ctx.fill_with_path_2d(path);
             }
         });
@@ -2121,21 +2135,19 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
 /// is or how it is turned — those are the context's transform — so panning, zooming
 /// within a level and dragging all reuse it. It used to be recomputed and replayed call
 /// by call on every frame, for every stroke on the board.
-fn freehand_path(points: &[[f64; 2]], stroke_width: f64, level: i32) -> Option<Path2d> {
-    let outline = crate::freehand::stroke_outline(points, stroke_width, crate::freehand::THINNING);
-    if outline.len() < 3 {
+/// The path a stroke is filled from, in the units of the stroke it stands for at 100%:
+/// the caller scales the canvas by `size_scale` (`path_data::freehand_outline`).
+fn freehand_path(
+    points: &[[f64; 2]],
+    stroke_width: f64,
+    size_scale: f64,
+    detail_scale: f64,
+) -> Option<Path2d> {
+    let (shape, _) =
+        crate::render::path_data::freehand_outline(points, stroke_width, size_scale, detail_scale);
+    if shape.len() < 3 {
         return None;
     }
-    let simplified = crate::render::path_data::simplify(
-        &outline,
-        crate::render::path_data::lod_tolerance(level),
-    );
-    // A stroke so small it simplifies away entirely still has to show up as something.
-    let shape = if simplified.len() >= 3 {
-        simplified
-    } else {
-        outline
-    };
     Path2d::new_with_path_string(&crate::render::path_data::smooth_closed_outline(&shape)).ok()
 }
 
@@ -2158,7 +2170,17 @@ fn paint_text(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawElem
     let (first, line_height) = crate::render::text_line_placement(element);
 
     with_element_transform(ctx, view, element, || {
-        set_font_cached(ctx, crate::text::layout::font_of(element));
+        // In the font the text has at 100%, scaled: a canvas asked for a font of a fifth
+        // of a pixel — a text typed at 10,000% — paints every glyph on one spot
+        // (`font::shaped`). The measure asks for the same font, so the box still fits.
+        let (font, by) = crate::text::font::shaped(
+            crate::text::layout::font_of(element),
+            crate::text::layout::unit_of(element),
+        );
+        set_font_cached(ctx, font);
+        if by != 1.0 {
+            let _ = ctx.scale(by, by);
+        }
         ctx.set_text_baseline(crate::render::text_baseline(element));
         set_fill(ctx, &element.stroke_color);
         // The two used to be a hard-coded pair chosen by `container_id`: centre for a
@@ -2167,9 +2189,9 @@ fn paint_text(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawElem
         // places the line's anchor at x, and which end that is depends on `textAlign`.
         let align = crate::scene::resolved_text_align(element);
         ctx.set_text_align(crate::render::canvas_text_align(align));
-        let anchor_x = crate::render::text_anchor_x(align, element.width);
+        let anchor_x = crate::render::text_anchor_x(align, element.width) / by;
         for (i, line) in text.split('\n').enumerate() {
-            let _ = ctx.fill_text(line, anchor_x, i as f64 * line_height + first);
+            let _ = ctx.fill_text(line, anchor_x, (i as f64 * line_height + first) / by);
         }
     });
 }
@@ -2537,7 +2559,6 @@ fn trace_outlines(
         dpr * view.camera.x,
         dpr * view.camera.y,
     ];
-    let level = crate::render::path_data::lod_level(view.detail_scale);
     let selected: std::collections::HashSet<&str> =
         elements.iter().map(|e| e.id.as_str()).collect();
 
@@ -2592,19 +2613,30 @@ fn trace_outlines(
                 // The same `Path2D` the ink is filled from, so the trace hugs the stroke
                 // exactly and costs no new geometry.
                 let points = element.points.as_deref().unwrap_or(&[]);
-                let key = crate::render::path_data::freehand_fingerprint(
+                let unit = crate::text::layout::unit_of(element);
+                let key = crate::render::path_data::freehand_key(
                     points,
                     element.stroke_width,
-                    level,
+                    unit,
+                    view.detail_scale,
                 );
                 FREEHAND_USED.with(|used| used.borrow_mut().insert(key));
                 FREEHAND.with(|cache| {
                     let mut cache = cache.borrow_mut();
-                    let path = cache
-                        .entry(key)
-                        .or_insert_with(|| freehand_path(points, element.stroke_width, level));
+                    let path = cache.entry(key).or_insert_with(|| {
+                        freehand_path(points, element.stroke_width, unit, view.detail_scale)
+                    });
                     if let Some(path) = path {
+                        // The path is the 100% stroke's (`freehand_outline`): scaled here,
+                        // with the line that traces it thinned by as much so it stays the
+                        // width it is everywhere else.
+                        let line = width_px / s.max(f64::MIN_POSITIVE);
+                        if unit != 1.0 {
+                            let _ = ctx.scale(unit, unit);
+                            ctx.set_line_width(line / unit);
+                        }
                         ctx.stroke_with_path(path);
+                        ctx.set_line_width(line);
                     }
                 });
             }

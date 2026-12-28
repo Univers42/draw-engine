@@ -421,12 +421,18 @@ impl DrawEngine {
         let is_frame = self.scene.get(id).is_some_and(crate::scene::is_frame);
         // A frame needs more than a click's worth of drag to be worth keeping: below
         // this it captures nothing and is almost impossible to grab again.
+        //
+        // Both floors are the 100% element's (`size_scale`): two drawing units are two
+        // hundred pixels of drag at 10,000%, where a plainly meant box was thrown away.
         let too_small = match self.scene.get(id) {
             Some(element) if is_frame => {
-                element.width.abs() < crate::scene::FRAME_MIN_SIZE
-                    && element.height.abs() < crate::scene::FRAME_MIN_SIZE
+                let floor = crate::scene::FRAME_MIN_SIZE * crate::text::layout::unit_of(element);
+                element.width.abs() < floor && element.height.abs() < floor
             }
-            Some(element) => element.width < 2.0 && element.height < 2.0,
+            Some(element) => {
+                let floor = 2.0 * crate::text::layout::unit_of(element);
+                element.width < floor && element.height < floor
+            }
             None => false,
         };
         if too_small {
@@ -528,7 +534,9 @@ impl DrawEngine {
         let Some(mut element) = self.scene.get(id).cloned() else {
             return;
         };
-        let dragged = element.width.abs() >= TEXT_BOX_MIN_DRAG;
+        // The 100% text's threshold, at this text's scale (`size_scale`).
+        let dragged =
+            element.width.abs() >= TEXT_BOX_MIN_DRAG * crate::text::layout::unit_of(&element);
         if dragged {
             element.auto_resize = Some(false);
             element.width = element.width.abs();

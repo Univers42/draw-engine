@@ -353,8 +353,12 @@ pub fn focus_point(shape: &DrawElement, fixed_point: [f64; 2]) -> Point {
 ///
 /// Excalidraw's `getBindingGap` (`binding.ts@1118751f:125-131`) — 5 plus half the target's stroke —
 /// capped by [`GAP_SHARE_OF_SIDE`] so it shrinks with the shape instead of dwarfing it.
+///
+/// A shape made at depth keeps the 100% shape's gap, at its own scale (`size_scale`): the
+/// stroke is stored already multiplied, the five units are multiplied here.
 pub fn binding_gap(shape: &DrawElement) -> f64 {
-    let base = BASE_BINDING_GAP + shape.stroke_width.max(0.0) / 2.0;
+    let base =
+        BASE_BINDING_GAP * crate::text::layout::unit_of(shape) + shape.stroke_width.max(0.0) / 2.0;
     let side = shape.width.abs().min(shape.height.abs());
     base.min(side * GAP_SHARE_OF_SIDE)
 }
@@ -653,7 +657,9 @@ fn projection_lines(shape: &DrawElement) -> [(Point, Point); 2] {
         if len <= f64::EPSILON {
             return (p, q);
         }
-        let inset = DIAGONAL_INSET.min(len * DIAGONAL_INSET_SHARE) / len;
+        let inset = (DIAGONAL_INSET * crate::text::layout::unit_of(shape))
+            .min(len * DIAGONAL_INSET_SHARE)
+            / len;
         (lerp(p, q, inset), lerp(p, q, 1.0 - inset))
     })
 }

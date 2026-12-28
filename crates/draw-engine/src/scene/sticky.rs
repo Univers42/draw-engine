@@ -92,6 +92,12 @@ pub fn normalize_sticky_font_size(font_size: f64) -> f64 {
     font_size.clamp(crate::selection::MIN_FONT_SIZE, STICKY_NOTE_MAX_FONT_SIZE)
 }
 
+/// [`normalize_sticky_font_size`] for a note made at `scale` (`size_scale`): the limits are
+/// the ones of the note it stands for at 100%.
+pub fn normalize_sticky_font_size_at(font_size: f64, scale: f64) -> f64 {
+    normalize_sticky_font_size(font_size / scale) * scale
+}
+
 /// The size a text was given (`getBaseFontSize`): a note's label's ceiling, any other
 /// text's own size. Asks the container, because a label unbound from its note — or bound
 /// to a shape — can carry a stale `base_font_size` that means nothing there.

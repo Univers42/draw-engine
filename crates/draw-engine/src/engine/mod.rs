@@ -563,14 +563,16 @@ impl DrawEngine {
         self.dynamic_size
     }
 
-    /// The `size_scale` a new element gets: `1/zoom`, clamped to `[0.1, 10]` so every
-    /// scaled width and font size stays inside the contract's limits. `None` with the
+    /// The `size_scale` a new element gets: `1/zoom`, which stops where the zoom does
+    /// (`SIZE_SCALE_MIN`, `SIZE_SCALE_MAX`) so every scaled width and font size stays
+    /// inside the contract's limits. `None` with the
     /// setting off, or at 100%, so an element drawn there is the oracle's, field for field.
     pub(crate) fn compute_size_scale(&self) -> Option<f64> {
         if !self.dynamic_size {
             return None;
         }
-        let scale = (1.0 / self.camera.scale).clamp(0.1, 10.0);
+        let scale = (1.0 / self.camera.scale)
+            .clamp(crate::camera::SIZE_SCALE_MIN, crate::camera::SIZE_SCALE_MAX);
         (scale != 1.0).then_some(scale)
     }
 

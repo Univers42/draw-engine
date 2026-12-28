@@ -184,6 +184,68 @@ pub fn ops(ops: impl IntoIterator<Item = PathOp>) -> String {
     out
 }
 
+/// The outline a freehand stroke is filled from when the view is at `detail_scale`, and
+/// the scale that outline is drawn at.
+///
+/// A stroke made at depth (`size_scale`) is the stroke it stands for at 100%: its points
+/// and its width are divided by its scale, the outline is built and simplified there, and
+/// the canvas scales it back. Built in its own units it was wrong three ways at once —
+/// the nib's taper is a speed in units a sample (`freehand::FULL_SPEED`), the
+/// simplification is a third of a pixel *at 100%*, and the path is written in hundredths —
+/// so a wave drawn at 10,000% was a straight hairline, and a stroke drawn at 10% was
+/// always the thin end of the nib.
+///
+/// Empty when there is nothing to fill: fewer than two samples.
+pub fn freehand_outline(
+    points: &[[f64; 2]],
+    stroke_width: f64,
+    size_scale: f64,
+    detail_scale: f64,
+) -> (Vec<[f64; 2]>, f64) {
+    let scale = if size_scale.is_finite() && size_scale > 0.0 {
+        size_scale
+    } else {
+        1.0
+    };
+    let unit: std::borrow::Cow<[[f64; 2]]> = if scale == 1.0 {
+        points.into()
+    } else {
+        points
+            .iter()
+            .map(|p| [p[0] / scale, p[1] / scale])
+            .collect::<Vec<_>>()
+            .into()
+    };
+    let outline =
+        crate::freehand::stroke_outline(&unit, stroke_width / scale, crate::freehand::THINNING);
+    if outline.len() < 3 {
+        return (Vec::new(), scale);
+    }
+    let simplified = simplify(&outline, lod_tolerance(lod_level(detail_scale * scale)));
+    // A stroke so small it simplifies away entirely still has to show up as something.
+    let shape = if simplified.len() >= 3 {
+        simplified
+    } else {
+        outline
+    };
+    (shape, scale)
+}
+
+/// The cache key of [`freehand_outline`]: everything it is made from.
+pub fn freehand_key(
+    points: &[[f64; 2]],
+    stroke_width: f64,
+    size_scale: f64,
+    detail_scale: f64,
+) -> u64 {
+    let key = freehand_fingerprint(points, stroke_width, lod_level(detail_scale * size_scale));
+    if size_scale == 1.0 {
+        key
+    } else {
+        key ^ size_scale.to_bits().rotate_left(21)
+    }
+}
+
 /// A fast fingerprint of a freehand stroke's geometry at one detail level.
 ///
 /// Word by word rather than byte by byte: the rough-shape key hashes bytes, which is fine

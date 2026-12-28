@@ -92,10 +92,11 @@ impl DrawEngine {
                     &label.stroke_color
                 },
             );
-            label.base_font_size = Some(crate::scene::sticky::normalize_sticky_font_size(
+            label.base_font_size = Some(crate::scene::sticky::normalize_sticky_font_size_at(
                 label
                     .base_font_size
                     .unwrap_or_else(|| layout::font_size_of(&label)),
+                layout::unit_of(&container),
             ));
             label.stroke_color.clone_from(&ink);
             container.stroke_color = ink;
@@ -227,25 +228,29 @@ impl DrawEngine {
             return;
         }
         let style = self.get_next_style();
-        let pad = layout::BOUND_TEXT_PADDING;
         let mut containers = Vec::with_capacity(texts.len());
         for text in texts {
+            // A text made at depth gets the box it would get at 100%, at its own scale.
+            let scale = layout::unit_of(&text);
+            let pad = layout::BOUND_TEXT_PADDING * scale;
             let mut container = create_element(
                 DrawElementType::Rectangle,
                 Geometry {
                     x: text.x - pad,
                     y: text.y - pad,
-                    width: layout::container_dimension_for_bound_text(
+                    width: layout::container_dimension_at(
                         text.width,
                         DrawElementType::Rectangle,
                         None,
                         true,
+                        scale,
                     ),
-                    height: layout::container_dimension_for_bound_text(
+                    height: layout::container_dimension_at(
                         text.height,
                         DrawElementType::Rectangle,
                         None,
                         false,
+                        scale,
                     ),
                 },
                 style.clone(),
@@ -253,6 +258,8 @@ impl DrawEngine {
             );
             container.opacity = 100.0;
             container.angle = text.angle;
+            container.size_scale = text.size_scale;
+            container.stroke_width *= scale;
             container.group_ids.clone_from(&text.group_ids);
             container.frame_id.clone_from(&text.frame_id);
             container.bound_text_id = Some(text.id.clone());
