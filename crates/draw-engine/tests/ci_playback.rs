@@ -150,10 +150,13 @@ fn an_element_with_no_entrance_is_there_from_the_start_and_delays_nothing() {
     );
 }
 
+/// A label is written, not faded: letter by letter, once its shape is drawn — a speech
+/// bubble, then what is said in it. And what comes next waits for the last letter.
 #[test]
-fn a_label_comes_in_with_its_shape_and_not_as_a_step_of_its_own() {
+fn a_label_is_written_letter_by_letter_once_its_shape_is_drawn() {
     let mut shape = inside(box_at(0.0, 0.0, 200.0, 100.0), "shape");
     let mut label = inside(text_at(20.0, 30.0, 100.0, 25.0), "label");
+    label.text = Some("Hello there, traveller".into());
     shape.bound_text_id = Some("label".into());
     label.container_id = Some("shape".into());
     let elements = [
@@ -165,10 +168,120 @@ fn a_label_comes_in_with_its_shape_and_not_as_a_step_of_its_own() {
     let cues = scene_cues(elements.iter(), FRAME);
     let shape = cue(&cues, "shape");
     let label = cue(&cues, "label");
-    assert_eq!(label.kind, EnterKind::Fade);
-    assert!(label.start > shape.start && label.start < shape.end);
-    assert_close(label.end, shape.end);
-    assert_close(cue(&cues, "next").start, shape.end + CUE_GAP_MS);
+    assert_eq!(
+        label.kind,
+        EnterKind::Draw,
+        "written, as a text on its own is"
+    );
+    assert_close(label.start, shape.end);
+    assert_close(label.end - label.start, 22.0 * TEXT_MS_PER_CHAR);
+    assert_close(cue(&cues, "next").start, label.end + CUE_GAP_MS);
+}
+
+/// With a shape that is simply there, or that fades or pops in, the label does as it does.
+#[test]
+fn a_label_follows_a_shape_that_is_not_drawn() {
+    for (kind, wanted) in [
+        (EnterKind::None, EnterKind::None),
+        (EnterKind::Fade, EnterKind::Fade),
+        (EnterKind::Pop, EnterKind::Pop),
+    ] {
+        let mut shape = entering(
+            inside(box_at(0.0, 0.0, 200.0, 100.0), "shape"),
+            Entrance {
+                kind: Some(kind),
+                ..Default::default()
+            },
+        );
+        let mut label = inside(text_at(20.0, 30.0, 100.0, 25.0), "label");
+        label.text = Some("Hi".into());
+        shape.bound_text_id = Some("label".into());
+        label.container_id = Some("shape".into());
+        let cues = scene_cues([scene_frame(), shape, label].iter(), FRAME);
+        let (shape, label) = (cue(&cues, "shape"), cue(&cues, "label"));
+        assert_eq!(label.kind, wanted, "under a shape that enters by {kind:?}");
+        assert_close(label.start, shape.start);
+        assert_close(label.end, shape.end);
+    }
+}
+
+/// The scenes in the order they are played: by the step the path gave each, then, for
+/// frames nobody placed, in the order they were made — the host's `slidesFromScene`.
+#[test]
+fn the_scenes_are_ordered_by_their_step_on_the_path_then_as_they_were_made() {
+    let frame = |id: &str, step: Option<u32>| {
+        let mut frame = scene_frame();
+        frame.id = id.into();
+        frame.path_step = step;
+        frame
+    };
+    let mut gone = frame("gone", Some(0));
+    gone.is_deleted = true;
+    let elements = [
+        frame("made-first", None),
+        frame("third", Some(2)),
+        gone,
+        frame("first", Some(0)),
+        frame("made-last", None),
+        frame("second", Some(1)),
+    ];
+    assert_eq!(
+        scene_order(elements.iter()),
+        ["first", "second", "third", "made-first", "made-last"]
+    );
+}
+
+/// While a scene is played, the scenes after it are still blank paper — or an overview
+/// would show the whole story before it is told — and the ones before it are whole. A
+/// frame itself is a camera, not a drawing: no border, no name, in any scene.
+#[test]
+fn while_playing_later_scenes_are_blank_earlier_ones_whole_and_frames_are_not_drawn() {
+    let frame = |id: &str, step: u32| {
+        let mut frame = scene_frame();
+        frame.id = id.into();
+        frame.path_step = Some(step);
+        frame
+    };
+    let within = |id: &str, frame: &str| {
+        let mut element = box_at(0.0, 0.0, 100.0, 80.0);
+        element.id = id.into();
+        element.frame_id = Some(frame.into());
+        element
+    };
+    let mut loose = box_at(0.0, 0.0, 100.0, 80.0);
+    loose.id = "loose".into();
+    // Made out of order: the path says one, two, three.
+    let mut engine = engine_with_scene(vec![
+        frame("three", 2),
+        frame("one", 0),
+        frame("two", 1),
+        within("in-three", "three"),
+        within("in-one", "one"),
+        within("in-two", "two"),
+        loose,
+    ]);
+    assert!(
+        engine.playback_reveal().is_empty(),
+        "nothing is hidden at rest"
+    );
+
+    // Scene two, long after everything in it has arrived.
+    engine.set_playback("two", 1e9);
+    let reveal = engine.playback_reveal();
+    let hidden = |id: &str| reveal.get(id).is_some_and(|reveal| reveal.progress == 0.0);
+    assert!(hidden("in-three"), "the scene after is blank");
+    assert!(!reveal.contains_key("in-one"), "the scene before is whole");
+    assert!(!reveal.contains_key("in-two"), "this one has been drawn");
+    assert!(
+        !reveal.contains_key("loose"),
+        "what is in no scene is always there"
+    );
+    for id in ["one", "two", "three"] {
+        assert!(hidden(id), "the frame {id} is not drawn while playing");
+    }
+
+    engine.clear_playback();
+    assert!(engine.playback_reveal().is_empty(), "and all of it is back");
 }
 
 #[test]
@@ -272,9 +385,12 @@ fn playback_shows_a_moment_of_a_scene_without_touching_the_scene() {
     assert!(!engine.take_dirty());
 
     engine.set_playback(FRAME, 1_000_000.0);
-    assert!(
-        engine.playback_reveal().is_empty(),
-        "past the end, everything is there"
+    // Past the end everything the scene holds is there. The frame alone stays out of the
+    // picture: it is the camera's, and has no border while a scene is played.
+    assert_eq!(
+        engine.playback_reveal().keys().collect::<Vec<_>>(),
+        [FRAME],
+        "past the end, everything the scene holds is there"
     );
 
     engine.clear_playback();

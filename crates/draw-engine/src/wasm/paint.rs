@@ -14,8 +14,8 @@ use crate::render::cache::{shape_fingerprint, ShapeCache};
 use crate::render::default_arrowhead;
 use crate::render::opts::{dash_array, generate_rough_options};
 use crate::render::reveal::{
-    ease_out, fill_alpha, outline_progress, partial_outline, partial_points, partial_text,
-    pop_scale,
+    brush_sweeps, ease_out, fill_box, fill_progress, outline_progress, partial_outline,
+    partial_points, partial_text, pop_scale, sketch_so_far,
 };
 use crate::render::scroll::{chrome_digest, layer_key, LayerKey};
 use crate::scene::element::StrokeStyle;
@@ -313,7 +313,9 @@ fn replay(ctx: &CanvasRenderingContext2d, element: &DrawElement) {
 }
 
 /// [`replay`] for an element still being traced as its scene is played: its outline so
-/// far, and its fill coming in under the end of it (`render/reveal.rs`).
+/// far, and its fill laid in under the end of it — a hatching stroke by stroke, a colour
+/// sweep by sweep of the marker, each at full strength where it has been
+/// (`render/reveal.rs`). Never at part strength: that is a fade.
 ///
 /// Built afresh and kept nowhere. The path cache holds a shape's *whole* geometry, keyed
 /// by what the geometry is; a part of it is a different path every frame for the second
@@ -321,8 +323,7 @@ fn replay(ctx: &CanvasRenderingContext2d, element: &DrawElement) {
 /// The rough geometry itself still comes from [`SHAPES`], so the jitter is the element's
 /// own and the finished outline is exactly the one painted from then on.
 fn replay_traced(ctx: &CanvasRenderingContext2d, element: &DrawElement, progress: f64) {
-    let alpha = own_alpha(element);
-    let fill = fill_alpha(progress);
+    let fill = fill_progress(progress);
     let fill_weight = element.stroke_width / 2.0;
     SHAPES.with(|shapes| {
         let mut shapes = shapes.borrow_mut();
@@ -330,29 +331,47 @@ fn replay_traced(ctx: &CanvasRenderingContext2d, element: &DrawElement, progress
             return;
         };
         if fill > 0.0 {
-            let fills = Drawable {
+            // A hatching: the strokes drawn so far.
+            let sketch = Drawable {
+                shape: drawable.shape,
+                sets: sketch_so_far(&drawable.sets, fill),
+            };
+            for (_, path) in build_paths(&sketch) {
+                set_stroke(ctx, &element.background_color);
+                set_line_width_cached(ctx, fill_weight);
+                set_dash_cached(ctx, None);
+                ctx.stroke_with_path(&path);
+            }
+            // A colour: all of it, cut to where the marker has been.
+            let solid = Drawable {
                 shape: drawable.shape,
                 sets: drawable
                     .sets
                     .iter()
-                    .filter(|set| set.kind != OpSetKind::Path)
+                    .filter(|set| set.kind == OpSetKind::FillPath)
                     .cloned()
                     .collect(),
             };
-            set_alpha_cached(ctx, alpha * fill);
-            for (kind, path) in build_paths(&fills) {
-                if kind == OpSetKind::FillPath {
-                    set_fill(ctx, &element.background_color);
-                    set_dash_cached(ctx, None);
-                    ctx.fill_with_path_2d(&path);
-                } else {
-                    set_stroke(ctx, &element.background_color);
-                    set_line_width_cached(ctx, fill_weight);
-                    set_dash_cached(ctx, None);
-                    ctx.stroke_with_path(&path);
+            if let Some((x, y, width, height)) = fill_box(&solid.sets) {
+                ctx.save();
+                ctx.begin_path();
+                for quad in brush_sweeps(width, height, fill) {
+                    ctx.move_to(x + quad[0][0], y + quad[0][1]);
+                    for corner in &quad[1..] {
+                        ctx.line_to(x + corner[0], y + corner[1]);
+                    }
+                    ctx.close_path();
                 }
+                ctx.clip();
+                set_fill(ctx, &element.background_color);
+                for (_, path) in build_paths(&solid) {
+                    ctx.fill_with_path_2d(&path);
+                }
+                ctx.restore();
+                // `restore` put the context's styles back; the caches still hold what was
+                // set inside the clip.
+                STATE.with(|s| s.borrow_mut().reset());
             }
-            set_alpha_cached(ctx, alpha);
         }
         let outline = Drawable {
             shape: drawable.shape,
@@ -2086,10 +2105,24 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
     let detail = DETAIL_SCALE.with(std::cell::Cell::get);
     // The outline is the 100% stroke's, and the canvas scales it (`freehand_outline`).
     let unit = crate::text::layout::unit_of(element);
+    // A loop with a colour: the colour first, under the ink, as the oracle paints its two
+    // shapes in order (`renderElement.ts@1118751f:496-520`). The fill is a drawable like
+    // any shape's (`render/shape.rs`), cached and brushed in the same way.
+    let coloured = crate::render::opts::is_path_a_loop(element)
+        && !crate::scene::is_transparent(&element.background_color);
+    if coloured {
+        with_element_transform(ctx, view, element, || replay(ctx, element));
+    }
     // Still being traced as its scene is played: the stroke so far, along its length. Not
-    // cached, for the reason `replay_traced` is not.
+    // cached, for the reason `replay_traced` is not. With a colour to lay in afterwards
+    // the line takes the outline's share of the entrance, as a shape's does.
     if let Some(progress) = tracing(element) {
-        let traced = partial_points(points, progress);
+        let line = if coloured {
+            outline_progress(progress)
+        } else {
+            progress
+        };
+        let traced = partial_points(points, line);
         if traced.len() < 2 {
             return;
         }

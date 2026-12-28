@@ -281,8 +281,21 @@ fn element_svg<'a>(
                 .map(|&[px, py]| format!("{},{}", rect.x + px, rect.y + py))
                 .collect::<Vec<_>>()
                 .join(" ");
+            // A loop with a colour is filled, under its ink (`render/shape.rs`): the same
+            // points as a polygon, with no edge of its own.
+            let fill = if crate::render::opts::is_path_a_loop(element)
+                && !crate::scene::is_transparent(&element.background_color)
+            {
+                format!(
+                    "<polygon points=\"{pts}\" stroke=\"none\" fill=\"{}\" opacity=\"{}\"/>",
+                    palette.fill(&element.background_color),
+                    element.opacity / 100.0
+                )
+            } else {
+                String::new()
+            };
             format!(
-                "<polyline points=\"{pts}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"round\" stroke-linecap=\"round\" opacity=\"{}\"/>",
+                "{fill}<polyline points=\"{pts}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"round\" stroke-linecap=\"round\" opacity=\"{}\"/>",
                 palette.color(&element.stroke_color),
                 element.stroke_width,
                 element.opacity / 100.0

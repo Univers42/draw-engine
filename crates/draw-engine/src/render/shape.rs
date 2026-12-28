@@ -9,6 +9,7 @@
 //! dragging an element never regenerates a single op, only resizing does. The shape
 //! cache depends on it.
 
+use draw_rough::ops::OpSetKind;
 use draw_rough::renderer::Segment;
 use draw_rough::{generator, Drawable, Op, Options};
 
@@ -209,6 +210,10 @@ fn scaled(mut drawable: Drawable, s: f64) -> Drawable {
     drawable
 }
 
+/// How far the curve a freehand loop is filled along may stray from its samples: the
+/// oracle's `simplify(points, 0.75)`.
+const FREEDRAW_FILL_TOLERANCE: f64 = 0.75;
+
 fn unit_drawable(element: &DrawElement) -> Option<Drawable> {
     // Absolute: a negative extent means the element is mirrored on that axis, and the
     // mirror is a sign in the painter's transform, not a different shape. Generating from
@@ -282,8 +287,33 @@ fn unit_drawable(element: &DrawElement) -> Option<Drawable> {
             })
         }
 
-        // Not rough-drawn: text is filled glyphs, freedraw is a stroke outline.
-        DrawElementType::Text | DrawElementType::Freedraw => None,
+        // Not rough-drawn: text is filled glyphs.
+        DrawElementType::Text => None,
+
+        // A stroke's ink is its own outline, never a rough line (`freehand.rs`). But a
+        // stroke that closes on itself and has a colour is **filled**, and the fill is
+        // rough's: the oracle's first shape of two for a freedraw
+        // (`packages/element/src/shape.ts@1118751f:978-989`) — a curve through the points
+        // simplified to 0.75 (`getFreedrawFillCurvePoints`, `:580-581`), with the
+        // element's fill options (`:245-251`) and `stroke: "none"`. rough generates the
+        // line all the same and its canvas skips it; here it is dropped, which leaves
+        // the fill exactly as generated.
+        DrawElementType::Freedraw => {
+            let o = generate_rough_options(element, false);
+            if !o.filled {
+                return None;
+            }
+            let points = crate::render::path_data::simplify(
+                element.points.as_deref().unwrap_or(&[]),
+                FREEDRAW_FILL_TOLERANCE,
+            );
+            if points.len() < 3 {
+                return None;
+            }
+            let mut fill = generator::curve(&points, o);
+            fill.sets.retain(|set| set.kind != OpSetKind::Path);
+            (!fill.sets.is_empty()).then_some(fill)
+        }
 
         DrawElementType::Figure => {
             let params = element.figure.clone().unwrap_or_default();

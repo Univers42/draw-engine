@@ -29,9 +29,65 @@ pub fn outline_progress(progress: f64) -> f64 {
     (progress / OUTLINE_SHARE).clamp(0.0, 1.0)
 }
 
-/// How opaque the fill is at `progress` of an entrance, as a fraction of its own opacity.
-pub fn fill_alpha(progress: f64) -> f64 {
+/// How much of the fill has been laid in at `progress` of an entrance.
+///
+/// A share of the *work*, not an opacity: a colour is brushed in sweep by sweep
+/// ([`brush_sweeps`]) and a hatching drawn stroke by stroke ([`sketch_so_far`]), each at
+/// full strength where the marker has been. It used to be the fill's alpha, and a colour
+/// that brightens from nothing is a fade — the one thing a hand cannot do.
+pub fn fill_progress(progress: f64) -> f64 {
     ((progress - FILL_FROM) / (1.0 - FILL_FROM)).clamp(0.0, 1.0)
+}
+
+/// How many sweeps of the marker lay a colour in.
+pub const BRUSH_SWEEPS: usize = 6;
+/// The slant of a sweep, in radians: up to the right, the way a right hand colours.
+const BRUSH_SLANT: f64 = -0.35;
+/// How far a sweep reaches over the one beside it, as a share of its width, so no hairline
+/// of paper shows between two.
+const BRUSH_OVERLAP: f64 = 0.08;
+
+/// Where the marker has been when `share` (0 to 1) of a colour is laid into a box
+/// `width` by `height`: one four-cornered band a sweep, in the box's own coordinates.
+///
+/// The sweeps are slanted bands stacked across the box, the first going out and the next
+/// coming back, as a hand colours without lifting. The painter clips the fill to them; the
+/// bands reach past the box, and the fill's own shape cuts them to it. Nothing at 0, and
+/// at 1 the whole box is under them.
+pub fn brush_sweeps(width: f64, height: f64, share: f64) -> Vec<[[f64; 2]; 4]> {
+    let share = share.clamp(0.0, 1.0);
+    if !(width > 0.0 && height > 0.0 && share > 0.0) {
+        return Vec::new();
+    }
+    let (sin, cos) = BRUSH_SLANT.sin_cos();
+    let (cx, cy) = (width / 2.0, height / 2.0);
+    // The box's reach along a sweep and across it, from its middle.
+    let along = (cx * cos).abs() + (cy * sin).abs();
+    let across = (cx * sin).abs() + (cy * cos).abs();
+    #[allow(clippy::cast_precision_loss)]
+    let sweeps = BRUSH_SWEEPS as f64;
+    let band = 2.0 * across / sweeps;
+    let done = share * sweeps;
+    (0..BRUSH_SWEEPS)
+        .filter_map(|k| {
+            #[allow(clippy::cast_precision_loss)]
+            let k_f = k as f64;
+            let part = (done - k_f).clamp(0.0, 1.0);
+            if part <= 0.0 {
+                return None;
+            }
+            let v0 = -across + k_f * band - band * BRUSH_OVERLAP;
+            let v1 = -across + (k_f + 1.0) * band + band * BRUSH_OVERLAP;
+            let reach = 2.0 * along * part;
+            let (u0, u1) = if k % 2 == 0 {
+                (-along, -along + reach)
+            } else {
+                (along - reach, along)
+            };
+            let at = |u: f64, v: f64| [cx + u * cos - v * sin, cy + u * sin + v * cos];
+            Some([at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)])
+        })
+        .collect()
 }
 
 /// Fast, then settling: the curve every entrance that is not a tracing follows.
@@ -142,13 +198,39 @@ pub fn partial_ops(ops: &[Op], share: f64) -> Vec<Op> {
 /// The outline of a drawable — its [`OpSetKind::Path`] sets, the ones that are stroked —
 /// traced to `share` as one line: the first set whole before the second begins. rough
 /// strokes a shape twice, and this is what makes the second pass follow the first, as a
-/// hand going over its own line does. The fills are not here: they fade
-/// ([`fill_alpha`]), they are not traced.
+/// hand going over its own line does. The fills are not here: a hatching has its own
+/// tracing ([`sketch_so_far`]) and a colour is brushed in ([`brush_sweeps`]).
 pub fn partial_outline(sets: &[OpSet], share: f64) -> Vec<OpSet> {
-    let outline: Vec<&OpSet> = sets
+    traced_sets(sets, OpSetKind::Path, share)
+}
+
+/// A drawable's hatching — its [`OpSetKind::FillSketch`] sets, every pattern fill — drawn
+/// to `share`, stroke by stroke in the order rough laid them.
+pub fn sketch_so_far(sets: &[OpSet], share: f64) -> Vec<OpSet> {
+    traced_sets(sets, OpSetKind::FillSketch, share)
+}
+
+/// The box round every point of a drawable's solid fills ([`OpSetKind::FillPath`]), as
+/// `(x, y, width, height)` in its own coordinates: what the marker has to cover.
+pub fn fill_box(sets: &[OpSet]) -> Option<(f64, f64, f64, f64)> {
+    let mut bounds: Option<(f64, f64, f64, f64)> = None;
+    for op in sets
         .iter()
-        .filter(|set| set.kind == OpSetKind::Path)
-        .collect();
+        .filter(|set| set.kind == OpSetKind::FillPath)
+        .flat_map(|set| set.ops.iter())
+    {
+        for &[x, y] in op.data().as_chunks::<2>().0 {
+            bounds = Some(match bounds {
+                None => (x, y, x, y),
+                Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+            });
+        }
+    }
+    bounds.map(|(x0, y0, x1, y1)| (x0, y0, x1 - x0, y1 - y0))
+}
+
+fn traced_sets(sets: &[OpSet], kind: OpSetKind, share: f64) -> Vec<OpSet> {
+    let outline: Vec<&OpSet> = sets.iter().filter(|set| set.kind == kind).collect();
     if share >= 1.0 {
         return outline.into_iter().cloned().collect();
     }
@@ -165,7 +247,7 @@ pub fn partial_outline(sets: &[OpSet], share: f64) -> Vec<OpSet> {
             ops.pop();
         }
         if !ops.is_empty() {
-            traced.push(OpSet::path(ops));
+            traced.push(OpSet { kind, ops });
         }
     }
     traced

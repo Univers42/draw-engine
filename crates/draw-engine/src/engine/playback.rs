@@ -17,8 +17,8 @@ use serde::Serialize;
 
 use crate::engine::DrawEngine;
 use crate::scene::playback::{
-    cues_end, resolved_hold_ms, resolved_transition, reveal_at, scene_cues, EnterKind, EnterSpeed,
-    Entrance, Reveal, SceneTransition, MAX_HOLD_MS,
+    cues_end, resolved_hold_ms, resolved_transition, reveal_at, scene_cues, scene_order, EnterKind,
+    EnterSpeed, Entrance, Reveal, SceneTransition, MAX_HOLD_MS,
 };
 use crate::scene::{is_frame, DrawElement};
 
@@ -80,7 +80,32 @@ impl DrawEngine {
     /// is not drawn, what is under way is drawn so far. Nothing is written — no element
     /// changes, no step of history, no event.
     pub fn set_playback(&mut self, frame_id: &str, t_ms: f64) {
-        let reveal = reveal_at(&scene_cues(self.scene.iter_ordered(), frame_id), t_ms);
+        let mut reveal = reveal_at(&scene_cues(self.scene.iter_ordered(), frame_id), t_ms);
+        let blank = Reveal {
+            progress: 0.0,
+            kind: EnterKind::None,
+        };
+        // The scenes after this one are still blank paper. A story that opens on an
+        // overview would otherwise show every scene before it is told, and a scene nested
+        // in this one would be there before the camera ever went to it.
+        let order = scene_order(self.scene.iter_ordered());
+        if let Some(at) = order.iter().position(|id| *id == frame_id) {
+            let later: std::collections::HashSet<&str> = order[at + 1..].iter().copied().collect();
+            for element in self.scene.iter_ordered().filter(|element| {
+                !element.is_deleted
+                    && element
+                        .frame_id
+                        .as_deref()
+                        .is_some_and(|frame| later.contains(frame))
+            }) {
+                reveal.insert(element.id.clone(), blank);
+            }
+        }
+        // A frame is a camera, not a drawing: while a scene is played none of them has a
+        // border, and none has a name (`frame.rs` › `frame_chrome`).
+        for frame in order {
+            reveal.insert(frame.to_owned(), blank);
+        }
         self.show_reveal(reveal, true);
     }
 
