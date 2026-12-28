@@ -34,7 +34,9 @@ pub use engine::{
     LinkDirection, NoopPainter, Notice, PaintView, Painter, Peer, PeerMark, TextEditLayout,
     TextEditRequest, TextEditSession,
 };
-pub use engine::{EnterFacts, SceneFacts, ScenePlan};
+pub use engine::{
+    EnterFacts, OnionGhost, SceneFacts, ScenePlan, CEL_GAP, CEL_HOLD_MS, ONION_OPACITY,
+};
 pub use export::{
     dark_mode_filter, elements_from_json, fit_thumbnail, font_face_files, insert_text_chunk,
     restore, scene_payload, scene_to_json, scene_to_svg, thumbnail_options, thumbnail_scale,

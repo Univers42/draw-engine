@@ -1048,6 +1048,10 @@ export interface Entrance {
 export interface SceneTiming {
   hold?: number;
   transition?: SceneTransition;
+  /** What it holds is there at once, none drawn in: a flipbook's cel. */
+  instant?: boolean;
+  /** The frame this one follows as a cel: whose content is ghosted under it. */
+  after?: string;
 }
 
 /** The selection's entrance, resolved: a value everything shares, or `null` for mixed. */
@@ -1061,6 +1065,8 @@ export interface EnterFacts {
 export interface SceneFacts {
   hold: number | null;
   transition: SceneTransition | null;
+  /** Whether what they hold is there at once: a flipbook's cels. */
+  instant: boolean | null;
 }
 
 /** One scene for the host that plays them, in milliseconds. */

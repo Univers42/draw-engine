@@ -1224,6 +1224,11 @@ fn paint_elements_faded(
         ERASE_FADE.with(|fade| fade.set(if marked { READY_TO_ERASE_OPACITY } else { 1.0 }));
         REVEAL.with(|playing| playing.set(reveal));
         paint_element(ctx, view_transform, element, view);
+        // A flipbook cel: the cel before it, ghosted on its paper and under what it holds
+        // — the frame is painted first, its children after (`engine/flipbook.rs`).
+        if let Some(ghost) = view.onion.get(element.id.as_str()) {
+            paint_onion(ctx, view, view_transform, element, ghost);
+        }
         if clip.is_some() {
             ctx.restore();
             // `restore` put the context's alpha, stroke, fill, dash and font back to what
@@ -1237,6 +1242,47 @@ fn paint_elements_faded(
     }
     ERASE_FADE.with(|fade| fade.set(1.0));
     REVEAL.with(|playing| playing.set(None));
+}
+
+/// The cel before `cel`, drawn faintly where `cel` is and cut off at its edge.
+fn paint_onion(
+    ctx: &CanvasRenderingContext2d,
+    view: &PaintView,
+    view_transform: [f64; 6],
+    cel: &DrawElement,
+    ghost: &crate::engine::OnionGhost,
+) {
+    let dpr = view.dpr;
+    ctx.save();
+    // The clip is set under the plain device transform, as a frame's is: fixed in device
+    // space, so each ghost is free to set its own transform afterwards.
+    let _ = ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
+    let bounds = crate::scene::element_bounds(cel);
+    let tl = crate::world_to_screen(view.camera, bounds.min_x, bounds.min_y);
+    let br = crate::world_to_screen(view.camera, bounds.max_x, bounds.max_y);
+    ctx.begin_path();
+    ctx.rect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+    ctx.clip();
+    // The same view, moved by the distance between the two cels.
+    let v = view_transform;
+    let shifted = [
+        v[0],
+        v[1],
+        v[2],
+        v[3],
+        v[4] + v[0] * ghost.dx + v[2] * ghost.dy,
+        v[5] + v[1] * ghost.dx + v[3] * ghost.dy,
+    ];
+    ERASE_FADE.with(|fade| fade.set(crate::engine::ONION_OPACITY));
+    REVEAL.with(|playing| playing.set(None));
+    for element in &ghost.elements {
+        paint_element(ctx, shifted, element, view);
+    }
+    ctx.restore();
+    // `restore` put the context back; the caches still hold what was set inside.
+    STATE.with(|s| s.borrow_mut().reset());
+    FONT.with(|f| *f.borrow_mut() = None);
+    ERASE_FADE.with(|fade| fade.set(1.0));
 }
 
 /// Draws the static scene — background, grid, elements, frame names — into `ctx`.

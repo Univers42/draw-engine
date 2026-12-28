@@ -61,6 +61,9 @@ pub struct PaintView<'a> {
     pub reveal: &'a std::collections::HashMap<String, crate::scene::playback::Reveal>,
     /// Changes whenever `reveal` does. The painter keys its cached layer on it.
     pub reveal_revision: u64,
+    /// What is ghosted under each flipbook cel, by the cel's id: the cel before it, moved
+    /// to lie where this one is (`flipbook.rs`). Empty unless the onion skin is on.
+    pub onion: std::collections::HashMap<&'a str, super::OnionGhost<'a>>,
     /// The flowchart cluster previewed while Ctrl/Cmd is held (`engine/flowchart.rs`),
     /// culled to the viewport. Not in `elements`: it is painted faded over the cached
     /// picture of the board, which it changes on every press without touching.
@@ -195,6 +198,7 @@ fn without_editor_chrome(view: &mut PaintView<'_>) {
     view.binding_midpoint = None;
     view.erasing = no_marks();
     view.reveal = no_reveal();
+    view.onion = std::collections::HashMap::new();
 }
 
 /// One peer's hold, as the painter draws it. See `peers.rs`.
@@ -569,6 +573,7 @@ impl DrawEngine {
             erasing_revision: self.erasing_revision,
             reveal: &self.reveal,
             reveal_revision: self.reveal_revision,
+            onion: self.onion_ghosts(),
             flowchart_pending,
             selected,
             group_box,

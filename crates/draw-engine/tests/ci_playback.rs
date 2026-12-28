@@ -206,6 +206,7 @@ fn an_entrance_and_a_scene_timing_survive_the_scene_document() {
     frame.scene = Some(SceneTiming {
         hold: Some(2500),
         transition: Some(SceneTransition::Cut),
+        ..SceneTiming::default()
     });
     let shape = entering(inside(box_at(0.0, 0.0, 100.0, 80.0), "a"), entrance.clone());
     let engine = engine_with_scene(vec![frame, shape]);
@@ -302,6 +303,7 @@ fn the_scene_plan_gives_each_frame_its_length_its_hold_and_its_transition() {
     second.scene = Some(SceneTiming {
         hold: Some(300),
         transition: Some(SceneTransition::Cut),
+        ..SceneTiming::default()
     });
     let elements = vec![
         scene_frame(),

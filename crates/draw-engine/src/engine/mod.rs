@@ -20,6 +20,7 @@ mod debug;
 mod edit_by_id;
 mod elbow;
 mod eraser;
+mod flipbook;
 mod flowchart;
 mod frame;
 mod frame_rename;
@@ -51,6 +52,7 @@ pub mod vectorize;
 pub use convert::{ConvertTo, LinearType};
 pub use debug::{DebugInteraction, DebugScene, DebugState, DebugViewport};
 pub use edit_by_id::EditOutcome;
+pub use flipbook::{OnionGhost, CEL_GAP, CEL_HOLD_MS, ONION_OPACITY};
 pub use flowchart::LinkDirection;
 pub use frame::{NoopPainter, PaintView, Painter, PeerMark};
 pub use hover::HoverCursor;
@@ -280,6 +282,13 @@ pub struct DrawEngine {
     reveal: HashMap<String, crate::scene::playback::Reveal>,
     /// Bumped whenever `reveal` changes, for the same reason `erasing_revision` is.
     reveal_revision: u64,
+    /// Whether a scene is being played. Not the same as `reveal` having something in it:
+    /// a flipbook cel is shown whole, so nothing of it is ever "still coming in", and it
+    /// is being played all the same.
+    playing: bool,
+    /// Whether the cel before is ghosted under each cel (`flipbook.rs`). A way of looking,
+    /// like the grid: session state, in no scene and no save.
+    onion_skin: bool,
     /// Alt, as of the last pointer move. See `set_alt_held`.
     alt_held: bool,
     /// Ctrl/Cmd, as of the last press or move: while held, an arrow end binds to nothing,
@@ -414,6 +423,8 @@ impl DrawEngine {
             erasing_revision: 0,
             reveal: HashMap::new(),
             reveal_revision: 0,
+            playing: false,
+            onion_skin: false,
             alt_held: false,
             ctrl_held: false,
             history: SnapshotHistory::new(stamp::HistoryEntry::default(), |entry| entry.seq, 200),
