@@ -456,6 +456,17 @@ export interface PngExport {
   selectionOnly?: boolean;
 }
 
+/**
+ * What `DrawEngine.editElements` did with each id it was given, in the order given.
+ * `skipped` were named but left as they were: not on the board, locked, held by someone
+ * else, a label asked to move without its shape, or asked for nothing that can be done.
+ */
+export interface EditOutcome {
+  edited: string[];
+  deleted: string[];
+  skipped: string[];
+}
+
 /** What a thumbnail export is asked for. The size is the engine's, so there is no scale. */
 export interface ThumbnailExport {
   /** See [`PngExport.darkMode`]. */

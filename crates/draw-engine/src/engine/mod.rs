@@ -17,6 +17,7 @@ mod bucket;
 mod clipboard;
 mod convert;
 mod debug;
+mod edit_by_id;
 mod elbow;
 mod eraser;
 mod flowchart;
@@ -49,6 +50,7 @@ pub mod vectorize;
 
 pub use convert::{ConvertTo, LinearType};
 pub use debug::{DebugInteraction, DebugScene, DebugState, DebugViewport};
+pub use edit_by_id::EditOutcome;
 pub use flowchart::LinkDirection;
 pub use frame::{NoopPainter, PaintView, Painter, PeerMark};
 pub use hover::HoverCursor;
@@ -290,6 +292,9 @@ pub struct DrawEngine {
     settled_selection: std::rc::Rc<stamp::SelectionState>,
     /// Between a press and its release, when what the press selects is not settled yet.
     pointer_open: bool,
+    /// While several edits are being made as one: each would commit a step of its own,
+    /// and commits nothing until this is let go ([`Self::edit_elements`]).
+    history_held: bool,
     /// The right-button session in progress, if one is. Outlives the gesture it holds,
     /// because the platform's `contextmenu` can arrive after the release that ended it —
     /// see [`Self::consumes_context_menu`] and [`crate::pan`].
@@ -415,6 +420,7 @@ impl DrawEngine {
             history_seq: 0,
             settled_selection: std::rc::Rc::default(),
             pointer_open: false,
+            history_held: false,
             secondary_pan: None,
             suppress_next_context_menu: false,
             remote_refused: std::collections::HashMap::new(),

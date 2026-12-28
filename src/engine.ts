@@ -25,6 +25,7 @@ import type {
   DrawPeer,
   DrawTheme,
   DrawTool,
+  EditOutcome,
   Entrance,
   FigureParams,
   FlipAxis,
@@ -644,6 +645,40 @@ export class DrawEngine {
    */
   insertJson(json: string, at?: { x: number; y: number }): boolean {
     return this.inner.insertJson(json, at?.x, at?.y);
+  }
+
+  /**
+   * A scene drawn by a program that has read this board — an AI, through the host's
+   * link — placed exactly where its own coordinates say, in **world** units, and attached
+   * to what is already there: an arrow's end that names an element on the board is bound
+   * to it, and a text whose `containerId` names a shape there that has no label becomes
+   * its label. Texts are laid out and shapes grown to hold them, as `insertJson` does.
+   *
+   * One step of undo. The selection and the tool stay as they were: they are the
+   * person's. Every element gets a new id, and the answer pairs each authored id with
+   * the one it was given, in the order given. `null`, with nothing changed, for what
+   * does not read as a scene or holds no element.
+   */
+  insertPlaced(json: string): [authored: string, given: string][] | null {
+    const given = this.inner.insertPlaced(json);
+    return given ? parseJson<[string, string][] | null>(given, null) : null;
+  }
+
+  /**
+   * Edits elements by id — `{"edits":[{"id", "x"?, "y"?, "style"?, "text"?, "delete"?}]}`
+   * — as **one** step of undo, with the selection left as it was, less what was deleted.
+   *
+   * Each edit is the selection's own, so nothing behaves differently from the same edit
+   * made by hand: a move carries the label and re-routes bound arrows, a `text` on a
+   * shape rewrites its label, a `delete` lets the element's arrows go. `x` and `y` are
+   * where its left and top edge go, in **world** units.
+   *
+   * `null`, with nothing changed, for a payload that does not read, and while the person
+   * is in the middle of a gesture, a path, a line's points or a text.
+   */
+  editElements(json: string): EditOutcome | null {
+    const outcome = this.inner.editElements(json);
+    return outcome ? parseJson<EditOutcome | null>(outcome, null) : null;
   }
 
   /**
