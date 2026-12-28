@@ -9,6 +9,10 @@
 //!   if they converge, culling has stopped working.
 //! - `shape_cache` guards the rule that translation is free and resizing is not.
 //! - `generate` is the raw cost of rough geometry, which is what the cache is avoiding.
+//! - `ink` is what a frame pays to ask, for every element colour, what the theme draws
+//!   it in. `stored` is a theme that does not ask and must stay a branch; `dark_ink` is
+//!   one that does, with a keep list, and must stay a lookup — if it approaches
+//!   `unmemoised`, the memo has stopped remembering.
 
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
 use std::hint::black_box;
@@ -205,11 +209,69 @@ fn bench_drag(c: &mut Criterion) {
     group.finish();
 }
 
+/// The colours a frame of `elements` shapes asks about: a stroke and a fill each, drawn
+/// from a palette of the size a real board has.
+fn frame_colours(elements: usize) -> Vec<&'static str> {
+    const PALETTE: [&str; 10] = [
+        "#1e1e1e",
+        "#e03131",
+        "#2f9e44",
+        "#1971c2",
+        "#f08c00",
+        "#ffc9c9",
+        "#b2f2bb",
+        "#a5d8ff",
+        "#ffec99",
+        "transparent",
+    ];
+    (0..elements * 2)
+        .map(|n| PALETTE[n % PALETTE.len()])
+        .collect()
+}
+
+fn bench_ink(c: &mut Criterion) {
+    use draw_engine::render::ink::InkMemo;
+    use draw_engine::{dark_theme, DrawTheme};
+
+    let colours = frame_colours(10_000);
+    let asking = DrawTheme {
+        dark_ink: true,
+        // The size of a host's list: its own legacy inks and one per dark theme.
+        dark_ink_keep: (0..25).map(|n| format!("#f8f9{n:02x}")).collect(),
+        ..dark_theme()
+    };
+    let mut group = c.benchmark_group("ink");
+    for (name, theme) in [("stored", dark_theme()), ("dark_ink", asking.clone())] {
+        group.bench_function(format!("{name}/10000"), |b| {
+            let mut memo = InkMemo::default();
+            b.iter(|| {
+                memo.follow(&theme);
+                let mut bytes = 0;
+                for colour in &colours {
+                    bytes += memo.drawn(black_box(colour)).len();
+                }
+                black_box(bytes)
+            })
+        });
+    }
+    group.bench_function("unmemoised/10000", |b| {
+        b.iter(|| {
+            let mut bytes = 0;
+            for colour in &colours {
+                bytes += asking.ink(black_box(colour)).len();
+            }
+            black_box(bytes)
+        })
+    });
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_paint_view,
     bench_shape_cache,
     bench_generate,
-    bench_drag
+    bench_drag,
+    bench_ink
 );
 criterion_main!(benches);
