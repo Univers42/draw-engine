@@ -1104,7 +1104,7 @@ impl DrawEngine {
                     / crate::text::layout::bound_text_max_width(&latest, size)
             };
             let next = size * scale;
-            if !(next.is_finite() && next >= crate::selection::MIN_FONT_SIZE) {
+            if !(next.is_finite() && next >= crate::selection::MIN_FONT_SIZE * label.unit()) {
                 return;
             }
             label.font_size = Some(next);
@@ -1374,7 +1374,8 @@ impl DrawEngine {
             }
             let ratio = next_height / latest.height;
             let size = crate::text::layout::font_size_of(&latest) * ratio;
-            if !(size.is_finite() && size >= MIN_FONT_SIZE) {
+            // A point of the text's own is the least it may be (`DrawElement::unit`).
+            if !(size.is_finite() && size >= MIN_FONT_SIZE * latest.unit()) {
                 return;
             }
             let width = latest.width * ratio;

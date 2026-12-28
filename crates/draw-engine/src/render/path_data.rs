@@ -24,18 +24,38 @@ use std::fmt::Write;
 /// A third of a pixel is below what antialiasing can show.
 pub const LOD_TOLERANCE_PX: f64 = 0.33;
 
-/// The detail level for a zoom, as a power of two: 0 at 100% and above, -1 at 50%, -2 at
-/// 25%, and so on, down to -8.
+/// The most detail a path is built with: the level of the deepest zoom there is
+/// (`MAX_ZOOM`, 2^33.2), on a display of two device pixels a pixel.
+pub const MAX_LOD_LEVEL: i32 = 34;
+
+/// The detail level for a zoom, as a power of two: 0 at 100%, -1 at 50%, -2 at 25%, and
+/// so on down to -8; 1 at 200%, 2 at 400%, and so on up to [`MAX_LOD_LEVEL`].
 ///
 /// Levels rather than the exact scale, so a cached path survives a zoom within its level
 /// instead of being rebuilt on every wheel tick. Rounded **down**, so a path is always
 /// built for a zoom at or below the one it is drawn at, and never shows less detail than
 /// the tolerance allows.
+///
+/// It used to stop at 0, "never more detail than full" — which took a third of a *world*
+/// unit for full, and that is ten pixels of error at 3000% and a third of a million at
+/// 100,000,000%. The tolerance is a third of a device pixel at every zoom now.
 pub fn lod_level(device_scale: f64) -> i32 {
     if !device_scale.is_finite() || device_scale <= 0.0 {
         return 0;
     }
-    (device_scale.log2().floor() as i32).clamp(-8, 0)
+    (device_scale.log2().floor() as i32).clamp(-8, MAX_LOD_LEVEL)
+}
+
+/// The decimals a path built at `level` is written with: two at 100% and under — a
+/// hundredth of a unit, which nothing there can show — and one more for each factor of
+/// ten the level zooms in by, so a written coordinate is never coarser than a thirtieth
+/// of a device pixel.
+pub fn decimals_for(level: i32) -> u32 {
+    if level <= 0 {
+        return 2;
+    }
+    // log10(2), rounded up: three levels are just under a decimal.
+    2 + (f64::from(level) * std::f64::consts::LOG10_2).ceil() as u32
 }
 
 /// The simplification tolerance, in world units, for a detail level.
@@ -96,35 +116,43 @@ fn squared_distance_to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     x * x + y * y
 }
 
-/// Writes a number with two decimals, which is a hundredth of a world unit — below
-/// anything that can be seen at any zoom this engine allows — without going through the
+/// Writes a number with `decimals` decimals — two is a hundredth of a unit, below
+/// anything that can be seen at 100% ([`decimals_for`]) — without going through the
 /// general float formatter, which was a visible cost in the profile.
-fn number(out: &mut String, value: f64) {
-    let scaled = (value * 100.0).round();
+fn number(out: &mut String, value: f64, decimals: u32) {
+    let unit = 10f64.powi(decimals as i32);
+    let scaled = (value * unit).round();
     if !scaled.is_finite() {
         out.push('0');
         return;
     }
+    // Past what an integer holds exactly, the general formatter has it: a coordinate that
+    // large is no stroke's, and the digits lost are far under a pixel of anything.
+    if scaled.abs() >= 9_007_199_254_740_992.0 {
+        let _ = write!(out, "{value}");
+        return;
+    }
+    let unit = unit as u64;
     let scaled = scaled as i64;
     if scaled < 0 {
         out.push('-');
     }
     let magnitude = scaled.unsigned_abs();
-    let _ = write!(out, "{}", magnitude / 100);
-    let fraction = magnitude % 100;
+    let _ = write!(out, "{}", magnitude / unit);
+    let fraction = magnitude % unit;
     if fraction != 0 {
-        let _ = write!(out, ".{:02}", fraction);
+        let _ = write!(out, ".{:0width$}", fraction, width = decimals as usize);
         // "1.50" and "1.5" are the same number; the shorter is less to parse.
-        if out.ends_with('0') {
+        while out.ends_with('0') {
             out.pop();
         }
     }
 }
 
-fn point(out: &mut String, p: [f64; 2]) {
-    number(out, p[0]);
+fn point(out: &mut String, p: [f64; 2], decimals: u32) {
+    number(out, p[0], decimals);
     out.push(' ');
-    number(out, p[1]);
+    number(out, p[1], decimals);
 }
 
 /// A closed outline as path data, smoothed through the midpoints with quadratics — the
@@ -132,20 +160,26 @@ fn point(out: &mut String, p: [f64; 2]) {
 /// ending half way to the next, which keeps the corners the samples would otherwise put
 /// at every one of them.
 pub fn smooth_closed_outline(outline: &[[f64; 2]]) -> String {
+    smooth_closed_outline_at(outline, 2)
+}
+
+/// [`smooth_closed_outline`] written to `decimals` decimals: what a path built for a zoom
+/// past 100% needs ([`decimals_for`]).
+pub fn smooth_closed_outline_at(outline: &[[f64; 2]], decimals: u32) -> String {
     let mut out = String::with_capacity(outline.len() * 24);
     let Some(first) = outline.first() else {
         return out;
     };
     out.push('M');
-    point(&mut out, *first);
+    point(&mut out, *first, decimals);
     for i in 1..outline.len() {
         let current = outline[i];
         let next = outline[(i + 1) % outline.len()];
         let mid = [(current[0] + next[0]) / 2.0, (current[1] + next[1]) / 2.0];
         out.push('Q');
-        point(&mut out, current);
+        point(&mut out, current, decimals);
         out.push(' ');
-        point(&mut out, mid);
+        point(&mut out, mid, decimals);
     }
     out.push('Z');
     out
@@ -165,19 +199,19 @@ pub fn ops(ops: impl IntoIterator<Item = PathOp>) -> String {
         match op {
             PathOp::Move(p) => {
                 out.push('M');
-                point(&mut out, p);
+                point(&mut out, p, 2);
             }
             PathOp::Line(p) => {
                 out.push('L');
-                point(&mut out, p);
+                point(&mut out, p, 2);
             }
             PathOp::Cubic([x1, y1, x2, y2, x, y]) => {
                 out.push('C');
-                point(&mut out, [x1, y1]);
+                point(&mut out, [x1, y1], 2);
                 out.push(' ');
-                point(&mut out, [x2, y2]);
+                point(&mut out, [x2, y2], 2);
                 out.push(' ');
-                point(&mut out, [x, y]);
+                point(&mut out, [x, y], 2);
             }
         }
     }
@@ -216,9 +250,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_path_built_for_a_deeper_zoom_is_written_finer() {
+        assert_eq!(decimals_for(-8), 2);
+        assert_eq!(decimals_for(0), 2);
+        assert_eq!(decimals_for(1), 3);
+        assert_eq!(
+            decimals_for(4),
+            4,
+            "3000% is sixteen times: two more figures"
+        );
+        assert_eq!(decimals_for(MAX_LOD_LEVEL), 13);
+        // Never coarser than a thirtieth of a device pixel at the level it is for.
+        for level in 0..=MAX_LOD_LEVEL {
+            let step = 10f64.powi(-(decimals_for(level) as i32)) * 2f64.powi(level);
+            assert!(step <= 0.034, "level {level} writes steps of {step}px");
+        }
+        let mut out = String::new();
+        number(&mut out, 0.000_123_456, 7);
+        assert_eq!(out, "0.0001235");
+        out.clear();
+        number(&mut out, -12.5, 7);
+        assert_eq!(out, "-12.5");
+        out.clear();
+        number(&mut out, 3.0, 13);
+        assert_eq!(out, "3");
+        // Too large for the fast path's integer: written whole rather than wrapped.
+        out.clear();
+        number(&mut out, 1e9, 13);
+        assert_eq!(out, "1000000000");
+        let fine = smooth_closed_outline_at(&[[0.0, 0.0], [0.001, 0.0], [0.001, 0.002]], 5);
+        assert!(fine.contains("0.001") && fine.contains("0.002"), "{fine}");
+        // At two decimals the same outline is a row of zeros: what a stroke made at
+        // depth was, written in world units.
+        assert_eq!(
+            smooth_closed_outline(&[[0.0, 0.0], [0.001, 0.0], [0.001, 0.002]]),
+            "M0 0Q0 0 0 0Q0 0 0 0Z"
+        );
+    }
+
+    #[test]
     fn levels_are_powers_of_two_rounded_down() {
         assert_eq!(lod_level(1.0), 0);
-        assert_eq!(lod_level(3.0), 0, "never more detail than full");
+        assert_eq!(lod_level(3.0), 1, "200% and over is built for 200%");
+        assert_eq!(lod_level(30.0), 4);
+        assert_eq!(lod_level(1e12), MAX_LOD_LEVEL);
         assert_eq!(lod_level(0.5), -1);
         assert_eq!(lod_level(0.15), -3, "15% is built for 12.5%, never for 25%");
         assert_eq!(lod_level(0.0001), -8);
@@ -283,7 +358,7 @@ mod tests {
     fn numbers_are_written_short_and_exact_to_a_hundredth() {
         let mut out = String::new();
         for v in [0.0, 1.0, -1.0, 1.5, 1.25, -0.004, 12.345, 1e6] {
-            number(&mut out, v);
+            number(&mut out, v, 2);
             out.push(',');
         }
         assert_eq!(out, "0,1,-1,1.5,1.25,0,12.35,1000000,");

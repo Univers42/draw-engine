@@ -344,10 +344,10 @@ pub fn resize_group(
                     origin
                         .font_size
                         .map(|size| if keep_aspect { size * sx.abs() } else { size });
-                if label
-                    .font_size
-                    .is_some_and(|size| size < super::MIN_FONT_SIZE)
-                {
+                // The least a font may be is a point of the text's own
+                // (`DrawElement::unit`).
+                let least = super::MIN_FONT_SIZE * label.unit();
+                if label.font_size.is_some_and(|size| size < least) {
                     font_below_minimum.set(true);
                 }
                 return Some(label);
@@ -390,7 +390,7 @@ pub fn resize_group(
             // scaling a selection up should not thicken every line in it.
             if let Some(size) = origin.font_size {
                 let size = size * sx.abs();
-                if size < super::MIN_FONT_SIZE {
+                if size < super::MIN_FONT_SIZE * element.unit() {
                     font_below_minimum.set(true);
                 }
                 next.font_size = Some(size);

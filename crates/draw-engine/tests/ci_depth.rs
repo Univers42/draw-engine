@@ -234,6 +234,37 @@ fn assert_the_same_at_depth(what: &str, session: impl Fn(&mut DrawEngine)) {
             }
             let held = |engine: &DrawEngine| engine.get_selection().len();
             assert_eq!(held(&at_limit), held(&at_depth), "{how}: the selection");
+            // And what each may paint into — its box, half its outline, the wander of
+            // its sketch, an arrowhead's reach — is the same room, scaled: it is what
+            // decides whether an element is drawn at all at the edge of the view.
+            let room = |engine: &DrawEngine, unit: f64| -> Vec<[f64; 4]> {
+                engine
+                    .get_scene()
+                    .iter()
+                    .filter(|element| !element.is_deleted)
+                    .map(draw_engine::render::bounds::render_bounds)
+                    .map(|b| {
+                        [
+                            b.min_x / unit,
+                            b.min_y / unit,
+                            b.max_x / unit,
+                            b.max_y / unit,
+                        ]
+                    })
+                    .collect()
+            };
+            for (i, (limit, depth)) in room(&at_limit, 1.0)
+                .iter()
+                .zip(room(&at_depth, 1.0 / past))
+                .enumerate()
+            {
+                for (a, b) in limit.iter().zip(depth) {
+                    assert!(
+                        (a - b).abs() <= 1e-6 * (1.0 + a.abs().max(b.abs())),
+                        "{how}: element #{i} may paint into {limit:?} at the limit, {depth:?} at depth"
+                    );
+                }
+            }
         }
     }
 }
@@ -319,6 +350,42 @@ fn an_arrow_finds_the_shapes_it_is_drawn_between() {
         draw(engine, DrawTool::Ellipse, (480.0, 100.0), (640.0, 200.0));
         // Pressed just off the first and let go just off the second: near enough to hold.
         draw(engine, DrawTool::Arrow, (268.0, 150.0), (472.0, 150.0));
+    });
+}
+
+#[test]
+fn an_arrow_drawn_from_inside_one_shape_to_inside_another_keeps_its_gaps() {
+    // Pressed and let go well inside each, so it holds both at any zoom — the reach is
+    // not in question here, the gap it keeps from each outline is.
+    assert_the_same_at_depth(
+        "an arrow from inside a box to inside an ellipse",
+        |engine| {
+            draw(engine, DrawTool::Rectangle, (100.0, 100.0), (300.0, 260.0));
+            draw(engine, DrawTool::Ellipse, (500.0, 300.0), (720.0, 480.0));
+            draw(engine, DrawTool::Arrow, (240.0, 200.0), (560.0, 380.0));
+            // And the box moved: the arrow is routed again from its anchors.
+            engine.set_tool(DrawTool::Select);
+            engine.clear_selection();
+            drag(engine, (102.0, 180.0), (82.0, 120.0));
+        },
+    );
+}
+
+#[test]
+fn a_text_is_scaled_by_its_corner_the_same() {
+    assert_the_same_at_depth("a text made smaller by its corner", |engine| {
+        engine.set_tool(DrawTool::Text);
+        click(engine, (200.0, 200.0));
+        type_text(engine, "Shrink me");
+        engine.set_tool(DrawTool::Select);
+        let text = engine.get_scene().remove(0);
+        let corner = world_to_screen(engine.camera, text.x + text.width, text.y + text.height);
+        // The handle is drawn a few pixels out from the corner it holds.
+        drag(
+            engine,
+            (corner.x + 6.0, corner.y + 6.0),
+            (corner.x - 60.0, corner.y - 9.0),
+        );
     });
 }
 
