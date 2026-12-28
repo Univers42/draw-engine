@@ -75,6 +75,67 @@ export function attachPointerInput(session: HostSession): () => void {
   // `App.pan.ts@1118751f:95`).
   const pointersDown = new Set<number>();
 
+  // The pointer whose press opened the gesture in progress, and the one whose right press
+  // opened a pan session; null between them. What a gesture is ended by is its own
+  // pointer, and the platform does not owe it a pointerup: it cancels pointers, takes
+  // captures away, and lets a button go while another window has the focus. A press left
+  // open reads every later hover as its drag — with the selection tool a marquee, which
+  // selects what it encloses as it goes, so the board selected whatever the pointer
+  // passed over with no button held.
+  //
+  // The oracle closes a press nobody released from three places: its pointerup listener
+  // is on the window, the next press runs it first (`App.tsx@1118751f:8574`), and so does
+  // the window taking the focus back (`:4027`; `maybeCleanupAfterMissingPointerUp`,
+  // `:9113-9122`). Here the events that show it are the pointer's own.
+  let gesturePointer: number | null = null;
+  let secondaryPointer: number | null = null;
+
+  const releaseCapture = (pointerId: number) => {
+    if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
+  };
+
+  /**
+   * Ends the gesture a press opened: what its release does, and what stands in for a
+   * release that never came. The host is told either way — with the event that ended
+   * it, so `event.type` says which — or its own half of the gesture stays open too.
+   */
+  const endGesture = (event: PointerEvent) => {
+    gesturePointer = null;
+    callbacks.onPointerUp?.(localPoint(canvas, event), event);
+    if (intercepted) {
+      intercepted = false;
+      session.down = false;
+      releaseCapture(event.pointerId);
+      return;
+    }
+    flushPendingMove(session);
+    session.down = false;
+    engine.endPointer();
+    releaseCapture(event.pointerId);
+    if (session.toolBeforePenEraser !== null) {
+      engine.setTool(session.toolBeforePenEraser);
+      session.toolBeforePenEraser = null;
+    }
+  };
+
+  /**
+   * Ends whatever this pointer still has open, for an event that can only follow its
+   * release: its cancel, its capture going, a move with no button held, its next press.
+   *
+   * A right-button session is owed no menu for it — there was no click — and left live
+   * it would want every move and pan the board under a hover
+   * (`wantsPointerMoves`).
+   */
+  const settleMissedRelease = (event: PointerEvent) => {
+    if (session.down && event.pointerId === gesturePointer) endGesture(event);
+    if (event.pointerId === secondaryPointer) {
+      secondaryPointer = null;
+      clearPendingMove(session);
+      engine.endSecondaryPan();
+      releaseCapture(event.pointerId);
+    }
+  };
+
   // Linux pastes its primary selection on a middle release, and the one ending a
   // middle-button pan is no exception — every pan pasted the last copied shapes. Once
   // such a pan moves, the next paste is dropped until shortly after the release, as the
@@ -110,6 +171,8 @@ export function attachPointerInput(session: HostSession): () => void {
   };
 
   const onPointerDown = (event: PointerEvent) => {
+    // Before anything of this press: a pointer pressing again has let go since.
+    settleMissedRelease(event);
     pointersDown.add(event.pointerId);
     clearPendingMove(session);
     clearPendingHover(session);
@@ -129,9 +192,11 @@ export function attachPointerInput(session: HostSession): () => void {
       // Capture, as the middle-button pan below does: the moves that decide a pan keep
       // arriving after the pointer has left the canvas.
       canvas.setPointerCapture(event.pointerId);
+      secondaryPointer = event.pointerId;
       return;
     }
     session.down = true;
+    gesturePointer = event.pointerId;
     session.container.focus();
     const { x, y } = localPoint(canvas, event);
     canvas.setPointerCapture(event.pointerId);
@@ -181,6 +246,9 @@ export function attachPointerInput(session: HostSession): () => void {
     // (`App.tsx@1118751f:5477-5482`): a keyboard paste needs the pointer's last position
     // whether or not a button is held or a gesture is in progress.
     session.lastPointer = localPoint(canvas, event);
+    // No button held, and a press of this pointer's still open: its release went
+    // missing. Ended here, so this move is the hover it is and not the drag's next step.
+    if (event.buttons === 0) settleMissedRelease(event);
     if (
       middleFrom &&
       (Math.abs(event.clientX - middleFrom.x) > 1 || Math.abs(event.clientY - middleFrom.y) > 1)
@@ -210,8 +278,13 @@ export function attachPointerInput(session: HostSession): () => void {
 
   const onPointerUp = (event: PointerEvent) => {
     pointersDown.delete(event.pointerId);
-    if (event.button === 2) {
-      if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+    // A pointerup is the last button going up, and the button it names is only the last
+    // one: left held, right pressed and the left let go first ends on a release that says
+    // "right". It is still the release of the gesture this pointer opened.
+    const endsGesture = session.down && event.pointerId === gesturePointer;
+    if (event.button === 2 && !endsGesture) {
+      secondaryPointer = null;
+      releaseCapture(event.pointerId);
       // The move the frame was still holding is part of this gesture, so it is applied
       // before the session ends. Then the release, which either is a right-click whose
       // menu this host has to open — on macOS and Linux the platform's own event came with
@@ -225,22 +298,7 @@ export function attachPointerInput(session: HostSession): () => void {
       middleFrom = null;
       pasteTimer = view.setTimeout(allowPaste, PASTE_AFTER_PAN_MS);
     }
-    const { x, y } = localPoint(canvas, event);
-    callbacks.onPointerUp?.({ x, y }, event);
-    if (intercepted) {
-      intercepted = false;
-      session.down = false;
-      if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
-      return;
-    }
-    flushPendingMove(session);
-    session.down = false;
-    engine.endPointer();
-    if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
-    if (session.toolBeforePenEraser !== null) {
-      engine.setTool(session.toolBeforePenEraser);
-      session.toolBeforePenEraser = null;
-    }
+    endGesture(event);
   };
 
   const onPointerLeave = () => {
@@ -250,11 +308,22 @@ export function attachPointerInput(session: HostSession): () => void {
 
   /**
    * A pointer the platform took away — a touch the browser claims for a gesture of its
-   * own. Forgets it, so the count it belongs to cannot stay raised and decline every
-   * right press after it.
+   * own, a drag it starts for itself. Forgets it, so the count it belongs to cannot stay
+   * raised and decline every right press after it, and ends what it had open: no
+   * pointerup follows a cancel.
    */
   const onPointerCancel = (event: PointerEvent) => {
     pointersDown.delete(event.pointerId);
+    settleMissedRelease(event);
+  };
+
+  /**
+   * The capture went. After a release that is the ordinary end of it and there is nothing
+   * left open; with a press still open, the release it was waiting for can no longer
+   * reach this canvas.
+   */
+  const onLostCapture = (event: PointerEvent) => {
+    settleMissedRelease(event);
   };
 
   const onDoubleClick = (event: MouseEvent) => {
@@ -315,6 +384,7 @@ export function attachPointerInput(session: HostSession): () => void {
   canvas.addEventListener("pointerup", onPointerUp);
   canvas.addEventListener("pointerleave", onPointerLeave);
   canvas.addEventListener("pointercancel", onPointerCancel);
+  canvas.addEventListener("lostpointercapture", onLostCapture);
   canvas.addEventListener("dblclick", onDoubleClick);
   canvas.addEventListener("contextmenu", onContext);
 
@@ -329,6 +399,7 @@ export function attachPointerInput(session: HostSession): () => void {
     canvas.removeEventListener("pointerup", onPointerUp);
     canvas.removeEventListener("pointerleave", onPointerLeave);
     canvas.removeEventListener("pointercancel", onPointerCancel);
+    canvas.removeEventListener("lostpointercapture", onLostCapture);
     canvas.removeEventListener("dblclick", onDoubleClick);
     canvas.removeEventListener("contextmenu", onContext);
   };

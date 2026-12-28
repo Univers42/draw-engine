@@ -55,7 +55,10 @@ export interface DrawCanvasProps {
   onPointerDown?: (point: { x: number; y: number }, event: PointerEvent) => boolean | void;
   /** Pointer move on canvas. */
   onPointerMove?: (point: { x: number; y: number }, event: PointerEvent) => void;
-  /** Pointer up on canvas. */
+  /** The gesture a pointer down opened has ended. `event` is its pointerup — or, when the
+   *  platform never sent one, the event that showed the release had gone missing: the
+   *  pointer's cancel, its capture going, a move with no button held, or its next press.
+   *  `event.type` tells them apart, for a host that acts on a click. */
   onPointerUp?: (point: { x: number; y: number }, event: PointerEvent) => void;
 }
 
