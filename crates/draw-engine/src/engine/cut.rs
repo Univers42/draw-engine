@@ -21,7 +21,7 @@ use crate::camera::Point;
 use crate::engine::DrawEngine;
 use crate::scene::element::{new_element_id, rand_int, DrawElement};
 use crate::scene::path_cut::{cut_path, Capsule, PathPiece};
-use crate::scene::shape_path::{cut_class, path_piece_of, resolve_pieces};
+use crate::scene::shape_path::{cut_class, pieces_of, resolve_pieces};
 
 /// A piece shorter than this many screen pixels is debris, whatever its stroke.
 const DEBRIS_PX: f64 = 3.0;
@@ -132,12 +132,25 @@ impl DrawEngine {
                     ) {
                         continue;
                     }
-                    let Some(parts) =
-                        path_piece_of(element).and_then(|path| cut_path(&path, &capsule, min_len))
-                    else {
+                    // A shape is several runs — its silhouette, and what is drawn inside
+                    // it. Untouched until the ring lands on one of them: a sweep through
+                    // the empty middle of an outline cuts nothing, and the shape stays a
+                    // shape.
+                    let mut next = Vec::new();
+                    let mut cut = false;
+                    for piece in pieces_of(element) {
+                        match cut_path(&piece, &capsule, min_len) {
+                            Some(parts) => {
+                                cut = true;
+                                next.extend(parts);
+                            }
+                            None => next.push(piece),
+                        }
+                    }
+                    if !cut {
                         continue;
-                    };
-                    parts
+                    }
+                    next
                 }
             };
             let (preview, keeper) = resolve_pieces(element, &pieces);
@@ -189,6 +202,9 @@ impl DrawEngine {
         let mut created: Vec<String> = Vec::new();
         let mut labels: Vec<String> = Vec::new();
         let mut doomed: HashSet<String> = HashSet::new();
+        // Shapes that are lines now. An arrow holds a shape, and a line is not something
+        // an arrow can hold, so what was bound to them is let go of with the deleted.
+        let mut no_longer_shapes: HashSet<String> = HashSet::new();
         let mut written = false;
         for id in order {
             let Some(entry) = session.entries.remove(&id) else {
@@ -208,6 +224,14 @@ impl DrawEngine {
                 doomed.insert(id);
                 continue;
             }
+            self.free_label_of_cut_shape(&id);
+            if self
+                .scene
+                .get(&id)
+                .is_some_and(|source| !crate::scene::is_point_based(source))
+            {
+                no_longer_shapes.insert(id.clone());
+            }
             let mut above: Vec<String> = Vec::new();
             for (index, mut piece) in entry.preview.into_iter().enumerate() {
                 if index == entry.keeper {
@@ -226,14 +250,16 @@ impl DrawEngine {
             written = true;
         }
 
-        if !doomed.is_empty() {
+        if !doomed.is_empty() || !no_longer_shapes.is_empty() {
             let gone: Vec<String> = doomed
                 .iter()
                 .filter_map(|id| self.scene.get(id))
                 .filter_map(|el| el.bound_text_id.clone())
                 .collect();
             doomed.extend(gone);
-            crate::scene::binding::release_bindings_to_removed(&mut self.scene, &doomed);
+            // Let go of, not re-routed: the arrow stays exactly where it was.
+            let let_go: HashSet<String> = doomed.union(&no_longer_shapes).cloned().collect();
+            crate::scene::binding::release_bindings_to_removed(&mut self.scene, &let_go);
             for id in &doomed {
                 if self.scene.get(id).is_some_and(|el| !el.is_deleted) {
                     self.scene.remove(id, now);
@@ -250,6 +276,30 @@ impl DrawEngine {
         self.rewrap_linear_labels(labels);
         self.push_history_keeping_frames(&created);
         self.request_draw();
+    }
+
+    /// A shape about to be written as lines lets go of its label: a line cannot hold one.
+    /// The label becomes free text where it stood, exactly as "Unbind text" leaves it
+    /// (`bound_text.rs`). Nothing happens for a line or an arrow, whose label stays on a
+    /// piece of it.
+    fn free_label_of_cut_shape(&mut self, id: &str) {
+        let Some(shape) = self.scene.get(id).cloned() else {
+            return;
+        };
+        if crate::scene::is_point_based(&shape) {
+            return;
+        }
+        let Some(label) = shape
+            .bound_text_id
+            .as_ref()
+            .and_then(|label| self.scene.get(label))
+            .cloned()
+        else {
+            return;
+        };
+        let freed = self.freed_label(&shape, label);
+        self.original_container_heights.remove(id);
+        self.scene.put(freed);
     }
 
     /// Lets the cut in progress go without writing any of it — Escape, another tool, a

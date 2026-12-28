@@ -2,18 +2,19 @@
 //!
 //! [`path_cut`](super::path_cut) knows runs of points in the world and nothing about
 //! elements. This is the way in and the way back: what a stroke, line or arrow is as a
-//! path ([`path_piece_of`]), and what a piece of one is as an element
-//! ([`piece_element`], [`resolve_pieces`]) — what it keeps of the element it was cut
-//! from, and what it must let go of.
+//! path ([`path_piece_of`]), what a shape's outline is as paths ([`outline_pieces`]), and
+//! what a piece of either is as an element ([`piece_element`], [`resolve_pieces`]) — what
+//! it keeps of the element it was cut from, and what it must let go of.
 
 use crate::camera::Point;
 use crate::math::{bezier_point, catmull_rom_cubics, CURVE_TIGHTNESS};
 use crate::render::arrowheads::default_arrowhead;
+use crate::render::outline::{element_outline, Outline};
 use crate::scene::binding::{set_anchor, End};
 use crate::scene::element::{Arrowhead, DrawElement, DrawElementType};
 use crate::scene::geometry::{
     distance_to_segment, drawn_path, encloses_its_interior, is_path_a_loop, is_point_based,
-    is_transparent, rotation_center,
+    is_transparent, mirror_signs, rotation_center,
 };
 use crate::scene::path_cut::PathPiece;
 use crate::selection::linear::{
@@ -38,15 +39,128 @@ pub enum CutClass {
     /// A stroke, a line or an arrow: the part under the eraser goes, the rest stays as
     /// pieces of the same kind.
     Path,
+    /// A shape that is only its outline — a rectangle, ellipse, diamond or figure with no
+    /// fill. The outline is cut as strokes are, and what is left of the shape is lines: a
+    /// rectangle cannot have a gap in it.
+    Outline,
 }
 
 /// What cutting means for `element`, or `None` when it is not cut at all: a text, an
-/// image, a frame — and, until the eraser can carve an area, anything that is one.
+/// image, a frame, a note — and, until the eraser can carve an area, anything that is one.
 ///
-/// A closed path that paints its inside is an area, not a stroke: cutting its edge would
-/// drop the fill, which is not what rubbing a hole in a shape means.
+/// A closed path or a shape that paints its inside is an area, not a stroke: cutting its
+/// edge would drop the fill, which is not what rubbing a hole in a shape means.
 pub fn cut_class(element: &DrawElement) -> Option<CutClass> {
-    (is_point_based(element) && !encloses_its_interior(element)).then_some(CutClass::Path)
+    if is_point_based(element) {
+        return (!encloses_its_interior(element)).then_some(CutClass::Path);
+    }
+    let outline_only = matches!(
+        element.kind,
+        DrawElementType::Rectangle
+            | DrawElementType::Diamond
+            | DrawElementType::Ellipse
+            | DrawElementType::Figure
+    ) && is_transparent(&element.background_color);
+    outline_only.then_some(CutClass::Outline)
+}
+
+/// What `element` is as paths in the world: one for a stroke, line or arrow, and one for
+/// each run of a shape's outline. Empty for what is not cut.
+pub fn pieces_of(element: &DrawElement) -> Vec<PathPiece> {
+    match cut_class(element) {
+        Some(CutClass::Path) => path_piece_of(element).into_iter().collect(),
+        Some(CutClass::Outline) => outline_pieces(element),
+        None => Vec::new(),
+    }
+}
+
+/// How many chords stand in for each curve of an outline — a rounded corner.
+///
+/// ponytail: a round corner becomes this many straight chords, and what is left of a
+/// rounded shape is a line with sharp joints between them. At a corner radius of 32 a
+/// chord strays 0.15 units from the arc; and a sketchy line draws each short chord as
+/// its own stroke, so the corners of a cut shape are rougher than the shape's were.
+const CHORDS_PER_CORNER: usize = 8;
+
+/// How many points an ellipse's outline is drawn through, as a curved line.
+///
+/// ponytail: the curve through 32 points of an ellipse is within a thousandth of its
+/// radius of it — a fifth of a unit on an ellipse 400 across.
+const ELLIPSE_POINTS: usize = 32;
+
+/// The value a rounded line carries. Only its presence is read (`drawn_path`).
+const ROUND: f64 = 8.0;
+
+/// A shape's outline as paths in the world, mirror and turn included: one closed run for
+/// the silhouette, and one open run for each stroke drawn inside it (a cylinder's rim).
+///
+/// From the outline the painter traces (`render/outline.rs`), not the coarser one the hit
+/// test walks: this one has the round corners.
+pub fn outline_pieces(element: &DrawElement) -> Vec<PathPiece> {
+    let (sx, sy) = mirror_signs(element);
+    let place = |local: Vec<[f64; 2]>| {
+        let world = local
+            .into_iter()
+            .map(|[u, v]| [element.x + sx * u, element.y + sy * v])
+            .collect();
+        turned(world, element)
+    };
+    match element_outline(element) {
+        Some(Outline::Ellipse { w, h }) => {
+            let (rx, ry) = (w / 2.0, h / 2.0);
+            let ring = (0..=ELLIPSE_POINTS)
+                .map(|i| {
+                    // The last point is the first again, exactly: a loop.
+                    let turn = (i % ELLIPSE_POINTS) as f64 / ELLIPSE_POINTS as f64;
+                    let angle = turn * std::f64::consts::TAU;
+                    [rx + rx * angle.cos(), ry + ry * angle.sin()]
+                })
+                .collect();
+            vec![PathPiece::whole(place(ring), true, true)]
+        }
+        Some(Outline::Path(segments)) => runs_of(&segments)
+            .into_iter()
+            .map(|(run, closed)| PathPiece::whole(place(run), false, closed))
+            .collect(),
+        Some(Outline::Freehand) | None => Vec::new(),
+    }
+}
+
+/// The runs of a traced outline, each as its points and whether it closes on itself.
+fn runs_of(segments: &[draw_rough::renderer::Segment]) -> Vec<(Vec<[f64; 2]>, bool)> {
+    use draw_rough::renderer::Segment;
+    let mut runs: Vec<(Vec<[f64; 2]>, bool)> = Vec::new();
+    for segment in segments {
+        match *segment {
+            Segment::MoveTo(at) => runs.push((vec![at], false)),
+            Segment::LineTo(to) => {
+                if let Some((run, _)) = runs.last_mut() {
+                    run.push(to);
+                }
+            }
+            Segment::CurveTo([x1, y1, x2, y2, x, y]) => {
+                if let Some((run, _)) = runs.last_mut() {
+                    let Some(&from) = run.last() else { continue };
+                    let cubic = [from, [x1, y1], [x2, y2], [x, y]];
+                    run.extend((1..=CHORDS_PER_CORNER).map(|chord| {
+                        bezier_point(&cubic, chord as f64 / CHORDS_PER_CORNER as f64)
+                    }));
+                }
+            }
+            Segment::Close => {
+                if let Some((run, closed)) = runs.last_mut() {
+                    if let (Some(&first), Some(&last)) = (run.first(), run.last()) {
+                        if first != last {
+                            run.push(first);
+                        }
+                        *closed = true;
+                    }
+                }
+            }
+        }
+    }
+    runs.retain(|(run, _)| run.len() >= 2);
+    runs
 }
 
 fn turned(points: Vec<[f64; 2]>, element: &DrawElement) -> Vec<Point> {
@@ -139,6 +253,8 @@ fn stroke_through(source: &DrawElement, world: &[Point]) -> DrawElement {
 /// `piece` as an element: `source` in every way but its geometry, and what a cut end
 /// cannot keep. The id is `source`'s; the caller renames the pieces that are new.
 ///
+/// - **A piece of a shape is a line.** With the shape's look, and none of what only a
+///   shape has: no figure, no label (a line cannot hold one — the caller frees it).
 /// - **No turn.** The piece's points are where they are in the world, so the turn is in
 ///   them already (`from_world_points`).
 /// - **An elbow is no longer one.** An elbow's corners are worked out from its ends, and
@@ -150,6 +266,13 @@ fn stroke_through(source: &DrawElement, world: &[Point]) -> DrawElement {
 ///   not start painting an inside the line never had.
 pub fn piece_element(source: &DrawElement, piece: &PathPiece) -> DrawElement {
     let mut base = source.clone();
+    if !is_point_based(&base) {
+        base.kind = DrawElementType::Line;
+        base.figure = None;
+        base.bound_text_id = None;
+        base.roundness = piece.smooth.then_some(ROUND);
+        base.polygon = piece.closed.then_some(true);
+    }
     if crate::scene::elbow::is_elbow(&base) {
         base.elbowed = None;
         base.fixed_segments = None;
@@ -213,9 +336,12 @@ pub fn resolve_pieces(source: &DrawElement, pieces: &[PathPiece]) -> (Vec<DrawEl
     if elements.is_empty() {
         return (elements, 0);
     }
+    // Only a line or an arrow carries its label along itself. A shape's label is inside
+    // it, and what is left of a shape cannot hold one.
     let label_at = source
         .bound_text_id
         .as_ref()
+        .filter(|_| is_point_based(source))
         .and_then(|_| path_point_at_fraction(source, source.label_fraction().unwrap_or(0.5)));
     let keeper = match label_at {
         Some(at) => pieces

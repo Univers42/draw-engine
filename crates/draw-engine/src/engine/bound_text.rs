@@ -116,6 +116,34 @@ impl DrawEngine {
         self.request_draw();
     }
 
+    /// `text`, the label of `container`, as the free text it is once let go of: its typed
+    /// lines, measured as they are, where it stood, in its container's frame. The half of
+    /// "Unbind text" that is about the label; the container is the caller's to change.
+    pub(crate) fn freed_label(
+        &self,
+        container: &DrawElement,
+        mut text: DrawElement,
+    ) -> DrawElement {
+        // `computeBoundTextPosition` with the label as it is: where it is drawn.
+        let at = layout::bound_text_position(container, &text);
+        let source = source_text(&text).to_owned();
+        let (width, height) = self.with_measure(|measure| {
+            measure.size(&source, layout::font_of(&text), resolved_line_height(&text))
+        });
+        text.container_id = None;
+        // Only a note's label has a ceiling (`:95`).
+        text.base_font_size = None;
+        text.frame_id.clone_from(&container.frame_id);
+        // A label's own switch, which a free text says with `auto_resize`.
+        text.wrap = None;
+        text.text = Some(source);
+        text.width = width;
+        text.height = height;
+        text.x = at.x;
+        text.y = at.y;
+        text
+    }
+
     /// "Unbind text" (`actionUnbindText.perform`, `:69-121`): each selected shape's label
     /// is free text again — its typed lines, measured as they are, where it stood — and
     /// the shape takes back the height it remembers ([`Self::put_laid`],
@@ -144,24 +172,8 @@ impl DrawEngine {
         if pairs.is_empty() {
             return;
         }
-        for (mut container, mut text) in pairs {
-            // `computeBoundTextPosition` with the label as it is: where it is drawn.
-            let at = layout::bound_text_position(&container, &text);
-            let source = source_text(&text).to_owned();
-            let (width, height) = self.with_measure(|measure| {
-                measure.size(&source, layout::font_of(&text), resolved_line_height(&text))
-            });
-            text.container_id = None;
-            // Only a note's label has a ceiling (`:95`).
-            text.base_font_size = None;
-            text.frame_id.clone_from(&container.frame_id);
-            // A label's own switch, which a free text says with `auto_resize`.
-            text.wrap = None;
-            text.text = Some(source);
-            text.width = width;
-            text.height = height;
-            text.x = at.x;
-            text.y = at.y;
+        for (mut container, text) in pairs {
+            let text = self.freed_label(&container, text);
             container.bound_text_id = None;
             // `resetOriginalContainerCache` whatever the shape. The height is remembered
             // upright and given back with the sign the shape has now: one growth turned
