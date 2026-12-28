@@ -506,6 +506,15 @@ pub struct DrawElement {
     /// after the placed ones, in the order they were made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_step: Option<u32>,
+    /// How this element comes in when its scene is played (`scene/playback.rs`). `None`
+    /// on everything nobody has animated — which is traced as it was drawn, after the
+    /// element before it — and on every element saved before playback existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enter: Option<crate::scene::playback::Entrance>,
+    /// A frame's timing as a scene: how long it stays once drawn, and how it gives way to
+    /// the next. `None` on everything else, and on a frame nobody has timed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<crate::scene::playback::SceneTiming>,
     /// The image itself, as a `data:` URL.
     ///
     /// Carried on the element rather than keyed into a separate file store, which is
@@ -669,6 +678,8 @@ pub fn create_element(
         frame_id: None,
         name: None,
         path_step: None,
+        enter: None,
+        scene: None,
         data_url: None,
         embed_url: None,
         locked: None,

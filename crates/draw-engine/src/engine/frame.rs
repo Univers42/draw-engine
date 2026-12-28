@@ -56,6 +56,11 @@ pub struct PaintView<'a> {
     pub erasing: &'a std::collections::HashSet<String>,
     /// Changes whenever `erasing` does. The painter keys its cached layer on it.
     pub erasing_revision: u64,
+    /// What is still coming in while a scene is played, by id: not drawn at 0, drawn so
+    /// far in between. What has arrived is not in it. Empty unless a scene is playing.
+    pub reveal: &'a std::collections::HashMap<String, crate::scene::playback::Reveal>,
+    /// Changes whenever `reveal` does. The painter keys its cached layer on it.
+    pub reveal_revision: u64,
     /// The flowchart cluster previewed while Ctrl/Cmd is held (`engine/flowchart.rs`),
     /// culled to the viewport. Not in `elements`: it is painted faded over the cached
     /// picture of the board, which it changes on every press without touching.
@@ -160,6 +165,15 @@ fn no_marks() -> &'static std::collections::HashSet<String> {
     NONE.get_or_init(Default::default)
 }
 
+/// No playback, for the same view: an export is the drawing as it is, not a moment of it
+/// being played. A `OnceLock` for the reason [`no_marks`] is one.
+fn no_reveal() -> &'static std::collections::HashMap<String, crate::scene::playback::Reveal> {
+    static NONE: std::sync::OnceLock<
+        std::collections::HashMap<String, crate::scene::playback::Reveal>,
+    > = std::sync::OnceLock::new();
+    NONE.get_or_init(Default::default)
+}
+
 /// Strips a view of everything that is the editor over the drawing rather than the
 /// drawing: no selection, no handles, no marquee, no guides, no peers, no laser, no
 /// previews, no eraser ring. An export is a picture of the drawing, so a host that wants one asks for it
@@ -184,6 +198,7 @@ fn without_editor_chrome(view: &mut PaintView<'_>) {
     view.binding_midpoint = None;
     view.erasing = no_marks();
     view.eraser_ring = None;
+    view.reveal = no_reveal();
 }
 
 /// One peer's hold, as the painter draws it. See `peers.rs`.
@@ -575,6 +590,8 @@ impl DrawEngine {
             static_revision: self.scene.static_revision(),
             erasing: &self.erasing,
             erasing_revision: self.erasing_revision,
+            reveal: &self.reveal,
+            reveal_revision: self.reveal_revision,
             flowchart_pending,
             selected,
             group_box,

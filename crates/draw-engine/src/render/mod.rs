@@ -6,6 +6,7 @@ pub mod opts;
 pub mod outline;
 pub mod paint;
 pub mod path_data;
+pub mod reveal;
 pub mod scroll;
 pub mod shape;
 

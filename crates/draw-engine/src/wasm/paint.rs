@@ -13,8 +13,13 @@ use crate::render::arrowheads::{
 use crate::render::cache::{shape_fingerprint, ShapeCache};
 use crate::render::default_arrowhead;
 use crate::render::opts::{dash_array, generate_rough_options};
+use crate::render::reveal::{
+    ease_out, fill_alpha, outline_progress, partial_outline, partial_points, partial_text,
+    pop_scale,
+};
 use crate::render::scroll::{chrome_digest, layer_key, LayerKey};
 use crate::scene::element::StrokeStyle;
+use crate::scene::playback::{EnterKind, Reveal};
 use crate::scene::{DrawElement, DrawElementType};
 use crate::selection::{selection_corners_padded, selection_handles, HandleKind};
 
@@ -251,6 +256,10 @@ fn build_paths(drawable: &Drawable) -> Vec<(OpSetKind, Path2d)> {
 /// not filled. Treating a fillSketch as a fill turns a delicate hachure into a solid
 /// block.
 fn replay(ctx: &CanvasRenderingContext2d, element: &DrawElement) {
+    if let Some(progress) = tracing(element) {
+        replay_traced(ctx, element, progress);
+        return;
+    }
     let fingerprint = shape_fingerprint(element);
     let fill_weight = element.stroke_width / 2.0;
 
@@ -297,6 +306,61 @@ fn replay(ctx: &CanvasRenderingContext2d, element: &DrawElement) {
                     ctx.stroke_with_path(path);
                 }
             }
+        }
+    });
+}
+
+/// [`replay`] for an element still being traced as its scene is played: its outline so
+/// far, and its fill coming in under the end of it (`render/reveal.rs`).
+///
+/// Built afresh and kept nowhere. The path cache holds a shape's *whole* geometry, keyed
+/// by what the geometry is; a part of it is a different path every frame for the second
+/// or so an entrance lasts, and caching those would fill the cache with paths drawn once.
+/// The rough geometry itself still comes from [`SHAPES`], so the jitter is the element's
+/// own and the finished outline is exactly the one painted from then on.
+fn replay_traced(ctx: &CanvasRenderingContext2d, element: &DrawElement, progress: f64) {
+    let alpha = own_alpha(element);
+    let fill = fill_alpha(progress);
+    let fill_weight = element.stroke_width / 2.0;
+    SHAPES.with(|shapes| {
+        let mut shapes = shapes.borrow_mut();
+        let Some(drawable) = shapes.get(element) else {
+            return;
+        };
+        if fill > 0.0 {
+            let fills = Drawable {
+                shape: drawable.shape,
+                sets: drawable
+                    .sets
+                    .iter()
+                    .filter(|set| set.kind != OpSetKind::Path)
+                    .cloned()
+                    .collect(),
+            };
+            set_alpha_cached(ctx, alpha * fill);
+            for (kind, path) in build_paths(&fills) {
+                if kind == OpSetKind::FillPath {
+                    set_fill(ctx, &element.background_color);
+                    set_dash_cached(ctx, None);
+                    ctx.fill_with_path_2d(&path);
+                } else {
+                    set_stroke(ctx, &element.background_color);
+                    set_line_width_cached(ctx, fill_weight);
+                    set_dash_cached(ctx, None);
+                    ctx.stroke_with_path(&path);
+                }
+            }
+            set_alpha_cached(ctx, alpha);
+        }
+        let outline = Drawable {
+            shape: drawable.shape,
+            sets: partial_outline(&drawable.sets, outline_progress(progress)),
+        };
+        for (_, path) in build_paths(&outline) {
+            set_stroke(ctx, &element.stroke_color);
+            set_line_width_cached(ctx, element.stroke_width);
+            set_dash_cached(ctx, dash_array(element));
+            ctx.stroke_with_path(&path);
         }
     });
 }
@@ -382,13 +446,67 @@ fn with_element_transform(
     element: &DrawElement,
     body: impl FnOnce(),
 ) {
-    let fade = ERASE_FADE.with(std::cell::Cell::get);
-    set_alpha_cached(ctx, (element.opacity / 100.0).clamp(0.0, 1.0) * fade);
+    let (entering, scale) = entrance_look(element);
+    set_alpha_cached(ctx, own_alpha(element) * entering);
 
-    let m = mul(view, element_matrix(element));
+    let mut m = mul(view, element_matrix(element));
+    if (scale - 1.0).abs() > f64::EPSILON {
+        // About the middle of its own box, so it grows where it stands.
+        let (cx, cy) = (element.width.abs() / 2.0, element.height.abs() / 2.0);
+        let about_centre = [
+            scale,
+            0.0,
+            0.0,
+            scale,
+            cx * (1.0 - scale),
+            cy * (1.0 - scale),
+        ];
+        m = mul(m, about_centre);
+    }
     let _ = ctx.set_transform(m[0], m[1], m[2], m[3], m[4], m[5]);
 
     body();
+}
+
+/// The alpha an element is painted at when nothing is playing: its own opacity, and the
+/// eraser's fade while it is marked.
+fn own_alpha(element: &DrawElement) -> f64 {
+    (element.opacity / 100.0).clamp(0.0, 1.0) * ERASE_FADE.with(std::cell::Cell::get)
+}
+
+/// Whether playback **traces** this kind when it is drawn in — a stroke along its path, an
+/// outline then its fill, a text letter by letter — or has nothing to trace: a picture, a
+/// page, a note and a frame come in as a fade does (`scene/playback.rs` › `draw_ms`).
+fn is_traced(kind: DrawElementType) -> bool {
+    !matches!(
+        kind,
+        DrawElementType::Image
+            | DrawElementType::Embed
+            | DrawElementType::StickyNote
+            | DrawElementType::Frame
+    )
+}
+
+/// How far the element being painted has been traced, when it is being traced at all.
+fn tracing(element: &DrawElement) -> Option<f64> {
+    REVEAL
+        .with(std::cell::Cell::get)
+        .filter(|reveal| reveal.kind == EnterKind::Draw && is_traced(element.kind))
+        .map(|reveal| reveal.progress)
+}
+
+/// What an entrance that is not a tracing does to the element being painted: the factor
+/// its alpha is multiplied by, and the scale it is drawn at.
+fn entrance_look(element: &DrawElement) -> (f64, f64) {
+    let Some(reveal) = REVEAL.with(std::cell::Cell::get) else {
+        return (1.0, 1.0);
+    };
+    match reveal.kind {
+        EnterKind::Fade => (ease_out(reveal.progress), 1.0),
+        EnterKind::Pop => (ease_out(reveal.progress), pop_scale(reveal.progress)),
+        EnterKind::Draw if !is_traced(element.kind) => (ease_out(reveal.progress), 1.0),
+        EnterKind::Draw | EnterKind::None => (1.0, 1.0),
+    }
 }
 
 /// An element's own transform — mirror, position, rotation — from its local space to the
@@ -468,6 +586,12 @@ thread_local! {
     /// Set per element by the scene loop and read where every element sets its alpha, so
     /// no painting function has to take the eraser as a parameter.
     static ERASE_FADE: std::cell::Cell<f64> = const { std::cell::Cell::new(1.0) };
+
+    /// How far in the element being painted is, while its scene is played
+    /// (`scene/playback.rs`); `None` for one that has arrived, and whenever nothing is
+    /// playing. Set per element by the scene loop and read where an element is drawn, as
+    /// [`ERASE_FADE`] is, so no painting function takes the playback as a parameter.
+    static REVEAL: std::cell::Cell<Option<Reveal>> = const { std::cell::Cell::new(None) };
 
     /// Whether every colour set on the context goes through the dark-mode filter first.
     ///
@@ -1065,6 +1189,13 @@ fn paint_elements_faded(
     ];
 
     for element in elements {
+        // While its scene is played, an element that has not begun is not there, and one
+        // under way is drawn so far (`engine/playback.rs`). What has arrived is not in
+        // the map at all, and is painted as it always is.
+        let reveal = view.reveal.get(&element.id).copied();
+        if reveal.is_some_and(|reveal| reveal.progress <= 0.0) {
+            continue;
+        }
         // A child that pokes out of its frame is cut off at the frame's edge — that
         // is what makes a frame read as a window onto a region rather than as a
         // rectangle drawn behind things. The engine decides which children need it.
@@ -1091,6 +1222,7 @@ fn paint_elements_faded(
                 .as_ref()
                 .is_some_and(|frame| view.erasing.contains(frame));
         ERASE_FADE.with(|fade| fade.set(if marked { READY_TO_ERASE_OPACITY } else { 1.0 }));
+        REVEAL.with(|playing| playing.set(reveal));
         paint_element(ctx, view_transform, element, view);
         if clip.is_some() {
             ctx.restore();
@@ -1104,6 +1236,7 @@ fn paint_elements_faded(
         }
     }
     ERASE_FADE.with(|fade| fade.set(1.0));
+    REVEAL.with(|playing| playing.set(None));
 }
 
 /// Draws the static scene — background, grid, elements, frame names — into `ctx`.
@@ -1749,7 +1882,9 @@ fn paint_linear(
 ) {
     with_element_transform(ctx, view, element, || {
         replay(ctx, element);
-        if element.kind == DrawElementType::Arrow {
+        // An arrow's head is put on once its line is drawn, as a hand would.
+        let line_drawn = tracing(element).is_none_or(|progress| outline_progress(progress) >= 1.0);
+        if element.kind == DrawElementType::Arrow && line_drawn {
             paint_arrowheads(ctx, element, background);
         }
     });
@@ -1897,6 +2032,21 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
         return;
     }
     let level = DETAIL_LEVEL.with(std::cell::Cell::get);
+    // Still being traced as its scene is played: the stroke so far, along its length. Not
+    // cached, for the reason `replay_traced` is not.
+    if let Some(progress) = tracing(element) {
+        let traced = partial_points(points, progress);
+        if traced.len() < 2 {
+            return;
+        }
+        with_element_transform(ctx, view, element, || {
+            set_fill(ctx, &element.stroke_color);
+            if let Some(path) = freehand_path(&traced, element.stroke_width, level) {
+                ctx.fill_with_path_2d(&path);
+            }
+        });
+        return;
+    }
     let key = crate::render::path_data::freehand_fingerprint(points, element.stroke_width, level);
     FREEHAND_USED.with(|used| used.borrow_mut().insert(key));
     with_element_transform(ctx, view, element, || {
@@ -1954,6 +2104,8 @@ fn freehand_path(points: &[[f64; 2]], stroke_width: f64, level: i32) -> Option<P
 /// line box, exactly as it has always been drawn. See [`crate::render::text_line_placement`].
 fn paint_text(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawElement) {
     let text = element.text.as_deref().unwrap_or("");
+    // Still being traced as its scene is played: letter by letter.
+    let text = tracing(element).map_or(text, |progress| partial_text(text, progress));
     if text.is_empty() {
         return;
     }

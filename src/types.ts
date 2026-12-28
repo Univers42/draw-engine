@@ -365,6 +365,10 @@ export interface DrawElement extends DrawElementStyle {
    * else, and on a frame nobody has placed.
    */
   pathStep?: number;
+  /** How this element comes in when its scene is played; absent is traced, after the one before. */
+  enter?: Entrance;
+  /** A frame's timing as a scene; absent is the default hold and the flight. */
+  scene?: SceneTiming;
   version: number;
   versionNonce: number;
   updated: number;
@@ -459,6 +463,17 @@ export interface PngExport {
    * front that picked either would be a second answer to the same question.
    */
   selectionOnly?: boolean;
+}
+
+/**
+ * What `DrawEngine.editElements` did with each id it was given, in the order given.
+ * `skipped` were named but left as they were: not on the board, locked, held by someone
+ * else, a label asked to move without its shape, or asked for nothing that can be done.
+ */
+export interface EditOutcome {
+  edited: string[];
+  deleted: string[];
+  skipped: string[];
 }
 
 /** What a thumbnail export is asked for. The size is the engine's, so there is no scale. */
@@ -962,6 +977,13 @@ export interface SelectionStyle {
   figureHasSides: boolean;
   figureHasRatio: boolean;
   /**
+   * How the selection enters when its scene is played: `null` when nothing selected can
+   * enter (a frame, or nothing at all). Inside, `null` is a mixed selection.
+   */
+  enter: EnterFacts | null;
+  /** The selection's timing as scenes: `null` unless it is frames and nothing else. */
+  scene: SceneFacts | null;
+  /**
    * Whose colours a stroke pick sets: sticky notes' (their own palette, no transparent,
    * the row reads "Text color"), the other elements', or both.
    */
@@ -1014,6 +1036,60 @@ export const EMPTY_SELECTION_STYLE: SelectionStyle = {
   figureRatio: null,
   figureHasSides: false,
   figureHasRatio: false,
+  enter: null,
+  scene: null,
   strokeDomain: "regular",
   backgroundDomain: "regular",
 };
+
+/**
+ * Playback: a scene is a frame, and its children enter one after another in the order
+ * they were drawn (`crates/draw-engine/src/scene/playback.rs`). No oracle.
+ */
+export const ENTER_KINDS = ["draw", "fade", "pop", "none"] as const;
+/** Traced as it was drawn, faded in, popped in, or there from the scene's first moment. */
+export type EnterKind = (typeof ENTER_KINDS)[number];
+
+export const ENTER_SPEEDS = ["slow", "normal", "fast"] as const;
+export type EnterSpeed = (typeof ENTER_SPEEDS)[number];
+
+export const SCENE_TRANSITIONS = ["fly", "cut", "fade"] as const;
+/** The camera flies to the next scene, the next scene is simply there, or through the background. */
+export type SceneTransition = (typeof SCENE_TRANSITIONS)[number];
+
+/** An element's entrance as it is stored: every field optional, absent the default. */
+export interface Entrance {
+  kind?: EnterKind;
+  speed?: EnterSpeed;
+  /** Starts with the element before it rather than after. */
+  with?: boolean;
+}
+
+/** A frame's timing as it is stored. `hold` is in milliseconds. */
+export interface SceneTiming {
+  hold?: number;
+  transition?: SceneTransition;
+}
+
+/** The selection's entrance, resolved: a value everything shares, or `null` for mixed. */
+export interface EnterFacts {
+  kind: EnterKind | null;
+  speed: EnterSpeed | null;
+  with: boolean | null;
+}
+
+/** The selected scenes' timing, resolved: `null` for mixed. `hold` is in milliseconds. */
+export interface SceneFacts {
+  hold: number | null;
+  transition: SceneTransition | null;
+}
+
+/** One scene for the host that plays them, in milliseconds. */
+export interface ScenePlan {
+  frameId: string;
+  /** How long its children take to come in. */
+  drawMs: number;
+  /** How long the finished scene then stays. */
+  holdMs: number;
+  transition: SceneTransition;
+}

@@ -20,7 +20,7 @@ use crate::text::layout::{self, Laid};
 /// `isTextBindableContainer` (`packages/element/src/typeChecks.ts@1118751f:240-253`): the
 /// three shapes and the arrow — the oracle's sticky note is a kind this engine does not
 /// have. Never a line.
-fn holds_text(element: &DrawElement) -> bool {
+pub(super) fn holds_text(element: &DrawElement) -> bool {
     is_bindable_element(element) || element.kind == DrawElementType::Arrow
 }
 
@@ -31,7 +31,7 @@ fn is_free_text(element: &DrawElement) -> bool {
 
 /// Makes `text` the label of `container_id`, centred in the middle and sizing itself —
 /// what both binding actions write (`:178-183`, `:348-354`).
-fn as_label(mut text: DrawElement, container_id: &str) -> DrawElement {
+pub(super) fn as_label(mut text: DrawElement, container_id: &str) -> DrawElement {
     text.container_id = Some(container_id.to_owned());
     text.text_align = Some(TextAlign::Center);
     text.vertical_align = Some(VerticalAlign::Middle);

@@ -18,6 +18,7 @@ mod clipboard;
 mod convert;
 mod cut;
 mod debug;
+mod edit_by_id;
 mod elbow;
 mod eraser;
 mod flowchart;
@@ -33,6 +34,7 @@ mod multi_linear;
 mod pan_session;
 mod paste_text;
 mod peers;
+mod playback;
 mod point_edit;
 mod pointer;
 mod pointer_end;
@@ -49,10 +51,12 @@ pub mod vectorize;
 
 pub use convert::{ConvertTo, LinearType};
 pub use debug::{DebugInteraction, DebugScene, DebugState, DebugViewport};
+pub use edit_by_id::EditOutcome;
 pub use eraser::{EraserMode, ERASER_SIZE_DEFAULT, ERASER_SIZE_MAX, ERASER_SIZE_MIN};
 pub use flowchart::LinkDirection;
 pub use frame::{NoopPainter, PaintView, Painter, PeerMark};
 pub use hover::HoverCursor;
+pub use playback::{EnterFacts, SceneFacts, ScenePlan};
 pub use selection_style::{ArrowType, ColorDomain, Edges, SelectionStyle};
 pub use text_session::{TextEditLayout, TextEditSession};
 pub(crate) use types::{default_measure, Interaction, PointSelection};
@@ -283,6 +287,11 @@ pub struct DrawEngine {
     /// Where the pointer last was on the canvas, in screen pixels, or `None` once it has
     /// left. Only the eraser's ring is drawn from it.
     pointer_at: Option<Point>,
+    /// What is still coming in while a scene is played, by id (`playback.rs`). Session
+    /// state like the eraser's marks: in no scene, no history, no save.
+    reveal: HashMap<String, crate::scene::playback::Reveal>,
+    /// Bumped whenever `reveal` changes, for the same reason `erasing_revision` is.
+    reveal_revision: u64,
     /// Alt, as of the last pointer move. See `set_alt_held`.
     alt_held: bool,
     /// Ctrl/Cmd, as of the last press or move: while held, an arrow end binds to nothing,
@@ -295,6 +304,9 @@ pub struct DrawEngine {
     settled_selection: std::rc::Rc<stamp::SelectionState>,
     /// Between a press and its release, when what the press selects is not settled yet.
     pointer_open: bool,
+    /// While several edits are being made as one: each would commit a step of its own,
+    /// and commits nothing until this is let go ([`Self::edit_elements`]).
+    history_held: bool,
     /// The right-button session in progress, if one is. Outlives the gesture it holds,
     /// because the platform's `contextmenu` can arrive after the release that ended it —
     /// see [`Self::consumes_context_menu`] and [`crate::pan`].
@@ -416,12 +428,15 @@ impl DrawEngine {
             eraser_mode: eraser::EraserMode::Object,
             cutting: cut::CutSession::default(),
             pointer_at: None,
+            reveal: HashMap::new(),
+            reveal_revision: 0,
             alt_held: false,
             ctrl_held: false,
             history: SnapshotHistory::new(stamp::HistoryEntry::default(), |entry| entry.seq, 200),
             history_seq: 0,
             settled_selection: std::rc::Rc::default(),
             pointer_open: false,
+            history_held: false,
             secondary_pan: None,
             suppress_next_context_menu: false,
             remote_refused: std::collections::HashMap::new(),
