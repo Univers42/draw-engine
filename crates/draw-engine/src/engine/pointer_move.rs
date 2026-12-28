@@ -889,7 +889,10 @@ impl DrawEngine {
     /// [`Interaction::Resize`] for why each is held rather than read again.
     pub(super) fn resize_start(&self, single: &DrawElement) -> ResizeStart {
         ResizeStart {
-            ratio: (single.height.abs() > 0.01).then(|| (single.width / single.height).abs()),
+            // A height worth a ratio: a hundredth of the element's own unit, which for a
+            // shape made far in is far under a hundredth of the world's.
+            ratio: (single.height.abs() > 0.01 * single.unit())
+                .then(|| (single.width / single.height).abs()),
             origin: crate::selection::Geometry {
                 x: single.x,
                 y: single.y,

@@ -2019,7 +2019,7 @@ fn paint_sticky(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawEl
         // is (`render/deep.rs`), and nothing of them left to a canvas that would drop
         // them. The shading along its edge is not drawn: far inside a note there is no
         // edge in sight, and where there is, it is a line of a note a thousand screens
-        // wide.
+        // wide. The date below is drawn as ever.
         if let Some(deep) = Deep::of(ctx, element) {
             for (shadow, colour) in [
                 (true, format!("rgba(0, 0, 0, {STICKY_NOTE_SHADOW_OPACITY})")),
@@ -2034,32 +2034,32 @@ fn paint_sticky(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawEl
                 }
                 deep.fill_outlines(ctx, sticky_steps(&commands));
             }
-            return;
+        } else {
+            let Some(shadow) = sticky_outline(element, true) else {
+                return;
+            };
+            set_fill(ctx, &format!("rgba(0, 0, 0, {STICKY_NOTE_SHADOW_OPACITY})"));
+            ctx.fill_with_path_2d(&shadow);
+
+            let Some(paper) = sticky_outline(element, false) else {
+                return;
+            };
+            set_ink_fill(ctx, &element.background_color);
+            ctx.fill_with_path_2d(&paper);
+
+            // Set raw inside the save: `restore` puts back what the caches believe is set.
+            ctx.save();
+            ctx.clip_with_path_2d(&paper);
+            ctx.set_line_width(crate::scene::sticky::sticky_edge_width(element));
+            let _ = ctx.set_line_dash(&js_sys::Array::new());
+            let _ = js_sys::Reflect::set(
+                ctx.as_ref(),
+                &JsValue::from_str("strokeStyle"),
+                &JsValue::from_str(&format!("rgba(0, 0, 0, {STICKY_NOTE_EDGE_SHADOW_OPACITY})")),
+            );
+            ctx.stroke_with_path(&paper);
+            ctx.restore();
         }
-        let Some(shadow) = sticky_outline(element, true) else {
-            return;
-        };
-        set_fill(ctx, &format!("rgba(0, 0, 0, {STICKY_NOTE_SHADOW_OPACITY})"));
-        ctx.fill_with_path_2d(&shadow);
-
-        let Some(paper) = sticky_outline(element, false) else {
-            return;
-        };
-        set_ink_fill(ctx, &element.background_color);
-        ctx.fill_with_path_2d(&paper);
-
-        // Set raw inside the save: `restore` puts back what the caches believe is set.
-        ctx.save();
-        ctx.clip_with_path_2d(&paper);
-        ctx.set_line_width(crate::scene::sticky::sticky_edge_width(element));
-        let _ = ctx.set_line_dash(&js_sys::Array::new());
-        let _ = js_sys::Reflect::set(
-            ctx.as_ref(),
-            &JsValue::from_str("strokeStyle"),
-            &JsValue::from_str(&format!("rgba(0, 0, 0, {STICKY_NOTE_EDGE_SHADOW_OPACITY})")),
-        );
-        ctx.stroke_with_path(&paper);
-        ctx.restore();
 
         if let Some(footer) = sticky_footer(element, frame_now()) {
             // The 100% note's date, scaled with the note: a canvas cannot paint the font

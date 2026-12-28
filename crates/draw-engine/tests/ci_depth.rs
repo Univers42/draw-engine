@@ -408,6 +408,57 @@ fn a_size_and_a_width_picked_in_the_panel_are_the_same_pick() {
 
 // ------------------------------------------------------------------ selecting and moving
 
+/// Found in review: a size in a style patch was written as the world's while the panel's
+/// own setter wrote it in the text's units — the same "36" two sizes ten thousand apart.
+#[test]
+fn a_size_given_in_a_style_is_the_size_picked_in_the_panel() {
+    assert_the_same_at_depth("a text given size 36 through a style", |engine| {
+        engine.set_tool(DrawTool::Text);
+        click(engine, (200.0, 200.0));
+        type_text(engine, "Bigger");
+        engine.select_all();
+        engine.apply_style(DrawElementStylePatch {
+            font_size: Some(36.0),
+            ..Default::default()
+        });
+    });
+    // And the two routes agree, which the sessions above could both be wrong about.
+    let size_by = |style: bool| {
+        let mut engine = engine_at(300_000.0, false);
+        engine.set_tool(DrawTool::Text);
+        click(&mut engine, (200.0, 200.0));
+        type_text(&mut engine, "Bigger");
+        engine.select_all();
+        if style {
+            engine.apply_style(DrawElementStylePatch {
+                font_size: Some(36.0),
+                ..Default::default()
+            });
+        } else {
+            engine.set_font_size(36.0);
+        }
+        engine.get_scene()[0].font_size
+    };
+    assert_eq!(size_by(true), size_by(false));
+}
+
+/// Found in review: "has it a height worth a ratio" was a hundredth of a world unit, and a
+/// shape made far in is all under that — so Shift, which keeps a shape's proportions,
+/// kept none.
+#[test]
+fn a_shape_resized_with_shift_keeps_its_proportions_the_same() {
+    assert_the_same_at_depth("a corner dragged out with Shift held", |engine| {
+        draw(engine, DrawTool::Rectangle, (100.0, 100.0), (300.0, 220.0));
+        engine.set_tool(DrawTool::Select);
+        engine.begin_pointer(306.0, 226.0, false, false);
+        for step in 1..=8 {
+            let t = f64::from(step) / 8.0;
+            engine.move_pointer(306.0 + 200.0 * t, 226.0 + 10.0 * t, true, false);
+        }
+        engine.end_pointer();
+    });
+}
+
 #[test]
 fn a_marquee_takes_what_it_covers_and_the_keys_move_it() {
     assert_the_same_at_depth("a marquee, then an arrow key", |engine| {

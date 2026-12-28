@@ -547,6 +547,30 @@ fn a_wheel_tick_at_the_ceiling_far_from_the_origin_does_not_redraw() {
     );
 }
 
+/// A tick that changes nothing still says "the wheel has it now": a zoom-out on its way
+/// when the tick came must not carry on against the hand.
+#[test]
+fn a_wheel_tick_at_the_ceiling_still_stops_a_zoom_that_was_on_its_way() {
+    let mut engine = DrawEngine::new();
+    engine.set_viewport(800.0, 600.0, 1.0);
+    engine.set_now(0.0);
+    engine.set_camera(Camera {
+        x: 400.0 - 1e9 * 1000.0,
+        y: 300.0,
+        scale: 1000.0,
+    });
+    for _ in 0..80 {
+        engine.wheel_zoom(400.0, 300.0, -100.0);
+    }
+    let at_the_ceiling = engine.camera;
+
+    engine.zoom_out();
+    engine.wheel_zoom(400.0, 300.0, -100.0);
+    engine.set_now(1_000.0);
+
+    assert_eq!(engine.camera, at_the_ceiling);
+}
+
 #[test]
 fn a_wheel_zoom_does_publish_a_camera_change_when_it_moves() {
     // The counterpart, so the no-op above cannot be satisfied by never publishing at all.

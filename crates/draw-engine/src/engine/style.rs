@@ -681,11 +681,12 @@ impl DrawEngine {
         }
         // Nor when the step asked for more and got nothing: far from the origin the zoom
         // stops short of the limit (`camera::precise_zoom`), and every tick past that asks.
+        // The wheel has the camera now either way: a zoom that was on its way stops.
         let camera = crate::zoom_to(self.camera, sx, sy, next);
+        self.camera_anim = None;
         if camera == self.camera {
             return;
         }
-        self.camera_anim = None;
         self.set_camera(camera);
         self.bump_motion();
     }
