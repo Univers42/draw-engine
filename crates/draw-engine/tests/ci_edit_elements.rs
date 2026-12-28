@@ -351,3 +351,238 @@ fn tells_the_host_once_and_asks_for_a_frame() {
         .collect();
     assert!(changed.contains("right") && changed.contains("left"));
 }
+
+// A size and a turn by id. The same rule as every edit above: each is the hand's own —
+// a width is the drag of the right side, a height the drag of the bottom one, an angle
+// the turn of the handle above the box — so the label, the arrows and the smallest a
+// labelled shape may be are whatever those already are.
+
+/// The top-left corner as it is seen, which a turn carries round the middle.
+fn seen_corner(element: &DrawElement) -> Point {
+    handle_world(element, HandleKind::Nw)
+}
+
+fn middle(element: &DrawElement) -> (f64, f64) {
+    (
+        element.x + element.width / 2.0,
+        element.y + element.height / 2.0,
+    )
+}
+
+#[test]
+fn resizes_a_shape_exactly_as_dragging_its_corner_does() {
+    let mut by_hand = board();
+    by_hand.select(vec!["right".into()]);
+    // The handle is drawn outside the corner it holds, and a press on the corner itself
+    // is a move: the engine's `HANDLE_PX` and `ROTATE_GAP_PX`, as `ci_resize_object_snap`.
+    let layout = HandleLayout::screen(8.0, 26.0, by_hand.camera.scale);
+    let corner = selection_handles(&get(&by_hand, "right"), layout)
+        .into_iter()
+        .find(|handle| handle.kind == HandleKind::Se)
+        .expect("the corner's handle is drawn");
+    by_hand.begin_pointer(corner.x, corner.y, false, false);
+    for step in 1..=4 {
+        let t = f64::from(step) / 4.0;
+        by_hand.move_pointer(corner.x + 100.0 * t, corner.y + 100.0 * t, false, false);
+    }
+    by_hand.end_pointer();
+    by_hand.clear_selection();
+
+    let mut by_id = board();
+    let outcome = by_id
+        .edit_elements(&edits(serde_json::json!([
+            { "id": "right", "width": 300.0, "height": 200.0 },
+        ])))
+        .expect("edited");
+    assert_eq!(outcome.edited, ["right"]);
+
+    let right = get(&by_id, "right");
+    assert_close(right.x, 500.0);
+    assert_close(right.y, 0.0);
+    assert_close(right.width, 300.0);
+    assert_close(right.height, 200.0);
+    assert_eq!(
+        picture(&by_id),
+        picture(&by_hand),
+        "a size by id is not the size a hand gives: the arrow or a label went elsewhere"
+    );
+}
+
+#[test]
+fn resizes_one_side_and_leaves_the_other() {
+    let mut engine = board();
+    engine
+        .edit_elements(&edits(
+            serde_json::json!([{ "id": "right", "width": 320.0 }]),
+        ))
+        .expect("edited");
+    let right = get(&engine, "right");
+    assert_close(right.width, 320.0);
+    assert_close(right.height, 100.0);
+    assert_close(right.x, 500.0);
+
+    engine
+        .edit_elements(&edits(
+            serde_json::json!([{ "id": "right", "height": 40.0 }]),
+        ))
+        .expect("edited");
+    let right = get(&engine, "right");
+    assert_close(right.width, 320.0);
+    assert_close(right.height, 40.0);
+    assert_close(right.y, 0.0);
+}
+
+#[test]
+fn keeps_a_label_in_the_middle_of_the_shape_it_resized() {
+    let mut engine = board();
+    engine
+        .edit_elements(&edits(serde_json::json!([
+            { "id": "left", "width": 400.0, "height": 300.0 },
+        ])))
+        .expect("edited");
+    let (cx, cy) = middle(&get(&engine, "left"));
+    let (lx, ly) = middle(&get(&engine, "left-label"));
+    assert_close(cx, 200.0);
+    assert_close(cy, 150.0);
+    assert_close(lx, cx);
+    assert_close(ly, cy);
+}
+
+#[test]
+fn a_text_wraps_at_the_width_it_is_given_and_scales_to_the_height() {
+    // Measured by the test hook: a char is `size / 2` wide plus 4 a line, so "a note" at
+    // 20px is 64 by 25, and "note" alone 44.
+    let mut engine = board();
+    let before = get(&engine, "note");
+    assert_close(before.width, 64.0);
+    engine
+        .edit_elements(&edits(serde_json::json!([{ "id": "note", "width": 50.0 }])))
+        .expect("edited");
+    let wrapped = get(&engine, "note");
+    assert_close(wrapped.width, 50.0);
+    assert_close(wrapped.height, 50.0);
+    assert_eq!(wrapped.font_size, before.font_size, "a width is not a font");
+    assert_eq!(wrapped.original_text.as_deref(), Some("a note"));
+
+    let mut engine = board();
+    engine
+        .edit_elements(&edits(
+            serde_json::json!([{ "id": "note", "height": 50.0 }]),
+        ))
+        .expect("edited");
+    let scaled = get(&engine, "note");
+    assert_close(scaled.height, 50.0);
+    assert_close(scaled.font_size.expect("a font"), 40.0);
+}
+
+#[test]
+fn turns_a_shape_about_its_middle_and_its_label_with_it() {
+    let mut engine = board();
+    let before = get(&engine, "left");
+    let outcome = engine
+        .edit_elements(&edits(serde_json::json!([{ "id": "left", "angle": 90.0 }])))
+        .expect("edited");
+    assert_eq!(outcome.edited, ["left"]);
+    let left = get(&engine, "left");
+    assert_close(left.angle, std::f64::consts::FRAC_PI_2);
+    assert_eq!(middle(&left), middle(&before), "a turn is about the middle");
+    assert_close(
+        get(&engine, "left-label").angle,
+        std::f64::consts::FRAC_PI_2,
+    );
+    assert_eq!(
+        get(&engine, "wire").start_binding.as_deref(),
+        Some("left"),
+        "a shape turned keeps its arrows"
+    );
+
+    // Any number of turns is one place on the dial.
+    engine
+        .edit_elements(&edits(
+            serde_json::json!([{ "id": "left", "angle": -270.0 }]),
+        ))
+        .expect("edited");
+    assert_close(get(&engine, "left").angle, std::f64::consts::FRAC_PI_2);
+    engine
+        .edit_elements(&edits(
+            serde_json::json!([{ "id": "left", "angle": 720.0 }]),
+        ))
+        .expect("edited");
+    assert_close(get(&engine, "left").angle, 0.0);
+}
+
+#[test]
+fn a_turned_shape_resized_keeps_the_corner_that_is_seen() {
+    let mut engine = board();
+    engine
+        .edit_elements(&edits(
+            serde_json::json!([{ "id": "right", "angle": 90.0 }]),
+        ))
+        .expect("edited");
+    let corner = seen_corner(&get(&engine, "right"));
+    engine
+        .edit_elements(&edits(
+            serde_json::json!([{ "id": "right", "width": 400.0 }]),
+        ))
+        .expect("edited");
+    let right = get(&engine, "right");
+    assert_close(right.width, 400.0);
+    assert_close(right.height, 100.0);
+    assert_point_close(seen_corner(&right), corner);
+}
+
+#[test]
+fn an_arrow_turned_lets_go_of_its_shapes_as_a_hand_turning_it_does() {
+    let mut engine = board();
+    engine
+        .edit_elements(&edits(serde_json::json!([{ "id": "wire", "angle": 45.0 }])))
+        .expect("edited");
+    let wire = get(&engine, "wire");
+    assert_eq!(wire.start_binding, None);
+    assert_eq!(wire.end_binding, None);
+}
+
+#[test]
+fn a_move_a_size_and_a_turn_together_are_one_step() {
+    let mut engine = board();
+    let before = picture(&engine);
+    engine
+        .edit_elements(&edits(serde_json::json!([
+            { "id": "right", "x": 600.0, "y": 300.0, "width": 240.0, "height": 160.0, "angle": 30.0 },
+            { "id": "left", "width": 260.0 },
+        ])))
+        .expect("edited");
+    let right = get(&engine, "right");
+    assert_close(right.width, 240.0);
+    assert_close(right.height, 160.0);
+    assert_close(right.angle, 30.0_f64.to_radians());
+    // Placed, then sized from the corner it was placed by, then turned about its middle.
+    assert_eq!(middle(&right), (720.0, 380.0));
+
+    engine.undo();
+    assert_eq!(picture(&engine), before);
+    assert_close(get(&engine, "right").angle, 0.0);
+}
+
+#[test]
+fn skips_a_size_that_is_no_size_and_a_label_on_its_own() {
+    let mut engine = board();
+    let before = picture(&engine);
+    let outcome = engine
+        .edit_elements(&edits(serde_json::json!([
+            { "id": "right", "width": 0.0 },
+            { "id": "right", "height": -40.0 },
+            { "id": "left-label", "width": 300.0 },
+            { "id": "left-label", "angle": 45.0 },
+        ])))
+        .expect("read");
+    assert_eq!(outcome.edited, Vec::<String>::new());
+    assert_eq!(outcome.skipped.len(), 4);
+    assert_eq!(picture(&engine), before);
+    assert_close(get(&engine, "left-label").angle, 0.0);
+
+    // And what is not a number is not read at all.
+    assert!(engine
+        .edit_elements(r#"{"edits":[{"id":"right","width":"wide"}]}"#)
+        .is_none());
+}

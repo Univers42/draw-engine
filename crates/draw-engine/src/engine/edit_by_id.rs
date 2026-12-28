@@ -60,6 +60,14 @@ struct Edit {
     x: Option<f64>,
     #[serde(default)]
     y: Option<f64>,
+    /// How wide and how tall its box is, in board units, from the top-left corner.
+    #[serde(default)]
+    width: Option<f64>,
+    #[serde(default)]
+    height: Option<f64>,
+    /// How far it is turned about its middle: degrees, clockwise, from upright.
+    #[serde(default)]
+    angle: Option<f64>,
     #[serde(default)]
     style: Option<EditStyle>,
     /// What a text says, or what a shape's label says, from now on.
@@ -81,9 +89,9 @@ enum Did {
 }
 
 impl DrawEngine {
-    /// Applies edits that name elements by id — `{"edits":[{"id":…, "x"?, "y"?, "style"?,
-    /// "text"?, "delete"?}]}` — as **one** step of undo, and leaves the selection as it
-    /// found it, less whatever the edits deleted.
+    /// Applies edits that name elements by id — `{"edits":[{"id":…, "x"?, "y"?, "width"?,
+    /// "height"?, "angle"?, "style"?, "text"?, "delete"?}]}` — as **one** step of undo,
+    /// and leaves the selection as it found it, less whatever the edits deleted.
     ///
     /// For a program that has read the board: an AI, through the host's link. Every edit
     /// this engine has works on the selection and commits a step of its own, which is how
@@ -96,6 +104,14 @@ impl DrawEngine {
     ///
     /// - a move to `x`, `y` is [`Self::nudge_selection`] by the difference, so the label
     ///   comes along, a frame brings its children, and bound arrows are re-routed;
+    /// - a `width` is the drag of the right side and a `height` the drag of the bottom
+    ///   one ([`Self::drag_side_to`]), after the move, so the corner an element was
+    ///   placed by is the one it is sized from. Whatever a hand's resize decides is
+    ///   decided the same: the label is laid out again and the shape made no smaller than
+    ///   it, an arrow resized lets go of its shapes, a text is wrapped at the width and
+    ///   its font scaled to the height, a picture keeps its proportions;
+    /// - an `angle`, in degrees clockwise from upright, is the turn of the handle above
+    ///   the box ([`Self::turn_to`]), about the middle, after the size;
     /// - a `style` is [`Self::apply_style`];
     /// - a `text` is [`Self::set_element_text`], on a text or on a shape's label through
     ///   the shape — an empty one removes it, as it does there;
@@ -164,8 +180,20 @@ impl DrawEngine {
         }
         let is_label = element.kind == DrawElementType::Text && element.container_id.is_some();
         let moves = edit.x.is_some() || edit.y.is_some();
-        // A label goes where its shape goes, and goes when its shape goes.
-        if is_label && (moves || edit.delete) {
+        let sizes = edit.width.is_some() || edit.height.is_some();
+        let shapes = sizes || edit.angle.is_some();
+        // A label goes where its shape goes, as its shape is, and goes when it goes.
+        if is_label && (moves || shapes || edit.delete) {
+            return Did::Skipped;
+        }
+        // An elbow arrow is routed, not shaped: the oracle gives it no handle to turn
+        // (`transformHandles.ts@1118751f:282-288`) and no box to drag (`:343-346`).
+        if shapes && crate::scene::elbow::is_elbow(&element) {
+            return Did::Skipped;
+        }
+        let a_size = |size: Option<f64>| size.is_none_or(|size| size.is_finite() && size > 0.0);
+        if !a_size(edit.width) || !a_size(edit.height) || edit.angle.is_some_and(|a| !a.is_finite())
+        {
             return Did::Skipped;
         }
         let text_of = match &edit.text {
@@ -175,7 +203,7 @@ impl DrawEngine {
             },
             None => None,
         };
-        if !edit.delete && !moves && edit.style.is_none() && text_of.is_none() {
+        if !edit.delete && !moves && !shapes && edit.style.is_none() && text_of.is_none() {
             return Did::Skipped;
         }
 
@@ -194,6 +222,19 @@ impl DrawEngine {
             if dx != 0.0 || dy != 0.0 {
                 self.nudge_selection(dx, dy);
             }
+        }
+        if shapes {
+            if let Some(width) = edit.width {
+                self.drag_side_to(&edit.id, crate::selection::HandleKind::E, width);
+            }
+            if let Some(height) = edit.height {
+                self.drag_side_to(&edit.id, crate::selection::HandleKind::S, height);
+            }
+            if let Some(degrees) = edit.angle {
+                self.turn_to(&edit.id, degrees.rem_euclid(360.0).to_radians());
+            }
+            // What a hand's drag settles on its release: which frame holds it now.
+            self.refresh_frame_membership();
         }
         if let Some(style) = &edit.style {
             self.apply_style(style.patch());

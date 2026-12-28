@@ -279,19 +279,12 @@ impl DrawEngine {
                 Some(it)
             }
             Interaction::Rotate { ref id } => {
-                if let Some(mut element) = self.scene.get(id).cloned() {
-                    element.angle = rotate_element(&element, world.x, world.y, square);
-                    // An arrow turned on its own lets go of both ends, as in Excalidraw
-                    // (`packages/element/src/resizeElements.ts@1118751f:241-252`): its ends are
-                    // being placed by the turn, and holding them to shapes would fight it.
-                    if crate::scene::binding::is_binding_element(&element) {
-                        set_anchor(&mut element, End::Start, None);
-                        set_anchor(&mut element, End::End, None);
-                    }
-                    self.scene.put(element);
-                    // Turning a shape moves the perimeter its arrows attach to.
-                    self.apply_bindings();
-                    self.request_draw();
+                let angle = self
+                    .scene
+                    .get(id)
+                    .map(|element| rotate_element(element, world.x, world.y, square));
+                if let Some(angle) = angle {
+                    self.turn_to(id, angle);
                 }
                 Some(it)
             }
@@ -878,6 +871,112 @@ impl DrawEngine {
         self.request_draw();
     }
 
+    /// What a resize of `single` is measured from, read as its drag begins: see
+    /// [`Interaction::Resize`] for why each is held rather than read again.
+    pub(super) fn resize_start(&self, single: &DrawElement) -> ResizeStart {
+        ResizeStart {
+            ratio: (single.height.abs() > 0.01).then(|| (single.width / single.height).abs()),
+            origin: crate::selection::Geometry {
+                x: single.x,
+                y: single.y,
+                width: single.width,
+                height: single.height,
+            },
+            origin_points: single.points.clone(),
+            label_font: self
+                .live_label(single)
+                .filter(|label| label.kind == DrawElementType::Text)
+                .map(|label| (label.id.clone(), label.font_size)),
+            sticky: crate::scene::sticky::is_sticky_note(single).then(|| {
+                crate::scene::sticky::StickyOrigin::of(
+                    single,
+                    self.live_label(single)
+                        .filter(|label| label.kind == DrawElementType::Text),
+                )
+            }),
+        }
+    }
+
+    /// One side of `id` taken to where its box is `size` across: the drag of that side's
+    /// handle, in one move, with no key held and nothing to snap to. `side` is
+    /// [`HandleKind::E`] for a width and [`HandleKind::S`] for a height.
+    ///
+    /// For [`DrawEngine::edit_elements`], which sizes by number. It is the drag and not a
+    /// box written over the element because the drag is where the rest of a resize is
+    /// decided — a label laid out again and the smallest a shape holding one may be, a
+    /// path's points scaled with its box, an arrow letting go of its shapes, a text
+    /// wrapped by its side and its font scaled by its bottom, a picture keeping its
+    /// proportions, the corner a turned shape is held by.
+    ///
+    /// `false`, with nothing changed, for an element that is not there or has no extent
+    /// that way to scale — a level line has no height.
+    pub(super) fn drag_side_to(&mut self, id: &str, side: HandleKind, size: f64) -> bool {
+        let far = match side {
+            HandleKind::E => HandleKind::W,
+            HandleKind::S => HandleKind::N,
+            _ => return false,
+        };
+        let Some(element) = self.scene.get(id).filter(|el| !el.is_deleted).cloned() else {
+            return false;
+        };
+        let (Some(edge), Some(anchor)) = (
+            crate::selection::handle_edge_point(&element, side),
+            crate::selection::handle_edge_point(&element, far),
+        ) else {
+            return false;
+        };
+        let across = (edge.x - anchor.x).hypot(edge.y - anchor.y);
+        if !(across > f64::EPSILON && size.is_finite() && size > 0.0) {
+            return false;
+        }
+        let reach = size / across;
+        let at = Point {
+            x: anchor.x + (edge.x - anchor.x) * reach,
+            y: anchor.y + (edge.y - anchor.y) * reach,
+        };
+        let start = self.resize_start(&element);
+        let alt = std::mem::replace(&mut self.alt_held, false);
+        // `invert_snap` set to the preference is the one value that snaps to nothing.
+        let no_snap = self.objects_snap;
+        self.move_resize(
+            id,
+            at,
+            false,
+            no_snap,
+            ResizeDrag {
+                handle: side,
+                ratio: start.ratio,
+                origin: start.origin,
+                origin_points: start.origin_points.as_deref(),
+                label_font: start.label_font.as_ref(),
+                sticky: start.sticky,
+            },
+        );
+        self.alt_held = alt;
+        self.snap_guides.clear();
+        true
+    }
+
+    /// `id` turned to `angle`, about its middle: what the handle above a box does on
+    /// every move of its drag, and what [`DrawEngine::edit_elements`] does by number.
+    pub(super) fn turn_to(&mut self, id: &str, angle: f64) {
+        let Some(mut element) = self.scene.get(id).cloned() else {
+            return;
+        };
+        element.angle = angle;
+        // An arrow turned on its own lets go of both ends, as in Excalidraw
+        // (`packages/element/src/resizeElements.ts@1118751f:241-252`): its ends are
+        // being placed by the turn, and holding them to shapes would fight it.
+        if crate::scene::binding::is_binding_element(&element) {
+            set_anchor(&mut element, End::Start, None);
+            set_anchor(&mut element, End::End, None);
+        }
+        self.scene.put(element);
+        // Turning a shape moves the perimeter its arrows attach to.
+        self.apply_bindings();
+        self.request_draw();
+    }
+
     fn move_resize(
         &mut self,
         id: &str,
@@ -1296,6 +1395,15 @@ fn text_resize_anchor(handle: HandleKind) -> (f64, f64) {
         HandleKind::Sw => (1.0, 0.0),
         HandleKind::E | HandleKind::Se | HandleKind::S | HandleKind::Rotate => (0.0, 0.0),
     }
+}
+
+/// [`ResizeDrag`] as its drag holds it between moves, owned.
+pub(super) struct ResizeStart {
+    pub(super) ratio: Option<f64>,
+    pub(super) origin: crate::selection::Geometry,
+    pub(super) origin_points: Option<Vec<[f64; 2]>>,
+    pub(super) label_font: Option<(String, Option<f64>)>,
+    pub(super) sticky: Option<crate::scene::sticky::StickyOrigin>,
 }
 
 /// Everything a resize drag remembers from the moment it began.
