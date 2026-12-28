@@ -18,7 +18,7 @@
  * node:test — the canonical zero-dep runner for this package.
  */
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { after, before, beforeEach, describe, it } from "node:test";
 import { attachPointerInput } from "./pointerInput.ts";
 import type { HostSession } from "./session.ts";
 
@@ -58,12 +58,16 @@ interface Knobs {
 function stubEngine(
   hit: { id: string } | null = null,
   knobs: Knobs = {},
-): PanEngine & { calls: string[] } {
+): PanEngine & { calls: string[]; gesture: string[] } {
   const calls: string[] = [];
+  // What a left-button gesture asked for, kept apart from `calls` so the right-button
+  // cases above can go on comparing that list whole.
+  const gesture: string[] = [];
   let session = false;
   let suppressed = false;
   return {
     calls,
+    gesture,
     beginSecondaryPan(_sx, _sy, pointersDown) {
       calls.push(`beginSecondaryPan:${pointersDown}`);
       if (pointersDown > 1) return "declined";
@@ -93,11 +97,11 @@ function stubEngine(
     hitsSelectionBox: () => false,
     getSelection: () => [],
     selectElement: (id) => calls.push(`selectElement:${id}`),
-    beginPointer: () => {},
-    endPointer: () => {},
-    hoverPointer: () => {},
+    beginPointer: () => void gesture.push("beginPointer"),
+    endPointer: () => void gesture.push("endPointer"),
+    hoverPointer: () => void gesture.push("hoverPointer"),
     endHover: () => {},
-    movePointer: () => {},
+    movePointer: () => void gesture.push("movePointer"),
     setAltHeld: () => {},
     setCtrlHeld: () => {},
     setTool: () => {},
@@ -179,6 +183,8 @@ function mouse(partial: Record<string, unknown> = {}): MouseEvent {
 function bound(engine: PanEngine) {
   const { canvas, listeners, captured } = stubCanvas();
   const menus: { x: number; y: number; kind: string }[] = [];
+  /** The type of the event each `onPointerUp` was told of. */
+  const ups: string[] = [];
   const session = {
     canvas,
     container: { focus: () => {} },
@@ -186,11 +192,16 @@ function bound(engine: PanEngine) {
     callbacks: {
       onContextMenu: (point: { x: number; y: number }, kind: string) =>
         menus.push({ ...point, kind }),
+      onPointerUp: (_point: { x: number; y: number }, event: PointerEvent) =>
+        ups.push(event.type),
     },
   } as unknown as HostSession;
   const detach = attachPointerInput(session);
-  const fire = (type: string, event: never) => listeners.get(type)?.(event);
-  return { fire, detach, menus, captured };
+  // Stamped with its type, as a dispatched event is: the host names the event that showed
+  // it a release had gone missing.
+  const fire = (type: string, event: never) =>
+    listeners.get(type)?.(Object.assign(event as object, { type }) as never);
+  return { fire, detach, menus, captured, ups };
 }
 
 describe("a right-button press and the context menu", () => {
@@ -321,5 +332,125 @@ describe("a right-button press as a pan", () => {
     fire("pointercancel", pointer({ pointerId: 3 }));
     fire("pointerdown", pointer({ pointerId: 4 }));
     assert.ok(engine.calls.includes("beginSecondaryPan:1"), "one pointer down, so a pan");
+  });
+});
+
+describe("a release the canvas never hears of", () => {
+  // The platform does not owe a pointerup. A pointer it cancels, a capture it takes away,
+  // a button let go while another window had the focus: each leaves the press open, and
+  // an open press reads every later hover as its drag. With the selection tool that drag
+  // is a marquee, which selects what it encloses as it goes — so the board selected
+  // whatever the pointer passed over, with no button held.
+  //
+  // The oracle closes a press nobody released in three places: its pointerup listener is
+  // on the window, the next press runs it first (`App.tsx@1118751f:8574`), and so does
+  // the window taking the focus back (`:4027`, `maybeCleanupAfterMissingPointerUp`,
+  // `:9113-9122`).
+  //
+  // Frames are queued and run by hand: the host coalesces moves into one engine step per
+  // frame, and what that step is called with is what these cases are about.
+  let frames: (() => void)[] = [];
+  const runFrames = () => {
+    const due = frames;
+    frames = [];
+    for (const frame of due) frame();
+  };
+  const host = globalThis as unknown as {
+    requestAnimationFrame?: (fn: (at: number) => void) => number;
+    cancelAnimationFrame?: (id: number) => void;
+  };
+  before(() => {
+    host.requestAnimationFrame = (fn) => frames.push(() => fn(0));
+    host.cancelAnimationFrame = () => {};
+  });
+  after(() => {
+    delete host.requestAnimationFrame;
+    delete host.cancelAnimationFrame;
+  });
+  beforeEach(() => {
+    frames = [];
+  });
+
+  const left = (partial: Record<string, unknown> = {}) => pointer({ button: 0, ...partial });
+
+  it("ends the gesture when a move arrives with no button held", () => {
+    const engine = stubEngine();
+    const { fire, ups } = bound(engine);
+    fire("pointerdown", left());
+    fire("pointermove", left({ button: -1 }));
+    runFrames();
+    assert.deepEqual(engine.gesture, ["beginPointer", "movePointer"], "a drag, while it is one");
+
+    fire("pointermove", left({ button: -1, buttons: 0 }));
+    runFrames();
+    assert.deepEqual(
+      engine.gesture,
+      ["beginPointer", "movePointer", "endPointer", "hoverPointer"],
+      "the button is up: the press is over, and the move after it is a hover",
+    );
+    assert.deepEqual(ups, ["pointermove"], "and the host is told, by the event that showed it");
+  });
+
+  it("ends the gesture when the platform cancels its pointer", () => {
+    const engine = stubEngine();
+    const { fire } = bound(engine);
+    fire("pointerdown", left());
+    fire("pointercancel", left({ buttons: 0 }));
+    fire("pointermove", left({ button: -1, buttons: 0 }));
+    runFrames();
+    assert.deepEqual(engine.gesture, ["beginPointer", "endPointer", "hoverPointer"]);
+  });
+
+  it("ends the gesture when the capture is lost, and only once", () => {
+    const engine = stubEngine();
+    const { fire } = bound(engine);
+    fire("pointerdown", left());
+    fire("lostpointercapture", left({ buttons: 0 }));
+    assert.deepEqual(engine.gesture, ["beginPointer", "endPointer"]);
+
+    // After a release that did arrive, the capture going is the ordinary end of it.
+    fire("pointerdown", left());
+    fire("pointerup", left({ buttons: 0 }));
+    fire("lostpointercapture", left({ buttons: 0 }));
+    assert.deepEqual(engine.gesture, ["beginPointer", "endPointer", "beginPointer", "endPointer"]);
+  });
+
+  it("ends the gesture before the next press begins one", () => {
+    const engine = stubEngine();
+    const { fire } = bound(engine);
+    fire("pointerdown", left());
+    fire("pointerdown", left());
+    assert.deepEqual(engine.gesture, ["beginPointer", "endPointer", "beginPointer"]);
+  });
+
+  it("ends the gesture on a release that names another button", () => {
+    // Left held, right pressed and the left let go first: one pointer, so no second
+    // pointerdown, and the pointerup that ends it all carries the right button.
+    const engine = stubEngine();
+    const { fire, menus } = bound(engine);
+    fire("pointerdown", left());
+    fire("pointerup", pointer({ button: 2, buttons: 0 }));
+    assert.deepEqual(engine.gesture, ["beginPointer", "endPointer"]);
+    assert.deepEqual(menus, [], "and it is no right-click");
+  });
+
+  it("leaves another pointer's gesture alone", () => {
+    const engine = stubEngine();
+    const { fire } = bound(engine);
+    fire("pointerdown", left({ pointerId: 7 }));
+    fire("pointermove", left({ pointerId: 9, button: -1, buttons: 0 }));
+    fire("pointercancel", left({ pointerId: 9, buttons: 0 }));
+    runFrames();
+    assert.deepEqual(engine.gesture, ["beginPointer", "movePointer"], "still a drag");
+  });
+
+  it("ends a right-button session the same way, and owes it no menu", () => {
+    // Left live, the session wants every move, and a hover pans the board.
+    const engine = stubEngine();
+    const { fire, menus } = bound(engine);
+    fire("pointerdown", pointer());
+    fire("pointermove", pointer({ button: -1, buttons: 0 }));
+    assert.equal(engine.wantsPointerMoves(), false, "the session is over");
+    assert.deepEqual(menus, []);
   });
 });

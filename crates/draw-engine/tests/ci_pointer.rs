@@ -226,6 +226,34 @@ fn pointer_marquee_selects_objects_before_pointerup() {
     assert_eq!(after_release, expected);
 }
 
+/// A hover with the selection tool changes the cursor and nothing on the board.
+///
+/// The oracle sets `CURSOR_TYPE.MOVE` over an element (`App.tsx@1118751f:8302-8327`) and
+/// writes `hoveredElementIds` only while the element-link dialog is open
+/// (`:8342-8367`); what it highlights "during the selection process" is what a marquee
+/// has caught, button held (`:11307-11353`), which `pointer_marquee_selects_objects_before_pointerup`
+/// pins. A frame drawn around whatever the pointer passes over is the selection's own
+/// frame, so every shape crossed read as selected with nothing selected at all.
+///
+/// Asked of the dirty flag, because that is the whole of it: nothing is held, so the only
+/// thing a hover could change is the picture.
+#[test]
+fn pointer_hover_with_the_select_tool_paints_nothing() {
+    let shape = filled(box_at(40.0, 40.0, 40.0, 40.0));
+    let mut engine = engine_with_scene(vec![shape]);
+    engine.set_tool(DrawTool::Select);
+    engine.take_dirty();
+
+    engine.hover_pointer(60.0, 60.0);
+
+    assert!(
+        !engine.take_dirty(),
+        "a hover over a shape asked for a frame: something is drawn for it"
+    );
+    assert!(engine.get_selection().is_empty());
+    assert_eq!(engine.hover_cursor(60.0, 60.0), HoverCursor::Move);
+}
+
 #[test]
 fn pointer_eraser_tool_deletes_clicked_element() {
     // Filled, so a click in the middle lands on it: a transparent shape is hit only on
