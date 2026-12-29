@@ -7,6 +7,11 @@
 //! (`packages/common/src/constants.ts@1118751f:137-194`), the metrics its `FONT_METADATA`
 //! (`packages/common/src/font-metadata.ts@1118751f:35-134`).
 //!
+//! Two families are not the oracle's, which ships no condensed face: Oswald (60) and League
+//! Gothic (61), a fresh design of 2026-12-29. Their ids are taken from the top of the range
+//! the contract stores (`MAX_FONT_FAMILY`, 64), so the oracle's next id never meets them;
+//! their metrics are read from the files themselves (`assets/fonts/LICENSES.md`).
+//!
 //! A text with no family — every text saved before families existed — is drawn with
 //! [`LEGACY_CSS`], the system stack it always was.
 
@@ -33,8 +38,8 @@ pub const DEFAULT_FONT_FAMILY: u8 = 5;
 pub const LEGACY_CSS: &str = "system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
 
 /// Every family the engine draws with. Id 4 is unused, as in the oracle; 10 (Assistant)
-/// is the oracle's UI font, never a text's.
-pub const FAMILIES: [Family; 8] = [
+/// is the oracle's UI font, never a text's. 60 and 61 are this project's own.
+pub const FAMILIES: [Family; 10] = [
     Family {
         id: 1,
         css: "Virgil, sans-serif, Segoe UI Emoji",
@@ -98,6 +103,29 @@ pub const FAMILIES: [Family; 8] = [
         units_per_em: 2048.0,
         ascender: 1854.0,
         descender: -434.0,
+    },
+    // Oswald, "Version 4.103": `head.unitsPerEm` 1000, `hhea` 1193 / -289. Its line height
+    // is its own ascent and descent, 1,482 / 1,000, to two places: at the 1.25 the
+    // hand-drawn faces use, its accents would stand 0.12 em outside the line box
+    // (`vertical_offset`). One variable file per shard, `wght` 200 to 700; a text has no
+    // weight to ask for yet, so it is drawn at 400.
+    Family {
+        id: 60,
+        css: "Oswald, sans-serif, Segoe UI Emoji",
+        line_height: 1.48,
+        units_per_em: 1000.0,
+        ascender: 1193.0,
+        descender: -289.0,
+    },
+    // League Gothic, "Version 2.001": `head.unitsPerEm` 2000, `hhea` 1935 / -465, so
+    // 2,400 / 2,000. The name is a Reserved Font Name and goes in whole.
+    Family {
+        id: 61,
+        css: "League Gothic, sans-serif, Segoe UI Emoji",
+        line_height: 1.2,
+        units_per_em: 2000.0,
+        ascender: 1935.0,
+        descender: -465.0,
     },
 ];
 
@@ -197,11 +225,42 @@ mod tests {
         );
     }
 
+    /// The two condensed faces are placed by their own files' metrics, and each one's line
+    /// height is the one its file asks for: ascender less descender, over the units per em.
+    #[test]
+    fn a_condensed_faces_line_box_holds_its_own_ascent_and_descent() {
+        // League Gothic at 20px, line height 1.2: em 0.01, ascent 19.35, descent 4.65,
+        // gap (24 - 19.35 - 4.65) / 2 = 0 → 19.35.
+        assert!((vertical_offset(61, 20.0, 24.0) - 19.35).abs() < 1e-9);
+        // Oswald at 20px, line height 1.48: em 0.02, ascent 23.86, descent 5.78,
+        // gap (29.6 - 23.86 - 5.78) / 2 = -0.02 → 23.84.
+        assert!((vertical_offset(60, 20.0, 29.6) - 23.84).abs() < 1e-9);
+        for id in [60, 61] {
+            let face = family(id).unwrap_or_else(|| panic!("family {id} is not in the table"));
+            let its_own = (face.ascender - face.descender) / face.units_per_em;
+            assert!(
+                (face.line_height - its_own).abs() < 0.005,
+                "family {id}: {} for a face that asks for {its_own}",
+                face.line_height
+            );
+        }
+    }
+
     #[test]
     fn a_font_string_names_the_stack() {
         assert_eq!(
             font_string(FontKey::new(5, 20.0)),
             "20px Excalifont, Xiaolai, sans-serif, Segoe UI Emoji"
+        );
+        // A name with a space goes in as it is, as Lilita One's does: the canvas reads an
+        // unquoted family of several words as one name.
+        assert_eq!(
+            font_string(FontKey::new(61, 20.0)),
+            "20px League Gothic, sans-serif, Segoe UI Emoji"
+        );
+        assert_eq!(
+            font_string(FontKey::new(60, 20.0)),
+            "20px Oswald, sans-serif, Segoe UI Emoji"
         );
         assert_eq!(
             font_string(FontKey::legacy(16.0)),
