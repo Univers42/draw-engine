@@ -1658,6 +1658,30 @@ fn paint_onion(
     ERASE_FADE.with(|fade| fade.set(1.0));
 }
 
+/// The paper a picture is painted on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sheet {
+    /// Painted here, under everything.
+    Painted,
+    /// Not painted here, but the picture is laid over a sheet that is: a run of a
+    /// thumbnail (`thumbnail.rs`). Its ink is the ink of that sheet.
+    Beneath,
+    /// None at all, now or later: an export that asked for no background, whose colours
+    /// are the stored ones.
+    None,
+}
+
+impl Sheet {
+    /// The sheet of an export whose options say `background`.
+    pub(crate) fn of(background: bool) -> Self {
+        if background {
+            Self::Painted
+        } else {
+            Self::None
+        }
+    }
+}
+
 /// Draws the static scene — background, grid, elements, frame names — into `ctx`.
 ///
 /// `only` limits it to the strips that have just come into view — elements outside them
@@ -1666,7 +1690,7 @@ fn paint_onion(
 /// picture that the frame after the motion replaces: see the note on
 /// `LayerPlan::Scroll` in `paint` for why the persistent layer is never patched this way.
 ///
-/// `background` is the paper. It is on everywhere the picture is shown and off only for an
+/// `sheet` is the paper. It is painted everywhere the picture is shown and off only for an
 /// export that asked for none (`crate::wasm::export`), which leaves the fresh canvas as
 /// transparent as it already was rather than filling it with something. An export is one
 /// whole-scene pass with `only` empty: the layers above exist to keep a moving camera cheap
@@ -1675,12 +1699,12 @@ pub(crate) fn paint_static(
     ctx: &CanvasRenderingContext2d,
     view: &PaintView,
     only: Option<&[crate::scene::geometry::Rect]>,
-    background: bool,
+    sheet: Sheet,
 ) {
     let dpr = view.dpr;
     // Here as well as at the top of a frame: an export paints through this function
     // without a frame, and may come before the first frame after `setTheme`.
-    follow_ink(&view.theme, background);
+    follow_ink(&view.theme, sheet != Sheet::None);
     // A fresh context has none of the state the cache believes it set.
     STATE.with(|s| s.borrow_mut().reset());
     FONT.with(|f| *f.borrow_mut() = None);
@@ -1705,7 +1729,7 @@ pub(crate) fn paint_static(
 
     let _ = ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
     ctx.clear_rect(0.0, 0.0, view.width, view.height);
-    if background {
+    if sheet == Sheet::Painted {
         set_fill(ctx, &view.theme.background);
         ctx.fill_rect(0.0, 0.0, view.width, view.height);
     }
@@ -1829,7 +1853,7 @@ impl Painter for CanvasPainter<'_> {
                                 ..view.clone()
                             };
                             count_plan(1, 0, 0);
-                            paint_static(&layers.front_ctx, &ahead_view, None, true);
+                            paint_static(&layers.front_ctx, &ahead_view, None, Sheet::Painted);
                             layers.base = Some((whole_picture(&ahead_view), chrome_digest(view)));
                             layers.painted = Some((
                                 LayerKey {
@@ -1861,7 +1885,7 @@ impl Painter for CanvasPainter<'_> {
                         // Then what the picture does not reach, painted for real.
                         let exposed = blit.exposed(w, h);
                         if !exposed.is_empty() {
-                            paint_static(ctx, view, Some(&exposed), true);
+                            paint_static(ctx, view, Some(&exposed), Sheet::Painted);
                         }
                         layers.overlay_drawn = true;
                         return Some(repainted);
@@ -1897,7 +1921,7 @@ impl Painter for CanvasPainter<'_> {
                 }
                 LayerPlan::Redraw => {
                     count_plan(1, 0, 0);
-                    paint_static(&layers.front_ctx, view, None, true);
+                    paint_static(&layers.front_ctx, view, None, Sheet::Painted);
                     layers.base = Some((whole_picture(view), digest));
                     true
                 }
@@ -1918,7 +1942,7 @@ impl Painter for CanvasPainter<'_> {
                 // frames where nothing changed at all — is untouched by this.
                 LayerPlan::Scroll { .. } => {
                     count_plan(1, 0, 0);
-                    paint_static(&layers.front_ctx, view, None, true);
+                    paint_static(&layers.front_ctx, view, None, Sheet::Painted);
                     layers.base = Some((whole_picture(view), digest));
                     true
                 }
@@ -1942,7 +1966,7 @@ impl Painter for CanvasPainter<'_> {
         let drew_everything = match drew_everything {
             Some(full) => full,
             None => {
-                paint_static(ctx, view, None, true);
+                paint_static(ctx, view, None, Sheet::Painted);
                 true
             }
         };
