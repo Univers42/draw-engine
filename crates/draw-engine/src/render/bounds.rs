@@ -11,6 +11,7 @@ use crate::camera::WorldBounds;
 use crate::render::arrowheads::MAX_ARROWHEAD_REACH;
 use crate::scene::element::{DrawElement, DrawElementType};
 use crate::scene::geometry::Rect;
+use crate::scene::motion::Moved;
 
 /// rough's `maxRandomnessOffset` default, the amplitude its jitter is scaled from.
 const MAX_RANDOMNESS_OFFSET: f64 = 2.0;
@@ -93,7 +94,10 @@ pub fn render_bounds(element: &DrawElement) -> WorldBounds {
 /// Deliberately conservative: a false positive costs one wasted replay, a false
 /// negative is a missing shape. When in doubt, draw it.
 pub fn intersects_viewport(element: &DrawElement, visible: &WorldBounds) -> bool {
-    let b = render_bounds(element);
+    overlaps(&render_bounds(element), visible)
+}
+
+fn overlaps(b: &WorldBounds, visible: &WorldBounds) -> bool {
     // A NaN coordinate makes every comparison false, which would silently hide the
     // element. Treat a non-finite box as visible so the bug is seen, not swallowed.
     if !b.min_x.is_finite() || !b.min_y.is_finite() || !b.max_x.is_finite() || !b.max_y.is_finite()
@@ -106,10 +110,171 @@ pub fn intersects_viewport(element: &DrawElement, visible: &WorldBounds) -> bool
         && b.max_y >= visible.min_y
 }
 
+/// The world-space box an element can paint into **as a show has it**: `moved` is what
+/// the show does to it at this moment (`scene/motion.rs` › [`Moved`]).
+///
+/// Its box at rest, put through the show's matrix — which is in world space and goes in
+/// front of the element's own, so the four corners of the one are the four corners of
+/// the other, and the room a line needs round it is turned and sized with it. A line
+/// whose shape a motion has changed is first given room for that: no point of it is
+/// further from where it was drawn than the one that has strayed most, whichever way
+/// the element is turned.
+pub fn shown_bounds(element: &DrawElement, moved: &Moved) -> WorldBounds {
+    let rest = render_bounds(element);
+    let strayed = match (moved.points.as_deref(), element.points.as_deref()) {
+        (None, _) => 0.0,
+        (Some(now), Some(drawn)) if now.len() == drawn.len() => now
+            .iter()
+            .zip(drawn)
+            .map(|(now, drawn)| (now[0] - drawn[0]).hypot(now[1] - drawn[1]))
+            .fold(0.0, f64::max),
+        // Points nobody can pair with the ones it was drawn from: there is no saying
+        // where it is, and [`overlaps`] reads a box with no end as one to draw.
+        (Some(_), _) => f64::INFINITY,
+    };
+    let corners = [
+        [rest.min_x - strayed, rest.min_y - strayed],
+        [rest.max_x + strayed, rest.min_y - strayed],
+        [rest.max_x + strayed, rest.max_y + strayed],
+        [rest.min_x - strayed, rest.max_y + strayed],
+    ]
+    .map(|corner| crate::scene::motion::apply(moved.matrix, corner));
+    WorldBounds {
+        min_x: corners
+            .iter()
+            .map(|[x, _]| *x)
+            .fold(f64::INFINITY, f64::min),
+        min_y: corners
+            .iter()
+            .map(|[_, y]| *y)
+            .fold(f64::INFINITY, f64::min),
+        max_x: corners
+            .iter()
+            .map(|[x, _]| *x)
+            .fold(f64::NEG_INFINITY, f64::max),
+        max_y: corners
+            .iter()
+            .map(|[_, y]| *y)
+            .fold(f64::NEG_INFINITY, f64::max),
+    }
+}
+
+/// Whether the element can paint anything inside the visible rect **at this moment of a
+/// show**: where `moved` — what the show does to it (`engine/playback.rs` ›
+/// `motions_now`) — has it, and not where it is drawn. What the show does not move is
+/// asked of where it is drawn, as ever.
+///
+/// On screen used to be asked of the box at rest whatever the show did. So a thing an act
+/// carried into sight was never painted, a moment that brought it there was no new
+/// picture, and a figure walking across a scene somebody had zoomed in on arrived with
+/// only the parts of it that had been drawn inside the window.
+pub fn intersects_viewport_shown(
+    element: &DrawElement,
+    moved: Option<&Moved>,
+    visible: &WorldBounds,
+) -> bool {
+    match moved {
+        Some(moved) if !moved.is_still() => overlaps(&shown_bounds(element, moved), visible),
+        _ => intersects_viewport(element, visible),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::scene::element::{create_element, DrawElementStyle, Geometry};
+
+    /// What a show does to a thing it shifts by `(dx, dy)`.
+    fn shifted(dx: f64, dy: f64) -> Moved {
+        Moved {
+            matrix: [1.0, 0.0, 0.0, 1.0, dx, dy],
+            ..Moved::still()
+        }
+    }
+
+    #[test]
+    fn a_thing_a_show_has_moved_is_on_screen_where_it_is_shown() {
+        // Drawn well off to the right, and shown in the middle.
+        let walker = element(DrawElementType::Rectangle, 2000.0, 100.0, 60.0, 40.0);
+        assert!(!intersects_viewport(&walker, &viewport()));
+        assert!(intersects_viewport_shown(
+            &walker,
+            Some(&shifted(-1500.0, 0.0)),
+            &viewport()
+        ));
+        // Drawn in the middle, and shown well off to the right.
+        let gone = element(DrawElementType::Rectangle, 500.0, 100.0, 60.0, 40.0);
+        assert!(intersects_viewport(&gone, &viewport()));
+        assert!(!intersects_viewport_shown(
+            &gone,
+            Some(&shifted(1500.0, 0.0)),
+            &viewport()
+        ));
+        // What the show does not move is asked of where it is drawn, as ever.
+        assert!(intersects_viewport_shown(&gone, None, &viewport()));
+        assert!(intersects_viewport_shown(
+            &gone,
+            Some(&Moved::still()),
+            &viewport()
+        ));
+        assert!(!intersects_viewport_shown(&walker, None, &viewport()));
+    }
+
+    #[test]
+    fn a_thing_a_show_has_turned_and_grown_sweeps_the_box_it_is_shown_in() {
+        // A bar 400 long just right of the screen, turned a quarter about its left end
+        // by the show: it now hangs down — or up — from there, out of sight still. Turned
+        // half way round it lies across the screen.
+        let bar = element(DrawElementType::Rectangle, 1100.0, 400.0, 400.0, 10.0);
+        let about = |cos: f64, sin: f64| -> [f64; 6] {
+            let (px, py) = (1100.0, 405.0);
+            [
+                cos,
+                sin,
+                -sin,
+                cos,
+                px - cos * px + sin * py,
+                py - sin * px - cos * py,
+            ]
+        };
+        let turned = |matrix| Moved {
+            matrix,
+            ..Moved::still()
+        };
+        assert!(!intersects_viewport_shown(
+            &bar,
+            Some(&turned(about(0.0, 1.0))),
+            &viewport()
+        ));
+        assert!(intersects_viewport_shown(
+            &bar,
+            Some(&turned(about(-1.0, 0.0))),
+            &viewport()
+        ));
+    }
+
+    #[test]
+    fn a_line_a_motion_bends_is_as_big_as_where_its_points_have_gone() {
+        // A stroke drawn straight down, just right of the screen, and swung by a motion
+        // that bends it: its far end is 300 to the left of where it was drawn.
+        let mut tail = element(DrawElementType::Freedraw, 1100.0, 100.0, 0.0, 300.0);
+        tail.points = Some(vec![[0.0, 0.0], [0.0, 150.0], [0.0, 300.0]]);
+        let swung = Moved {
+            points: Some(vec![[0.0, 0.0], [-100.0, 120.0], [-300.0, 100.0]]),
+            ..Moved::still()
+        };
+        assert!(!intersects_viewport(&tail, &viewport()));
+        assert!(intersects_viewport_shown(&tail, Some(&swung), &viewport()));
+        let barely = Moved {
+            points: Some(vec![[0.0, 0.0], [-10.0, 150.0], [-30.0, 300.0]]),
+            ..Moved::still()
+        };
+        assert!(!intersects_viewport_shown(
+            &tail,
+            Some(&barely),
+            &viewport()
+        ));
+    }
 
     fn element(kind: DrawElementType, x: f64, y: f64, w: f64, h: f64) -> DrawElement {
         let mut e = create_element(

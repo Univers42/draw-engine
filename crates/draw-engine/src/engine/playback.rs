@@ -29,6 +29,7 @@ use crate::scene::playback::{
     cues_end, resolved_transition, reveal_at, scene_cues, scene_order, EnterKind, EnterSpeed,
     Entrance, Reveal, SceneTransition, MAX_HOLD_MS,
 };
+use crate::scene::rig::{acts_done_ms, ACTED_HOLD_MS};
 use crate::scene::{is_frame, DrawElement};
 
 /// One scene, for the host that plays them: how long it takes to draw, how long it then
@@ -64,6 +65,11 @@ pub struct EnterFacts {
     pub motion_speed: Option<EnterSpeed>,
     pub motion_amount: Option<MotionAmount>,
     pub motion_together: Option<bool>,
+    /// Whether that first motion moves only while the thing is going somewhere
+    /// (`scene/motion.rs` › `Motion::going`): `None` when the selection differs on it,
+    /// `false` for what is still. What a small screen's one row of motion shows; with
+    /// `bends[0]` beside it for whether it bends (`rig.rs` › `RigFacts::bends`).
+    pub motion_going: Option<bool>,
     /// Whether the selection moves in more than one way, a still thing among moving ones
     /// included: Still is not pressed, and neither is any kind.
     pub motion_mixed: bool,
@@ -107,19 +113,32 @@ fn shared<T: PartialEq + Copy>(mut values: impl Iterator<Item = T>) -> Option<T>
 impl DrawEngine {
     /// Every live frame as a scene. The order they are played in is the host's
     /// (`presentation.ts` › `slidesFromScene`); this is what each one takes.
+    ///
+    /// **A scene is not over before what happens once in it has happened.** Its hold is
+    /// what its frame says, and never so short that an act of one of its things is cut
+    /// off: it lasts until the last of them is done (`scene/rig.rs` › `acts_done_ms`)
+    /// and [`ACTED_HOLD_MS`] more, to see where it ended. A figure told by hand to walk
+    /// for two seconds, in a scene told nothing, used to be left by the camera — and by
+    /// "Play this scene" — a tenth of the way across. What a thing does again and again
+    /// has no end, and makes no scene longer.
     pub fn scene_plan(&self) -> Vec<ScenePlan> {
         self.scene
             .iter_ordered()
             .filter(|element| !element.is_deleted && is_frame(element))
             .map(|frame| {
-                let draw_ms = self.scene_draw_ms(&frame.id);
+                let cues = scene_cues(self.scene.iter_ordered(), &frame.id);
+                let draw_ms = cues_end(&cues);
+                let arrived: HashMap<&str, f64> =
+                    cues.iter().map(|cue| (cue.id.as_str(), cue.end)).collect();
+                let acted = acts_done_ms(self.scene.iter_ordered(), |id| arrived.get(id).copied());
+                // The one length rule (`scene/length.rs`): a typed hold as it is
+                // stored, else what a voice or the scene's words leave after the
+                // drawing, else the default. And never so short that an act is cut off.
+                let hold = length_says(frame).hold_after(draw_ms);
                 ScenePlan {
                     frame_id: frame.id.clone(),
                     draw_ms,
-                    // The one length rule (`scene/length.rs`): a typed hold as it is
-                    // stored, else what a voice or the scene's words leave after the
-                    // drawing, else the default.
-                    hold_ms: length_says(frame).hold_after(draw_ms),
+                    hold_ms: acted.map_or(hold, |done| hold.max(done + ACTED_HOLD_MS - draw_ms)),
                     transition: resolved_transition(frame),
                     voice: crate::scene::voice_plan(frame),
                 }
@@ -281,17 +300,17 @@ impl DrawEngine {
     }
 
     /// `moving` — [`Self::motions_now`] — cut down to what is on screen: what the picture
-    /// of this moment has moving in it. On screen by its box at rest, as the painter
-    /// culls it (`docs/reference/motion.md` › "Known limits"): what moves out of sight is
-    /// nobody's picture.
+    /// of this moment has moving in it. On screen **where the show has it**, as the
+    /// painter culls it (`render/bounds.rs` › `intersects_viewport_shown`): what moves
+    /// out of sight is nobody's picture, and what an act carries into sight is one.
     fn on_screen(&self, mut moving: HashMap<String, Moved>) -> HashMap<String, Moved> {
         if moving.is_empty() {
             return moving;
         }
         let visible = crate::camera::visible_world_rect(self.camera, self.width, self.height);
-        moving.retain(|id, _| {
+        moving.retain(|id, moved| {
             self.scene.get(id).is_some_and(|element| {
-                crate::render::bounds::intersects_viewport(element, &visible)
+                crate::render::bounds::intersects_viewport_shown(element, Some(moved), &visible)
             })
         });
         moving
@@ -458,6 +477,8 @@ impl DrawEngine {
                         // Nothing here sets it: what a script or the panel's own row
                         // wrote is kept through a change of kind, pace or amount.
                         offset: was.and_then(|was| was.offset),
+                        stiff: was.and_then(|was| was.stiff),
+                        going: was.and_then(|was| was.going),
                     };
                     vec![motion.normalized()]
                 });
@@ -534,6 +555,7 @@ impl DrawEngine {
             motion_speed: shared(entering.iter().map(|element| or_unsaid(element).speed())),
             motion_amount: shared(entering.iter().map(|element| or_unsaid(element).amount())),
             motion_together: shared(entering.iter().map(|element| or_unsaid(element).together())),
+            motion_going: shared(entering.iter().map(|element| or_unsaid(element).going())),
             motion_mixed: motion.is_none(),
             rig: self.rig_facts(&entering)?,
         })

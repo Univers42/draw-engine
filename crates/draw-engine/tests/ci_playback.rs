@@ -1023,3 +1023,102 @@ fn scratch_is_written_as_the_contract_says() {
         Some(EnterKind::Scratch)
     );
 }
+
+/// A box of the scene that is moved across it once: `at` after it arrived, over `over`.
+fn walking(id: &str, x: f64, at: f64, over: f64) -> DrawElement {
+    let mut element = inside(box_at(x, 0.0, 100.0, 80.0), id);
+    element.acts = Some(vec![draw_engine::scene::rig::Act {
+        over: Some(over),
+        dx: Some(300.0),
+        ..draw_engine::scene::rig::Act::new(at)
+    }]);
+    element
+}
+
+fn planned(elements: Vec<DrawElement>) -> ScenePlan {
+    engine_with_scene(elements)
+        .scene_plan()
+        .into_iter()
+        .find(|scene| scene.frame_id == FRAME)
+        .expect("the scene")
+}
+
+#[test]
+fn a_scene_is_not_over_before_what_happens_once_in_it_has_happened() {
+    use draw_engine::scene::rig::ACTED_HOLD_MS;
+    let drawn = 2.0 * SHAPE_DRAW_MS + CUE_GAP_MS;
+    // The last thing drawn sets off a second after it arrived and takes two to get
+    // there. The scene was told nothing of how long to stay, and 1.2 s is the hold of a
+    // scene told nothing: the camera left with the box a tenth of the way across. It is
+    // held until the box is there, and a moment more to see it stand.
+    let plan = planned(vec![
+        scene_frame(),
+        inside(box_at(0.0, 0.0, 100.0, 80.0), "a"),
+        walking("b", 200.0, 1000.0, 2000.0),
+    ]);
+    assert_close(plan.draw_ms, drawn);
+    assert_close(plan.hold_ms, 3000.0 + ACTED_HOLD_MS);
+
+    // An act counts from when its own thing arrived: the first box is there one shape
+    // sooner, so the same act on it is done that much sooner.
+    let plan = planned(vec![
+        scene_frame(),
+        walking("a", 0.0, 1000.0, 2000.0),
+        inside(box_at(200.0, 0.0, 100.0, 80.0), "b"),
+    ]);
+    assert_close(plan.draw_ms, drawn);
+    assert_close(plan.hold_ms, SHAPE_DRAW_MS + 3000.0 + ACTED_HOLD_MS - drawn);
+
+    // What is done while the scene is still being drawn, or well inside its hold, changes
+    // nothing: the hold is the scene's own.
+    let plan = planned(vec![
+        scene_frame(),
+        walking("a", 0.0, 0.0, 400.0),
+        walking("b", 200.0, 100.0, 300.0),
+    ]);
+    assert_close(plan.hold_ms, DEFAULT_HOLD_MS);
+}
+
+#[test]
+fn a_hold_that_was_said_is_kept_when_it_is_long_enough_and_nothing_else_makes_a_scene_longer() {
+    use draw_engine::scene::rig::ACTED_HOLD_MS;
+    let held = |hold: u32, mut walker: DrawElement, change: fn(&mut DrawElement)| {
+        let mut frame = scene_frame();
+        frame.scene = Some(SceneTiming {
+            hold: Some(hold),
+            ..SceneTiming::default()
+        });
+        change(&mut walker);
+        planned(vec![frame, walker]).hold_ms
+    };
+    // Said longer than the walk: as said.
+    assert_close(
+        held(10_000, walking("a", 0.0, 1000.0, 2000.0), |_| {}),
+        10_000.0,
+    );
+    // Said shorter: until the walk is done.
+    assert_close(
+        held(200, walking("a", 0.0, 1000.0, 2000.0), |_| {}),
+        3000.0 + ACTED_HOLD_MS,
+    );
+    // What a thing does again and again is never done: the hold is the scene's.
+    assert_close(
+        held(200, walking("a", 0.0, 1000.0, 2000.0), |walker| {
+            walker.acts_every = Some(4000.0);
+        }),
+        200.0,
+    );
+    // A thing somebody deleted does nothing.
+    assert_close(
+        held(200, walking("a", 0.0, 1000.0, 2000.0), |walker| {
+            walker.is_deleted = true;
+        }),
+        200.0,
+    );
+    // And a scene in which nothing happens once is as long as it was told, however
+    // short: a flipbook's cel is an eighth of a second.
+    assert_close(
+        held(125, inside(box_at(0.0, 0.0, 100.0, 80.0), "a"), |_| {}),
+        125.0,
+    );
+}

@@ -2745,7 +2745,16 @@ fn editing_a_rig_changes_only_the_fields_that_were_set() {
         },
     );
     engine.set_acts_every(Some(2000.0));
-    engine.set_motion_at(0, Some(MotionKind::Swing), None, None, None, Some(0.5));
+    engine.set_motion_at(
+        0,
+        Some(MotionKind::Swing),
+        None,
+        None,
+        None,
+        Some(0.5),
+        None,
+        None,
+    );
     engine.preview_act(Some(0), None);
     let after: serde_json::Value = serde_json::from_str(&engine.export_json()).expect("the scene");
     let elements =
@@ -2804,7 +2813,7 @@ fn nothing_of_a_rig_is_edited_while_a_scene_is_played() {
     engine.set_acts_every(Some(1000.0));
     assert!(!engine.aim_act_at(0, 10.0, 10.0));
     assert!(!engine.reach_act_at(0, 10.0, 10.0));
-    engine.set_motion_at(0, Some(MotionKind::Bob), None, None, None, None);
+    engine.set_motion_at(0, Some(MotionKind::Bob), None, None, None, None, None, None);
     engine.set_animation(&[Motion::new(MotionKind::Bob)], &[], None);
     engine.preview_act(Some(0), None);
     assert_eq!(engine.previewed_act(), None);
@@ -3095,7 +3104,16 @@ fn each_of_three_motions_is_set_by_its_place() {
     engine.drain_events();
     let before = drawing(&engine);
     // Its place equal to how many it has adds one.
-    engine.set_motion_at(0, Some(MotionKind::Swing), None, None, None, None);
+    engine.set_motion_at(
+        0,
+        Some(MotionKind::Swing),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
     assert_eq!(
         motions_of(&engine, "arm"),
         vec![Motion::new(MotionKind::Swing)]
@@ -3110,6 +3128,8 @@ fn each_of_three_motions_is_set_by_its_place() {
         Some(MotionAmount::Small),
         None,
         Some(0.5),
+        None,
+        None,
     );
     let bob = Motion {
         kind: MotionKind::Bob,
@@ -3117,14 +3137,33 @@ fn each_of_three_motions_is_set_by_its_place() {
         amount: Some(MotionAmount::Small),
         together: None,
         offset: Some(0.5),
+        ..Motion::new(MotionKind::Bob)
     };
     assert_eq!(
         motions_of(&engine, "arm"),
         vec![Motion::new(MotionKind::Swing), bob]
     );
     // Past the end: nothing.
-    engine.set_motion_at(3, Some(MotionKind::Spin), None, None, None, None);
-    engine.set_motion_at(5, Some(MotionKind::Spin), None, None, None, None);
+    engine.set_motion_at(
+        3,
+        Some(MotionKind::Spin),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
+    engine.set_motion_at(
+        5,
+        Some(MotionKind::Spin),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
     assert_eq!(motions_of(&engine, "arm").len(), 2);
     // One that is there: what is said is set, what is not is left — its beat too.
     engine.set_motion_at(
@@ -3132,6 +3171,8 @@ fn each_of_three_motions_is_set_by_its_place() {
         Some(MotionKind::Drift),
         None,
         Some(MotionAmount::Big),
+        None,
+        None,
         None,
         None,
     );
@@ -3151,17 +3192,37 @@ fn each_of_three_motions_is_set_by_its_place() {
         Some(MotionAmount::Normal),
         None,
         Some(0.0),
+        None,
+        None,
     );
     assert_eq!(
         motions_of(&engine, "arm")[1],
         Motion::new(MotionKind::Drift)
     );
-    engine.set_motion_at(2, Some(MotionKind::Blink), None, None, None, None);
+    engine.set_motion_at(
+        2,
+        Some(MotionKind::Blink),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
     assert_eq!(motions_of(&engine, "arm").len(), 3);
-    engine.set_motion_at(3, Some(MotionKind::Talk), None, None, None, None);
+    engine.set_motion_at(
+        3,
+        Some(MotionKind::Talk),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
     assert_eq!(motions_of(&engine, "arm").len(), 3, "no fourth");
     // No kind takes that one away, and the rest close up.
-    engine.set_motion_at(0, None, None, None, None, None);
+    engine.set_motion_at(0, None, None, None, None, None, None, None);
     assert_eq!(
         motions_of(&engine, "arm"),
         vec![
@@ -3169,8 +3230,8 @@ fn each_of_three_motions_is_set_by_its_place() {
             Motion::new(MotionKind::Blink)
         ]
     );
-    engine.set_motion_at(1, None, None, None, None, None);
-    engine.set_motion_at(0, None, None, None, None, None);
+    engine.set_motion_at(1, None, None, None, None, None, None, None);
+    engine.set_motion_at(0, None, None, None, None, None, None, None);
     assert_eq!(
         element_of(&engine, "arm").motion,
         None,
@@ -3197,6 +3258,7 @@ fn a_preset_replaces_the_motions_and_the_acts_in_one_step() {
         amount: Some(MotionAmount::Small),
         together: None,
         offset: None,
+        ..Motion::new(MotionKind::Swing)
     };
     engine.set_animation(
         &[swing],
@@ -3408,8 +3470,26 @@ fn the_panel_reads_the_rig_of_the_selection() {
         },
     );
     engine.set_acts_every(Some(2400.0));
-    engine.set_motion_at(0, Some(MotionKind::Swing), None, None, None, None);
-    engine.set_motion_at(1, Some(MotionKind::Blink), None, None, None, Some(0.5));
+    engine.set_motion_at(
+        0,
+        Some(MotionKind::Swing),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
+    engine.set_motion_at(
+        1,
+        Some(MotionKind::Blink),
+        None,
+        None,
+        None,
+        Some(0.5),
+        None,
+        None,
+    );
     let rigged = facts(&engine);
     assert_eq!(
         rigged["joint"],
@@ -5738,7 +5818,7 @@ fn an_arm_begun_inside_a_body_drawn_by_hand_is_pinned_to_the_body() {
     );
     // The body bobs: the stub and the arm go with it.
     engine.select(vec!["body".into()]);
-    engine.set_motion_at(0, Some(MotionKind::Bob), None, None, None, None);
+    engine.set_motion_at(0, Some(MotionKind::Bob), None, None, None, None, None, None);
     let scene = engine.get_scene();
     let now = scene_motion(scene.iter(), |_| true, 350.0);
     for id in ["body", "arm", far.id.as_str()] {
@@ -5875,4 +5955,1550 @@ fn however_a_stroke_is_cut_every_piece_is_pinned_to_the_piece_its_joint_is_on() 
             "seed {seed}: and begins at the joint it turns about"
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// Round two: a limb that does not bend, going somewhere, moved by pointing, and the
+// selection's frame where a pose shows it
+// ---------------------------------------------------------------------------------------
+
+use draw_engine::scene::motion::{taken_up, SWING_DEG};
+
+const HIP: [f64; 2] = [300.0, 200.0];
+const KNEE: [f64; 2] = [302.0, 300.0];
+
+fn stiffly(kind: MotionKind) -> Motion {
+    Motion {
+        stiff: Some(true),
+        ..Motion::new(kind)
+    }
+}
+
+/// A thigh drawn by hand from its hip at (300, 200) to its knee at (302, 300): five
+/// points, not in a line, with its joint on the hip.
+fn thigh() -> DrawElement {
+    jointed(
+        inside(
+            stroke(
+                HIP[0],
+                HIP[1],
+                &[
+                    [0.0, 0.0],
+                    [6.0, 25.0],
+                    [9.0, 50.0],
+                    [7.0, 75.0],
+                    [2.0, 100.0],
+                ],
+            ),
+            "thigh",
+        ),
+        0.0,
+        0.0,
+    )
+}
+
+/// A shin from the knee down, four points, pinned to the thigh at the knee.
+fn shin() -> DrawElement {
+    pinned(
+        inside(
+            stroke(
+                KNEE[0],
+                KNEE[1],
+                &[[0.0, 0.0], [-3.0, 30.0], [-4.0, 60.0], [0.0, 90.0]],
+            ),
+            "shin",
+        ),
+        0.0,
+        0.0,
+        "thigh",
+    )
+}
+
+#[test]
+fn what_is_pinned_to_a_stiff_piece_stays_on_its_joint_at_every_millisecond() {
+    // A leg with a knee: the thigh swings stiff about the hip; the shin is pinned to it
+    // at the knee, trails behind it and swings stiff itself.
+    let scene = [
+        scene_frame(),
+        moving(thigh(), &[stiffly(MotionKind::Swing)]),
+        moving(loose(shin(), 120.0), &[stiffly(MotionKind::Swing)]),
+    ];
+    let mut widest: f64 = 0.0;
+    let mut trailed: f64 = 0.0;
+    // Every millisecond of two cycles, both having arrived as the clock began.
+    for ms in 0..=(2.0 * SWING_MS) as u32 {
+        let t = f64::from(ms);
+        let now = scene_motion_since(scene.iter(), |_| Some(t), t);
+        let (upper, lower) = (&now["thigh"], &now["shin"]);
+        assert_eq!(upper.points, None, "at {t}: the thigh is not bent");
+        assert_eq!(lower.points, None, "at {t}: nor the shin");
+        // The thigh is one matrix: a turn about the hip, by what it has taken up of 20
+        // degrees times the sine of the cycle.
+        let swung = SWING_DEG[1] * (std::f64::consts::TAU * t / SWING_MS).sin() * taken_up(t);
+        assert_matrix(
+            upper.matrix,
+            turned_about(HIP, swung),
+            format!("at {t}: the thigh turns about the hip"),
+        );
+        // The knee is closed: where the thigh has its far end is where the shin has its
+        // joint.
+        assert_at(
+            put(lower.matrix, KNEE),
+            put(upper.matrix, KNEE),
+            format!("at {t}: the knee"),
+        );
+        widest = widest.max((put(upper.matrix, KNEE)[0] - KNEE[0]).abs());
+        trailed = trailed.max((degrees_of(lower.matrix) - degrees_of(upper.matrix)).abs());
+    }
+    assert!(widest > 30.0, "the knee really swings: {widest}");
+    assert!(trailed > 15.0, "and the shin really bends at it: {trailed}");
+
+    // What a stiff piece hands down is its matrix and nothing more: a band pinned
+    // half-way down the thigh, at (309, 250), is turned exactly as the thigh is — not by
+    // the lesser turn a bending line gives its middle.
+    let band = pinned(
+        inside(box_at(304.0, 245.0, 10.0, 10.0), "band"),
+        5.0,
+        5.0,
+        "thigh",
+    );
+    let scene = [
+        scene_frame(),
+        moving(thigh(), &[stiffly(MotionKind::Swing)]),
+        band,
+    ];
+    let now = scene_motion(scene.iter(), |_| true, SWING_MS / 4.0);
+    assert_matrix(
+        now["band"].matrix,
+        turned_about(HIP, SWING_DEG[1]),
+        "the band goes through the thigh's matrix",
+    );
+    assert_matrix(now["band"].matrix, now["thigh"].matrix, "the very same one");
+}
+
+/// An act that puts a thing `dx` to the right from `at`, over `over`.
+fn travel(at: f64, over: f64, dx: f64) -> Act {
+    Act {
+        over: Some(over),
+        dx: Some(dx),
+        ..Act::new(at)
+    }
+}
+
+/// How far across an act from 1,000 to 3,000 has put a thing 300 away, written out.
+fn across(clock: f64) -> f64 {
+    let u: f64 = ((clock - 1000.0) / 2000.0).clamp(0.0, 1.0);
+    300.0 * u * u * (3.0 - 2.0 * u)
+}
+
+fn walking(kind: MotionKind) -> Motion {
+    Motion {
+        going: Some(true),
+        ..stiffly(kind)
+    }
+}
+
+/// The turn a swing gives a thing at `t` of the show, in degrees, at full reach.
+fn swung(t: f64) -> f64 {
+    SWING_DEG[1] * (std::f64::consts::TAU * t / SWING_MS).sin()
+}
+
+#[test]
+fn a_leg_is_going_where_what_it_is_pinned_to_is_going_on_that_things_own_clock() {
+    // A body that an act carries 300 to the right from 1,000 to 3,000 ms after IT
+    // arrived, and a leg pinned to it that swings only while it is going somewhere.
+    let body = acting(
+        inside(filled(box_at(250.0, 100.0, 100.0, 100.0)), "body"),
+        &[travel(1000.0, 2000.0, 300.0)],
+    );
+    let mut leg = moving(thigh(), &[walking(MotionKind::Swing)]);
+    leg.joint = Some(Joint {
+        to: Some("body".into()),
+        ..Joint::at(0.0, 0.0)
+    });
+    let scene = [scene_frame(), body, leg];
+    // The leg arrives as the clock begins, the body 500 ms later: the body's travel is
+    // from 1,500 to 3,500 of the show.
+    let arrived = |t: f64| {
+        move |element: &DrawElement| match element.id.as_str() {
+            "thigh" => Some(t),
+            "body" => (t >= 500.0).then_some(t - 500.0),
+            _ => None,
+        }
+    };
+    let at = |t: f64| scene_motion_since(scene.iter(), arrived(t), t);
+
+    // 1,250: by the leg's own clock the travel would have begun. By the body's it has
+    // not, and the body is whose travel it is: the leg hangs still.
+    let now = at(1250.0);
+    assert_matrix(now["body"].matrix, STILL, "the body has not set off");
+    assert_matrix(now["thigh"].matrix, STILL, "and the leg does not step");
+
+    // 1,600: a hundred milliseconds into it, half-way up the ramp — half the swing the
+    // show's clock gives that moment, on top of where the body has carried the hip.
+    let now = at(1600.0);
+    assert_matrix(
+        now["body"].matrix,
+        shifted(across(1100.0), 0.0),
+        "the body sets off",
+    );
+    assert_matrix(
+        now["thigh"].matrix,
+        times(
+            shifted(across(1100.0), 0.0),
+            turned_about(HIP, 0.5 * swung(1600.0)),
+        ),
+        "half a step as it sets off",
+    );
+    // 2,500: under way, in full.
+    let now = at(2500.0);
+    assert!(swung(2500.0).abs() > 15.0, "a moment the leg is out");
+    assert_matrix(
+        now["thigh"].matrix,
+        times(
+            shifted(across(2000.0), 0.0),
+            turned_about(HIP, swung(2500.0)),
+        ),
+        "a whole step while the body travels",
+    );
+    // 3,500 and after: the body is there, and the leg is exactly where a leg drawn at
+    // rest and shifted would be — straight.
+    for t in [3500.0, 3700.0, 9000.0] {
+        let now = at(t);
+        assert_matrix(now["body"].matrix, shifted(300.0, 0.0), "arrived");
+        assert_matrix(
+            now["thigh"].matrix,
+            shifted(300.0, 0.0),
+            format!("at {t}: the leg stands"),
+        );
+    }
+    // And it never jumps: from one millisecond to the next the foot moves a little.
+    let foot = [302.0, 300.0];
+    let mut last = put(at(1400.0)["thigh"].matrix, foot);
+    for ms in 1401..=3600 {
+        let here = put(at(f64::from(ms))["thigh"].matrix, foot);
+        let step = (here[0] - last[0]).hypot(here[1] - last[1]);
+        assert!(step < 1.0, "at {ms}: the foot jumped {step}");
+        last = here;
+    }
+}
+
+#[test]
+fn a_leg_is_going_where_its_group_is_going_as_one_on_the_groups_clock() {
+    // A torso, a pack and a leg, one group, every one given the same act: the group's.
+    // The leg has a step of its own that it takes only while going somewhere.
+    let member = |element: DrawElement| {
+        let mut element = acting(element, &[travel(1000.0, 2000.0, 300.0)]);
+        element.group_ids = vec!["walker".into()];
+        element
+    };
+    let mut leg = thigh();
+    leg.joint = None;
+    let scene = [
+        scene_frame(),
+        member(inside(filled(box_at(250.0, 100.0, 100.0, 100.0)), "torso")),
+        member(moving(leg, &[walking(MotionKind::Swing)])),
+        member(inside(box_at(360.0, 110.0, 30.0, 60.0), "pack")),
+    ];
+    // The pack is the last of it, 400 ms after the rest: the group's acts count from
+    // then, so its travel is from 1,400 to 3,400 of the show.
+    let arrived = |t: f64| {
+        move |element: &DrawElement| match element.id.as_str() {
+            "torso" | "thigh" => Some(t),
+            "pack" => (t >= 400.0).then_some(t - 400.0),
+            _ => None,
+        }
+    };
+    let at = |t: f64| scene_motion_since(scene.iter(), arrived(t), t);
+    // 1,200: the leg has been there 1,200 ms and its own copy of the act says 1,000 —
+    // but the act is the group's, and the group has been whole for 800.
+    assert_matrix(
+        at(1200.0)["thigh"].matrix,
+        STILL,
+        "not by its own clock: the group has not set off",
+    );
+    // 2,400: 2,000 on the group's clock, the middle of it. The leg is at the first
+    // point of its line, the hip, and swings about it with no joint given.
+    assert!(swung(2400.0).abs() > 15.0);
+    let now = at(2400.0);
+    assert_matrix(now["torso"].matrix, shifted(across(2000.0), 0.0), "torso");
+    assert_matrix(
+        now["thigh"].matrix,
+        times(
+            shifted(across(2000.0), 0.0),
+            turned_about(HIP, swung(2400.0)),
+        ),
+        "the leg steps while its group travels",
+    );
+    assert_matrix(at(3400.0)["thigh"].matrix, shifted(300.0, 0.0), "there");
+
+    // The group's own motion, moved as one, asks the same: a bob only while going.
+    let bob = Motion {
+        together: Some(true),
+        going: Some(true),
+        ..Motion::new(MotionKind::Bob)
+    };
+    let bobbing = |element: DrawElement| {
+        let mut element = moving(element, &[bob]);
+        element.group_ids = vec!["walker".into()];
+        element
+    };
+    let torso = inside(filled(box_at(250.0, 100.0, 100.0, 100.0)), "torso");
+    let pack = inside(box_at(360.0, 110.0, 30.0, 60.0), "pack");
+    let acts = [travel(1000.0, 2000.0, 300.0)];
+    let scene = [
+        scene_frame(),
+        bobbing(acting(torso.clone(), &acts)),
+        bobbing(acting(pack.clone(), &acts)),
+    ];
+    let whole = |t: f64| scene_motion_since(scene.iter(), |_| Some(t), t);
+    // A bob at 350 ms of a 1,400 ms cycle is at the top, 6 up; 1,750 is such a moment.
+    for id in ["torso", "pack"] {
+        assert_matrix(whole(350.0)[id].matrix, STILL, "standing: no bob");
+        assert_matrix(
+            whole(1750.0)[id].matrix,
+            shifted(across(1750.0), -6.0),
+            "travelling: the bounce of a walk",
+        );
+        assert_matrix(whole(3850.0)[id].matrix, shifted(300.0, 0.0), "arrived");
+    }
+    // One body: when only the torso was given the act and the pack is pinned to it, the
+    // group is still going where the torso goes.
+    let scene = [
+        scene_frame(),
+        bobbing(acting(torso.clone(), &acts)),
+        bobbing(pinned(pack.clone(), 0.0, 0.0, "torso")),
+    ];
+    let now = scene_motion_since(scene.iter(), |_| Some(1750.0), 1750.0);
+    for id in ["torso", "pack"] {
+        assert_matrix(
+            now[id].matrix,
+            shifted(across(1750.0), -6.0),
+            format!("{id}: carried by one of its own"),
+        );
+    }
+    // And a group nothing carries anywhere never bobs — but is among what moves all the
+    // while, so the painter has it live before it sets off.
+    let scene = [scene_frame(), bobbing(torso), bobbing(pack)];
+    let now = scene_motion_since(scene.iter(), |_| Some(1750.0), 1750.0);
+    assert_matrix(now["torso"].matrix, STILL, "going nowhere");
+}
+
+/// Where the show has `place` of the element `id` once every act is done.
+fn landed(engine: &DrawEngine, id: &str, place: [f64; 2]) -> [f64; 2] {
+    let scene = engine.get_scene();
+    let now = scene_motion(scene.iter(), |_| true, 0.0);
+    now.get(id).map_or(place, |moved| put(moved.matrix, place))
+}
+
+#[test]
+fn an_act_is_moved_to_a_click_and_the_things_place_lands_on_it() {
+    // A free thing: its place is its middle, (140, 230). A turn and a change of size
+    // on the same act leave that point where it is.
+    let mut engine = engine_with_scene(vec![scene_frame(), inside(crate_box(), "crate")]);
+    engine.select(vec!["crate".into()]);
+    assert_eq!(engine.add_act(), Some(0));
+    engine.set_act(
+        0,
+        ActPatch {
+            turn: Some(30.0),
+            scale: Some(1.5),
+            ..ActPatch::default()
+        },
+    );
+    engine.drain_events();
+    let before = drawing(&engine);
+    assert!(engine.move_act_to_at(0, 640.0, 410.0));
+    let act = acts_of(&engine, "crate")[0];
+    assert_eq!((act.dx, act.dy), (Some(500.0), Some(180.0)));
+    assert_eq!((act.turn, act.scale), (Some(30.0), Some(1.5)), "left alone");
+    assert_about(landed(&engine, "crate", CENTRE), [640.0, 410.0], "free");
+    engine.undo();
+    assert_eq!(drawing(&engine), before, "one step");
+    engine.redo();
+    assert_about(landed(&engine, "crate", CENTRE), [640.0, 410.0], "redone");
+
+    // A screen point, at any zoom: the same place on the board is another pixel.
+    engine.set_camera(Camera {
+        x: 50.0,
+        y: -20.0,
+        scale: 2.0,
+    });
+    assert!(engine.move_act_to_at(0, 50.0 + 2.0 * 700.0, -20.0 + 2.0 * 300.0));
+    assert_about(landed(&engine, "crate", CENTRE), [700.0, 300.0], "at 200%");
+    engine.set_camera(Camera {
+        x: 0.0,
+        y: 0.0,
+        scale: 1.0,
+    });
+    // Back onto where it was drawn is no shift at all, and none is stored.
+    assert!(engine.move_act_to_at(0, CENTRE[0], CENTRE[1]));
+    let act = acts_of(&engine, "crate")[0];
+    assert_eq!((act.dx, act.dy), (None, None));
+
+    // Refused, with nothing changed: a point that is not one, an act that is not
+    // there, and while a scene is played.
+    let before = drawing(&engine);
+    assert!(!engine.move_act_to_at(0, f64::NAN, 10.0));
+    assert!(!engine.move_act_to_at(0, 10.0, f64::INFINITY));
+    assert!(!engine.move_act_to_at(9, 10.0, 10.0));
+    engine.set_playback(FRAME, 100.0);
+    assert!(!engine.move_act_to_at(0, 640.0, 410.0));
+    engine.clear_playback();
+    assert_eq!(drawing(&engine), before);
+
+    // With a joint, its place is the joint.
+    let flag = jointed(inside(box_at(300.0, 300.0, 100.0, 40.0), "flag"), 0.0, 20.0);
+    let mut engine = engine_with_scene(vec![scene_frame(), flag]);
+    engine.select(vec!["flag".into()]);
+    engine.add_act();
+    engine.set_act(
+        0,
+        ActPatch {
+            turn: Some(-75.0),
+            ..ActPatch::default()
+        },
+    );
+    assert!(engine.move_act_to_at(0, 123.25, 456.5));
+    assert_about(
+        landed(&engine, "flag", [300.0, 320.0]),
+        [123.25, 456.5],
+        "the joint",
+    );
+}
+
+#[test]
+fn a_pinned_thing_and_a_whole_group_land_on_the_click_too() {
+    // The forearm, once the upper arm hangs straight down: what it is pinned to is
+    // where its own act has it, and the shift is said before that carries it — so it
+    // is along the turned arm, and lands on the point all the same.
+    let mut engine = engine_with_scene(two_part_arm());
+    engine.select(vec!["upper".into()]);
+    engine.add_act();
+    engine.set_act(
+        0,
+        ActPatch {
+            over: Some(0.0),
+            turn: Some(90.0),
+            ..ActPatch::default()
+        },
+    );
+    engine.select(vec!["fore".into()]);
+    engine.add_act();
+    engine.set_act(
+        0,
+        ActPatch {
+            at: Some(1000.0),
+            turn: Some(20.0),
+            ..ActPatch::default()
+        },
+    );
+    assert!(engine.move_act_to_at(0, 520.0, 440.0));
+    assert_about(
+        landed(&engine, "fore", [400.0, 300.0]),
+        [520.0, 440.0],
+        "its joint, carried by the arm it is pinned to",
+    );
+    // (520, 440) taken back through a quarter turn about the shoulder (300, 300) is
+    // (440, 80): 40 right and 220 up of the elbow as drawn.
+    let act = acts_of(&engine, "fore")[0];
+    assert_about(
+        [act.dx.expect("dx"), act.dy.expect("dy")],
+        [40.0, -220.0],
+        "in the convention a shift always had: before what it is pinned to",
+    );
+    assert_eq!(
+        acts_of(&engine, "upper")[0].dx,
+        None,
+        "the arm is not moved"
+    );
+
+    // Both selected, each with an act there: the arm is placed, and the forearm — which
+    // the arm carries — is not shifted as well, or it would go twice.
+    let mut engine = engine_with_scene(two_part_arm());
+    engine.select(vec!["fore".into(), "upper".into()]);
+    engine.add_act();
+    assert!(engine.move_act_to_at(0, 350.0, 500.0));
+    assert_eq!(
+        acts_of(&engine, "fore")[0],
+        Act::new(0.0),
+        "carried, not shifted"
+    );
+    assert_about(
+        landed(&engine, "upper", [300.0, 300.0]),
+        [350.0, 500.0],
+        "arm",
+    );
+    assert_about(
+        landed(&engine, "fore", [400.0, 300.0]),
+        [450.0, 500.0],
+        "the elbow is still on the end of it",
+    );
+
+    // A whole group that acts as one: its one place — the joint the whole group was
+    // given, (300, 320) — lands on the point, every member is written alike, and so
+    // they are still one body.
+    for inner_pin in [false, true] {
+        let mut scene = trio();
+        if inner_pin {
+            // One of them pinned to another of its own group: carried by it already.
+            scene[3].joint.as_mut().expect("a joint").to = Some("a".into());
+        }
+        let mut engine = engine_with_scene(scene);
+        engine.select(vec!["a".into(), "b".into(), "c".into()]);
+        engine.drain_events();
+        let before = drawing(&engine);
+        assert!(engine.move_act_to_at(0, 600.0, 400.0));
+        let moved_and_turned = times(shifted(300.0, 80.0), turned_about([300.0, 320.0], 90.0));
+        let scene = engine.get_scene();
+        let now = scene_motion(scene.iter(), |_| true, 0.0);
+        for id in ["a", "b", "c"] {
+            let act = acts_of(&engine, id)[0];
+            assert_about(
+                [act.dx.expect("dx"), act.dy.expect("dy")],
+                [300.0, 80.0],
+                format!("{id}: written alike (pinned inside: {inner_pin})"),
+            );
+            assert_matrix(
+                now[id].matrix,
+                moved_and_turned,
+                format!("{id}: one body (pinned inside: {inner_pin})"),
+            );
+        }
+        assert_about(
+            landed(&engine, "a", [300.0, 320.0]),
+            [600.0, 400.0],
+            "the group's place",
+        );
+        engine.undo();
+        assert_eq!(drawing(&engine), before, "one step for all of it");
+    }
+}
+
+#[test]
+fn a_flip_mirrors_where_an_act_was_moved_to() {
+    // The crate, whose middle is (140, 230), is moved to (340, 230) by its act; beside
+    // it a post, so that the two are flipped across x = 300.
+    let mut engine = engine_with_scene(vec![
+        scene_frame(),
+        inside(crate_box(), "crate"),
+        inside(box_at(400.0, 200.0, 100.0, 60.0), "post"),
+    ]);
+    engine.select(vec!["crate".into()]);
+    engine.add_act();
+    assert!(engine.move_act_to_at(0, 340.0, 230.0));
+    assert_eq!(acts_of(&engine, "crate")[0].dx, Some(200.0));
+    engine.select(vec!["crate".into(), "post".into()]);
+    engine.flip_selection(FlipAxis::Horizontal);
+    // The crate is now about (460, 230), and goes to the mirror of where it went: 260.
+    let crate_now = element_of(&engine, "crate");
+    let middle = [crate_now.x + crate_now.width.abs() / 2.0, 230.0];
+    assert_about(middle, [460.0, 230.0], "the crate, mirrored");
+    assert_eq!(acts_of(&engine, "crate")[0].dx, Some(-200.0));
+    assert_about(
+        landed(&engine, "crate", middle),
+        [260.0, 230.0],
+        "and so is where its act takes it",
+    );
+}
+
+fn facts_of(engine: &DrawEngine) -> serde_json::Value {
+    serde_json::to_value(
+        engine
+            .selection_style()
+            .enter
+            .expect("something that can enter"),
+    )
+    .expect("facts")
+}
+
+#[test]
+fn a_motion_is_told_to_be_stiff_and_to_go_only_while_going_and_the_panel_reads_it() {
+    let mut other = thigh();
+    other.id = "other".into();
+    other.joint = None;
+    let mut engine = engine_with_scene(vec![
+        scene_frame(),
+        thigh(),
+        other,
+        inside(crate_box(), "crate"),
+    ]);
+    let none = serde_json::Value::Null;
+    engine.select(vec!["thigh".into()]);
+    assert_eq!(facts_of(&engine)["bends"], serde_json::json!([]));
+    assert_eq!(facts_of(&engine)["motionGoing"], serde_json::json!(false));
+
+    // A swing on a line of five points bends it: the engine says so.
+    engine.set_motion_at(
+        0,
+        Some(MotionKind::Swing),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
+    assert_eq!(facts_of(&engine)["bends"], serde_json::json!([true]));
+    engine.drain_events();
+    let before = drawing(&engine);
+
+    // Told to be stiff, and to move only while going somewhere: one step.
+    engine.set_motion_at(
+        0,
+        Some(MotionKind::Swing),
+        None,
+        None,
+        None,
+        None,
+        Some(true),
+        Some(true),
+    );
+    let walk = Motion {
+        going: Some(true),
+        ..stiffly(MotionKind::Swing)
+    };
+    assert_eq!(motions_of(&engine, "thigh"), vec![walk]);
+    let facts = facts_of(&engine);
+    assert_eq!(
+        facts["motions"],
+        serde_json::json!([{ "kind": "swing", "stiff": true, "going": true }])
+    );
+    assert_eq!(
+        facts["bends"],
+        serde_json::json!([false]),
+        "it does not bend"
+    );
+    assert_eq!(facts["motionGoing"], serde_json::json!(true));
+    engine.undo();
+    assert_eq!(drawing(&engine), before, "one step");
+    engine.redo();
+
+    // What is not said is left: another kind, another pace, and it is still both.
+    engine.set_motion_at(
+        0,
+        Some(MotionKind::Flap),
+        Some(EnterSpeed::Fast),
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
+    let kept = motions_of(&engine, "thigh")[0];
+    assert!(kept.stiff() && kept.going(), "left as they were: {kept:?}");
+    // So does the one-motion setter, which replaces the list.
+    engine.set_motion(Some(MotionKind::Swing), None, None, None);
+    let kept = motions_of(&engine, "thigh")[0];
+    assert!(
+        kept.stiff() && kept.going(),
+        "kept through set_motion: {kept:?}"
+    );
+    // `false` takes each off, and neither is stored then.
+    engine.set_motion_at(
+        0,
+        Some(MotionKind::Swing),
+        Some(EnterSpeed::Normal),
+        None,
+        None,
+        None,
+        Some(false),
+        None,
+    );
+    assert_eq!(
+        facts_of(&engine)["motions"],
+        serde_json::json!([{ "kind": "swing", "going": true }])
+    );
+    assert_eq!(facts_of(&engine)["bends"], serde_json::json!([true]));
+    engine.set_motion_at(
+        0,
+        Some(MotionKind::Swing),
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(false),
+    );
+    assert_eq!(
+        motions_of(&engine, "thigh"),
+        vec![Motion::new(MotionKind::Swing)]
+    );
+
+    // A second motion that bends nothing has no answer: `null`, and no row.
+    engine.set_motion_at(
+        1,
+        Some(MotionKind::Bob),
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(true),
+    );
+    assert_eq!(facts_of(&engine)["bends"], serde_json::json!([true, none]));
+    assert_eq!(
+        facts_of(&engine)["motionGoing"],
+        serde_json::json!(false),
+        "of the first motion"
+    );
+
+    // A preset writes both in its one step.
+    engine.set_animation(&[walk, Motion::new(MotionKind::Bob)], &[], None);
+    assert_eq!(
+        motions_of(&engine, "thigh"),
+        vec![walk, Motion::new(MotionKind::Bob)]
+    );
+    assert_eq!(facts_of(&engine)["bends"], serde_json::json!([false, none]));
+
+    // On a box a swing bends nothing, stiff or not.
+    engine.select(vec!["crate".into()]);
+    engine.set_animation(&[walk], &[], None);
+    assert_eq!(facts_of(&engine)["bends"], serde_json::json!([none]));
+    // With the thigh: the answer is of what it can bend, and the box is not asked.
+    engine.select(vec!["thigh".into(), "crate".into()]);
+    assert_eq!(facts_of(&engine)["bends"], serde_json::json!([false, none]));
+    // Two lines, one stiff and one not: they differ.
+    engine.select(vec!["other".into()]);
+    engine.set_animation(&[Motion::new(MotionKind::Swing)], &[], None);
+    engine.select(vec!["thigh".into(), "other".into()]);
+    let facts = facts_of(&engine);
+    assert_eq!(facts["motions"], serde_json::json!("mixed"));
+    assert_eq!(facts["bends"], serde_json::json!(["mixed", none]));
+    assert_eq!(facts["motionGoing"], none, "they differ");
+
+    // Nothing of it while a scene is played.
+    engine.select(vec!["other".into()]);
+    engine.set_playback(FRAME, 100.0);
+    engine.set_motion_at(
+        0,
+        Some(MotionKind::Swing),
+        None,
+        None,
+        None,
+        None,
+        Some(true),
+        Some(true),
+    );
+    engine.clear_playback();
+    assert_eq!(
+        motions_of(&engine, "other"),
+        vec![Motion::new(MotionKind::Swing)]
+    );
+}
+
+#[test]
+fn a_thing_as_a_pose_shows_it_is_an_element_where_the_pose_has_it() {
+    // A pose: sized, turned about a place, and shifted — of a thing and of what it is
+    // pinned to, so any product of those.
+    let place = [210.0, 190.0];
+    let pose = times(
+        shifted(30.0, -12.0),
+        times(turned_about(place, 70.0), scaled_about(place, 1.5, 1.5)),
+    );
+    let mut turned = jointed(crate_box(), 10.0, 5.0);
+    turned.angle = 0.6;
+    let mut mirrored = jointed(box_at(180.0, 200.0, -80.0, 60.0), 10.0, 0.0);
+    mirrored.angle = -1.1;
+    let mut drawn = thigh();
+    drawn.angle = 2.0;
+    for element in [&crate_box(), &turned, &mirrored, &drawn] {
+        let shown = shown_as(element, pose);
+        // Every place of it — its corners, its points — is where the pose has that
+        // place: it is half as big again, so a place of its own is half as far again.
+        let own: Vec<[f64; 2]> = element.points.clone().unwrap_or_else(|| {
+            let (w, h) = (element.width.abs(), element.height.abs());
+            vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h], [w / 3.0, h / 4.0]]
+        });
+        for place in own {
+            assert_at(
+                in_world(&shown, [place[0] * 1.5, place[1] * 1.5]),
+                put(pose, in_world(element, place)),
+                "a place of it, where the pose has it",
+            );
+        }
+        if let Some(joint) = joint_in_world(element) {
+            assert_at(
+                joint_in_world(&shown).expect("a joint"),
+                put(pose, joint),
+                "and its joint is where the pose has it",
+            );
+        }
+        assert_near(shown.width, element.width * 1.5, "as big as it is shown");
+    }
+}
+
+fn is_resize(cursor: HoverCursor) -> bool {
+    matches!(
+        cursor,
+        HoverCursor::ResizeNs
+            | HoverCursor::ResizeEw
+            | HoverCursor::ResizeNesw
+            | HoverCursor::ResizeNwse
+    )
+}
+
+/// A flag that turns a quarter turn about its joint at (300, 320), at once: at rest it
+/// lies from (300, 300) to (400, 340); in its pose it hangs from (280, 320) to (320, 420).
+fn flag() -> DrawElement {
+    acting(
+        jointed(inside(box_at(300.0, 300.0, 100.0, 40.0), "flag"), 0.0, 20.0),
+        &[turn_at(0.0, 90.0)],
+    )
+}
+
+#[test]
+fn the_selections_frame_is_where_the_pose_shows_it_and_no_handle_is_taken_there() {
+    let mut engine = engine_with_scene(vec![scene_frame(), flag()]);
+    engine.select(vec!["flag".into()]);
+    let rest = element_of(&engine, "flag");
+    let corner = handle_of(&rest, HandleKind::Se);
+    assert!(engine.paint_view().posed.is_none(), "at rest: its frame");
+    assert!(
+        is_resize(engine.hover_cursor(corner.x, corner.y)),
+        "at rest a corner is a handle"
+    );
+
+    engine.preview_act(Some(0), None);
+    let quarter = turned_about([300.0, 320.0], 90.0);
+    let view = engine.paint_view();
+    let pad = view.handle_layout.frame_pad;
+    let posed = view.posed.expect("a pose that moves the selection");
+    assert!(!posed.several);
+    // Its frame, corner for corner, is the frame at rest put through the pose.
+    let at_rest = [
+        [300.0 - pad, 300.0 - pad],
+        [400.0 + pad, 300.0 - pad],
+        [400.0 + pad, 340.0 + pad],
+        [300.0 - pad, 340.0 + pad],
+    ];
+    let frame = posed.frame.expect("a frame");
+    for (got, was) in frame.iter().zip(at_rest) {
+        assert_about([got.x, got.y], put(quarter, was), "a corner of the frame");
+    }
+    // No handle is drawn: no points, no corner radius.
+    assert!(view.linear_handles.is_empty() && view.radius_handles.is_empty());
+    // Not in a picture of the drawing.
+    let drawing_now = engine.get_scene();
+    let all: Vec<&DrawElement> = drawing_now.iter().collect();
+    let export = engine.export_frame(&ExportOptions::default());
+    assert!(engine.export_view_of(&export, &all).posed.is_none());
+
+    // No handle is offered: not where the corner is at rest — bare paper now — and not
+    // where a corner of the frame is shown.
+    assert_eq!(
+        engine.hover_cursor(corner.x, corner.y),
+        HoverCursor::Default,
+        "the corner at rest is bare paper in the pose"
+    );
+    let shown_corner = put(quarter, [corner.x, corner.y]);
+    assert!(!is_resize(
+        engine.hover_cursor(shown_corner[0], shown_corner[1])
+    ));
+    // Nothing is picked up either way: inside its frame at rest is bare paper, and
+    // inside its frame as shown it is not there to be carried off
+    // (`a_thing_is_not_picked_up_from_where_a_pose_shows_it`).
+    assert_eq!(engine.hover_cursor(300.0, 400.0), HoverCursor::Default);
+    assert_eq!(engine.hover_cursor(385.0, 320.0), HoverCursor::Default);
+
+    // A drag from where the corner is at rest resizes nothing…
+    drag_by(&mut engine, corner, 60.0, 50.0, 3);
+    let after = element_of(&engine, "flag");
+    assert_eq!((after.width, after.height), (100.0, 40.0), "not resized");
+    assert_eq!(
+        engine.previewed_act(),
+        None,
+        "and the press let the pose go"
+    );
+    // …and neither does one from where it is shown.
+    engine.select(vec!["flag".into()]);
+    engine.preview_act(Some(0), None);
+    drag_by(
+        &mut engine,
+        Point {
+            x: shown_corner[0],
+            y: shown_corner[1],
+        },
+        60.0,
+        50.0,
+        3,
+    );
+    let after = element_of(&engine, "flag");
+    assert_eq!((after.width, after.height), (100.0, 40.0), "not resized");
+    assert_eq!(after.angle, 0.0, "nor turned");
+
+    // The pose over, the handle is a handle again.
+    engine.select(vec!["flag".into()]);
+    let rest = element_of(&engine, "flag");
+    let corner = handle_of(&rest, HandleKind::Se);
+    assert!(engine.paint_view().posed.is_none());
+    assert!(is_resize(engine.hover_cursor(corner.x, corner.y)));
+    // Nor is there one while a scene is played.
+    engine.preview_act(Some(0), None);
+    engine.set_playback(FRAME, 5_000.0);
+    assert!(engine.paint_view().posed.is_none(), "a show has no editor");
+    engine.clear_playback();
+
+    // A pose that leaves the selection as it is drawn changes nothing: an act with
+    // nothing set. Its handles are where it is.
+    let mut still = flag();
+    still.acts = Some(vec![Act::new(0.0)]);
+    let mut engine = engine_with_scene(vec![scene_frame(), still]);
+    engine.select(vec!["flag".into()]);
+    engine.preview_act(Some(0), None);
+    assert!(engine.paint_view().posed.is_none());
+    let corner = handle_of(&element_of(&engine, "flag"), HandleKind::Se);
+    assert!(is_resize(engine.hover_cursor(corner.x, corner.y)));
+    assert_eq!(engine.previewed_act(), Some(0), "with the pose still on");
+}
+
+#[test]
+fn several_things_are_framed_together_where_the_pose_shows_them() {
+    // Three boxes of one group that turn a quarter turn about (300, 320): at rest they
+    // lie in a row from (100, 100) to (340, 140); in the pose they stand in a column
+    // from (480, 120) to (520, 360).
+    let mut engine = engine_with_scene(trio());
+    engine.select(vec!["a".into(), "b".into(), "c".into()]);
+    let at_rest = engine.paint_view().group_box.expect("a box at rest");
+    assert_about(
+        [at_rest.max_x, at_rest.max_y],
+        [340.0, 140.0],
+        "the row at rest",
+    );
+    let layout = engine.paint_view().handle_layout;
+    let corner = draw_engine::selection::group_selection_handles(at_rest, layout)
+        .into_iter()
+        .find(|handle| handle.kind == HandleKind::Se)
+        .expect("a corner");
+    assert!(is_resize(engine.hover_cursor(corner.x, corner.y)));
+
+    engine.preview_act(Some(0), None);
+    let view = engine.paint_view();
+    let pad = view.handle_layout.frame_pad;
+    let posed = view.posed.expect("a pose that moves the selection");
+    assert!(posed.several);
+    let frame = posed.frame.expect("the box round all of them");
+    let want = [
+        [480.0 - pad, 120.0 - pad],
+        [520.0 + pad, 120.0 - pad],
+        [520.0 + pad, 360.0 + pad],
+        [480.0 - pad, 360.0 + pad],
+    ];
+    for (got, want) in frame.iter().zip(want) {
+        assert_about([got.x, got.y], want, "round the column as shown");
+    }
+    // The corner of the row at rest is no handle, and the row is not what is picked up.
+    assert_eq!(
+        engine.hover_cursor(corner.x, corner.y),
+        HoverCursor::Default
+    );
+    assert_eq!(engine.hover_cursor(170.0, 120.0), HoverCursor::Default);
+    // Nor is the column, which is only where they are shown.
+    assert_eq!(engine.hover_cursor(500.0, 300.0), HoverCursor::Default);
+    drag_by(
+        &mut engine,
+        Point {
+            x: corner.x,
+            y: corner.y,
+        },
+        80.0,
+        60.0,
+        3,
+    );
+    let a = element_of(&engine, "a");
+    assert_eq!((a.width, a.height), (40.0, 40.0), "nothing was resized");
+}
+
+// ---------------------------------------------------------------------------------------
+// What review found of round two
+// ---------------------------------------------------------------------------------------
+
+/// A wheel on the cart: a circle about (300, 200) that spins only while it is going
+/// somewhere, pinned to the cart at its middle.
+fn wheel() -> DrawElement {
+    let spin = Motion {
+        going: Some(true),
+        ..Motion::new(MotionKind::Spin)
+    };
+    pinned(
+        moving(
+            inside(ellipse_at(280.0, 180.0, 40.0, 40.0), "wheel"),
+            &[spin],
+        ),
+        20.0,
+        20.0,
+        "cart",
+    )
+}
+
+fn cart(acts: &[Act]) -> DrawElement {
+    acting(
+        inside(filled(box_at(250.0, 100.0, 100.0, 100.0)), "cart"),
+        acts,
+    )
+}
+
+/// `degrees` as the same direction from −180 to 180.
+fn short_way(degrees: f64) -> f64 {
+    (degrees + 180.0).rem_euclid(360.0) - 180.0
+}
+
+#[test]
+fn a_wheel_that_turns_only_while_going_turns_as_far_as_it_has_gone_and_never_flips() {
+    // The travels review found a flip in — a ramp of each meets the half turn of the
+    // show's clock at 4,000 ms — and one it did not.
+    for (at, over, gone) in [
+        (3000.0, 1100.0, 900.0),
+        (3900.0, 300.0, 105.468_75),
+        (1000.0, 2000.0, 1800.0),
+    ] {
+        let scene = [scene_frame(), cart(&[travel(at, over, 300.0)]), wheel()];
+        let turned = |t: f64| {
+            let now = scene_motion_since(scene.iter(), |_| Some(t), t);
+            degrees_of(now["wheel"].matrix)
+        };
+        // Standing: as it is drawn.
+        for before in [0.0, at / 2.0, at] {
+            assert_near(turned(before), 0.0, format!("at {before}: not gone yet"));
+        }
+        // Every millisecond of it: forwards, and never faster than a spin turns — a
+        // turn in 8,000 ms is 0.045 degrees a millisecond.
+        let mut last = turned(at);
+        let mut fastest: f64 = 0.0;
+        for ms in 1..=(over as u32 + 600) {
+            let here = turned(at + f64::from(ms));
+            let step = short_way(here - last);
+            assert!(
+                (-1e-9..=0.045 + 1e-9).contains(&step),
+                "a travel of {over} from {at}: at {ms} ms into it the wheel turned {step}"
+            );
+            fastest = fastest.max(step);
+            last = here;
+        }
+        assert!(fastest > 0.03, "and it does turn: {fastest}");
+        // There: it has turned for as long as the cart was going, and stays where it
+        // stopped.
+        let stopped = short_way(360.0 * gone / 8000.0);
+        for after in [at + over, at + over + 1.0, at + over + 5000.0] {
+            assert_near(turned(after), stopped, format!("at {after}: stopped"));
+        }
+    }
+
+    // It turns about its joint, on the cart, where the cart has carried it.
+    let scene = [
+        scene_frame(),
+        cart(&[travel(1000.0, 2000.0, 300.0)]),
+        wheel(),
+    ];
+    let now = scene_motion_since(scene.iter(), |_| Some(2000.0), 2000.0);
+    assert_matrix(
+        now["wheel"].matrix,
+        times(
+            shifted(across(2000.0), 0.0),
+            turned_about(HIP, 360.0 * 900.0 / 8000.0),
+        ),
+        "half-way: 900 ms of going",
+    );
+    // A wheel drawn once the cart is under way begins as it is drawn, and turns from
+    // then: it arrives 1,500 ms into the show, the cart having gone 400 ms by then.
+    let late = |t: f64| {
+        let arrived = move |element: &DrawElement| match element.id.as_str() {
+            "wheel" => (t >= 1500.0).then_some(t - 1500.0),
+            _ => Some(t),
+        };
+        scene_motion_since(scene.iter(), arrived, t)
+    };
+    assert_near(
+        degrees_of(late(1500.0)["wheel"].matrix),
+        0.0,
+        "as drawn, the moment it arrives",
+    );
+    assert_near(
+        degrees_of(late(2000.0)["wheel"].matrix),
+        360.0 * 500.0 / 8000.0,
+        "and 500 ms of going later",
+    );
+    // In a scene told earlier it is where it stopped.
+    let told = scene_motion(scene.iter(), |_| true, 123_456.0);
+    assert_near(
+        degrees_of(told["wheel"].matrix),
+        360.0 * 1800.0 / 8000.0,
+        "told earlier",
+    );
+
+    // A whole group that spins as one only while it is going: the same, on the group's
+    // clock, its one set of acts counted once.
+    let spin = Motion {
+        together: Some(true),
+        going: Some(true),
+        ..Motion::new(MotionKind::Spin)
+    };
+    let member = |element: DrawElement| {
+        let mut element = moving(acting(element, &[travel(1000.0, 2000.0, 300.0)]), &[spin]);
+        element.group_ids = vec!["top".into()];
+        element
+    };
+    let scene = [
+        scene_frame(),
+        member(inside(box_at(250.0, 100.0, 100.0, 100.0), "a")),
+        member(inside(box_at(350.0, 100.0, 100.0, 100.0), "b")),
+    ];
+    let whole = |t: f64| degrees_of(scene_motion_since(scene.iter(), |_| Some(t), t)["a"].matrix);
+    assert_near(whole(900.0), 0.0, "the group stands");
+    assert_near(whole(2000.0), 360.0 * 900.0 / 8000.0, "the group, half-way");
+    assert_near(whole(9000.0), 360.0 * 1800.0 / 8000.0, "the group, there");
+}
+
+#[test]
+fn a_leg_stops_stepping_when_the_next_act_stops_its_body() {
+    // The body is sent 100 across over two seconds and, half a second in, on to 300 in
+    // 400 ms: it is there at 900 and stands. Its leg steps only while it is going.
+    let body = acting(
+        inside(filled(box_at(250.0, 100.0, 100.0, 100.0)), "body"),
+        &[travel(0.0, 2000.0, 100.0), travel(500.0, 400.0, 300.0)],
+    );
+    let mut leg = moving(thigh(), &[walking(MotionKind::Swing)]);
+    leg.joint = Some(Joint {
+        to: Some("body".into()),
+        ..Joint::at(0.0, 0.0)
+    });
+    let scene = [scene_frame(), body, leg];
+    let at = |t: f64| scene_motion_since(scene.iter(), |_| Some(t), t);
+    assert!(
+        degrees_of(at(700.0)["thigh"].matrix).abs() > 5.0,
+        "it steps while the body goes"
+    );
+    for ms in (900..=2100).step_by(25) {
+        let now = at(f64::from(ms));
+        assert_matrix(now["body"].matrix, shifted(300.0, 0.0), "the body is there");
+        assert_matrix(
+            now["thigh"].matrix,
+            shifted(300.0, 0.0),
+            format!("at {ms}: the leg stands under a body that stands"),
+        );
+    }
+}
+
+/// Three boxes in a row, one group, each given the same quarter turn: the group's, about
+/// the middle of the box round all of it, (220, 120).
+fn row() -> Vec<DrawElement> {
+    let part = |id: &str, x: f64| {
+        let mut part = acting(
+            inside(box_at(x, 100.0, 40.0, 40.0), id),
+            &[rising(0.0, 90.0)],
+        );
+        part.group_ids = vec!["row".into()];
+        part
+    };
+    vec![
+        scene_frame(),
+        part("a", 100.0),
+        part("b", 200.0),
+        part("c", 300.0),
+    ]
+}
+
+#[test]
+fn part_of_a_group_that_acts_as_one_is_moved_and_aimed_as_what_it_will_be() {
+    // One of the three, as a double click into the group leaves it. Its act is written
+    // on it alone, so the three are no longer one body: it acts by itself from then on,
+    // about its own middle — and that, not the group's, is what lands on the click.
+    let mut engine = engine_with_scene(row());
+    engine.select(vec!["a".into()]);
+    assert!(engine.move_act_to_at(0, 600.0, 400.0));
+    assert_eq!(acts_of(&engine, "b"), vec![rising(0.0, 90.0)], "b is left");
+    let act = acts_of(&engine, "a")[0];
+    assert_about(
+        [act.dx.expect("dx"), act.dy.expect("dy")],
+        [480.0, 280.0],
+        "from its own middle, (120, 120)",
+    );
+    assert_about(
+        landed(&engine, "a", [120.0, 120.0]),
+        [600.0, 400.0],
+        "its own place is on the click",
+    );
+    // And it is shown there at once.
+    engine.preview_act(Some(0), None);
+    assert_about(
+        put(engine.motions_now()["a"].matrix, [120.0, 120.0]),
+        [600.0, 400.0],
+        "in the pose",
+    );
+
+    // Two of the three: the first is placed, the second keeps its place beside it — each
+    // about its own middle now.
+    let mut engine = engine_with_scene(row());
+    engine.select(vec!["a".into(), "b".into()]);
+    assert!(engine.move_act_to_at(0, 600.0, 400.0));
+    assert_eq!(
+        acts_of(&engine, "a"),
+        acts_of(&engine, "b"),
+        "the same shift"
+    );
+    assert_eq!(acts_of(&engine, "c"), vec![rising(0.0, 90.0)], "c is left");
+    assert_about(landed(&engine, "a", [120.0, 120.0]), [600.0, 400.0], "a");
+    assert_about(landed(&engine, "b", [220.0, 120.0]), [700.0, 400.0], "b");
+
+    // All three is the group still, about the group's place: nothing of that changed.
+    let mut engine = engine_with_scene(row());
+    engine.select(vec!["a".into(), "b".into(), "c".into()]);
+    assert!(engine.move_act_to_at(0, 600.0, 400.0));
+    assert_about(
+        landed(&engine, "b", [220.0, 120.0]),
+        [600.0, 400.0],
+        "the group's middle",
+    );
+
+    // Pointed, one of the three turns about its own middle too: the corner of it that
+    // is turned to the click — straight down the page from its middle — ends there.
+    let mut engine = engine_with_scene(row());
+    engine.select(vec!["a".into()]);
+    assert!(engine.aim_act_at(0, 120.0, 500.0));
+    assert_eq!(acts_of(&engine, "b"), vec![rising(0.0, 90.0)], "b is left");
+    let scene = engine.get_scene();
+    let now = scene_motion(scene.iter(), |_| true, 0.0);
+    let below = [120.0, 120.0 + 20.0 * std::f64::consts::SQRT_2];
+    let nearest = [
+        [100.0, 100.0],
+        [140.0, 100.0],
+        [140.0, 140.0],
+        [100.0, 140.0],
+    ]
+    .into_iter()
+    .map(|corner| put(now["a"].matrix, corner))
+    .map(|corner| (corner[0] - below[0]).hypot(corner[1] - below[1]))
+    .fold(f64::INFINITY, f64::min);
+    assert!(
+        nearest < 1e-6,
+        "a corner points at the click from its own middle: the nearest is {nearest} off"
+    );
+}
+
+#[test]
+fn the_pose_shown_after_a_click_is_the_moment_that_was_solved() {
+    // A shin drawn under the thigh it is pinned to — so first in the stack — whose act
+    // is done in 200 ms. The thigh's takes two seconds, and turns it an eighth.
+    let quick = Act {
+        over: Some(200.0),
+        ..Act::new(0.0)
+    };
+    let slow = Act {
+        over: Some(2000.0),
+        turn: Some(45.0),
+        ..Act::new(0.0)
+    };
+    let mut engine = engine_with_scene(vec![
+        scene_frame(),
+        acting(shin(), &[quick]),
+        acting(thigh(), &[slow]),
+    ]);
+    engine.select(vec!["shin".into(), "thigh".into()]);
+    assert!(engine.move_act_to_at(0, 500.0, 150.0));
+    assert_eq!(
+        acts_of(&engine, "shin"),
+        vec![quick],
+        "carried, not shifted"
+    );
+    assert_about(
+        landed(&engine, "thigh", HIP),
+        [500.0, 150.0],
+        "the hip, once everything is done",
+    );
+    // Shown at once in the pose: the same moment — the end of the act of the thing that
+    // was placed, not of whichever comes first in the stack.
+    engine.preview_act(Some(0), None);
+    let posed = engine.motions_now();
+    assert_about(
+        put(posed["thigh"].matrix, HIP),
+        [500.0, 150.0],
+        "the hip is on the click in the pose",
+    );
+    assert_matrix(
+        posed["shin"].matrix,
+        posed["thigh"].matrix,
+        "and the shin is on its knee",
+    );
+}
+
+#[test]
+fn a_motion_that_says_no_reads_as_one_that_says_nothing() {
+    // Two strokes alike, each with a swing. One says nothing more; the other was
+    // written by something else, which said every "no" out loud. They move alike.
+    let said = Motion {
+        together: Some(false),
+        stiff: Some(false),
+        going: Some(false),
+        ..Motion::new(MotionKind::Swing)
+    };
+    let mut other = thigh();
+    other.id = "other".into();
+    let mut engine = engine_with_scene(vec![
+        scene_frame(),
+        moving(thigh(), &[Motion::new(MotionKind::Swing)]),
+        moving(other, &[said]),
+    ]);
+    engine.select(vec!["thigh".into(), "other".into()]);
+    let facts = facts_of(&engine);
+    assert_eq!(
+        facts["motions"],
+        serde_json::json!([{ "kind": "swing" }]),
+        "not mixed: they are the same motion"
+    );
+    assert_eq!(facts["bends"], serde_json::json!([true]));
+    assert_eq!(facts["motionGoing"], serde_json::json!(false));
+    // One of them alone is said as it is stored: with nothing the defaults say.
+    engine.select(vec!["other".into()]);
+    assert_eq!(
+        facts_of(&engine)["motions"],
+        serde_json::json!([{ "kind": "swing" }])
+    );
+    // The document itself is not rewritten by being read.
+    assert_eq!(motions_of(&engine, "other"), vec![said]);
+}
+
+#[test]
+fn a_thing_is_not_picked_up_from_where_a_pose_shows_it() {
+    // The crate — its middle at (140, 230) — sent 300 across and 100 down by its act: in
+    // the pose it is shown about (440, 330).
+    let sent = Act {
+        dx: Some(300.0),
+        dy: Some(100.0),
+        ..Act::new(0.0)
+    };
+    let mut engine = engine_with_scene(vec![
+        scene_frame(),
+        acting(inside(filled(crate_box()), "crate"), &[sent]),
+    ]);
+    engine.set_tool(DrawTool::Select);
+    engine.select(vec!["crate".into()]);
+    engine.drain_events();
+    let rest = drawing(&engine);
+    assert_eq!(engine.hover_cursor(140.0, 230.0), HoverCursor::Move);
+
+    engine.preview_act(Some(0), None);
+    // Where it is shown, it is not a thing to carry off: the cursor does not say so…
+    assert_eq!(engine.hover_cursor(440.0, 330.0), HoverCursor::Default);
+    // …and a drag from there moves nothing. The press lets the pose go, so it is back
+    // where it rests — 300 away from the hand — and stays there, still selected.
+    engine.begin_pointer(440.0, 330.0, false, false);
+    assert_eq!(engine.previewed_act(), None, "the press let the pose go");
+    engine.move_pointer(470.0, 350.0, false, false);
+    assert_eq!(
+        engine.hover_cursor(470.0, 350.0),
+        HoverCursor::Default,
+        "nothing is being carried"
+    );
+    assert_eq!(drawing(&engine), rest, "mid-drag: where it rests");
+    engine.move_pointer(500.0, 370.0, false, false);
+    engine.end_pointer();
+    assert_eq!(
+        drawing(&engine),
+        rest,
+        "it was not moved, and its act is as it was"
+    );
+    assert_eq!(engine.get_selection(), ["crate"], "still selected");
+    engine.undo();
+    assert_eq!(drawing(&engine), rest, "and no step was taken");
+
+    // Where it is, it is picked up as ever.
+    drag_by(&mut engine, Point { x: 140.0, y: 230.0 }, 60.0, 40.0, 3);
+    let moved = element_of(&engine, "crate");
+    assert_eq!((moved.x, moved.y), (160.0, 240.0));
+    assert_eq!(acts_of(&engine, "crate"), vec![sent]);
+
+    // Inside its frame as shown, off its ink — an empty box, hit on its line only: a
+    // click there is a click on nothing, as at rest, and a drag moves nothing.
+    let mut engine = engine_with_scene(vec![
+        scene_frame(),
+        acting(inside(crate_box(), "crate"), &[sent]),
+    ]);
+    engine.set_tool(DrawTool::Select);
+    engine.select(vec!["crate".into()]);
+    engine.preview_act(Some(0), None);
+    let rest = drawing(&engine);
+    drag_by(&mut engine, Point { x: 440.0, y: 330.0 }, 60.0, 40.0, 3);
+    assert_eq!(drawing(&engine), rest, "a hole in its frame as shown");
+    assert_eq!(engine.get_selection(), ["crate"]);
+    engine.preview_act(Some(0), None);
+    engine.begin_pointer(440.0, 330.0, false, false);
+    engine.end_pointer();
+    assert!(
+        engine.get_selection().is_empty(),
+        "a click on nothing lets go"
+    );
+
+    // Something else of the rig, found where the pose has it: selected by the press,
+    // and not carried off either. The upper arm hangs down in the pose — from its
+    // shoulder at (300, 300) to (300, 400) — with the forearm on from there.
+    let mut arm = two_part_arm();
+    arm[1] = acting(arm[1].clone(), &[turn_at(0.0, 90.0)]);
+    arm[2] = acting(arm[2].clone(), &[Act::new(0.0)]);
+    let mut engine = engine_with_scene(arm);
+    engine.set_tool(DrawTool::Select);
+    engine.select(vec!["fore".into()]);
+    engine.preview_act(Some(0), None);
+    let rest = drawing(&engine);
+    assert_eq!(
+        engine.hover_cursor(300.0, 350.0),
+        HoverCursor::Default,
+        "the upper arm as shown is clicked, not carried"
+    );
+    drag_by(&mut engine, Point { x: 300.0, y: 350.0 }, 80.0, 0.0, 3);
+    assert_eq!(
+        drawing(&engine),
+        rest,
+        "the upper arm is where it was drawn"
+    );
+    assert!(
+        engine.get_selection() == ["upper"],
+        "and is what is selected"
+    );
+}
+
+#[test]
+fn the_panel_is_told_when_a_motion_that_waits_to_go_will_never_go() {
+    let body = || inside(filled(box_at(250.0, 100.0, 100.0, 100.0)), "body");
+    let leg = |to: Option<&str>| {
+        let mut leg = moving(thigh(), &[walking(MotionKind::Swing)]);
+        leg.joint = Some(Joint {
+            to: to.map(Into::into),
+            ..Joint::at(0.0, 0.0)
+        });
+        leg
+    };
+    let nowhere = |engine: &DrawEngine| facts_of(engine)["goingNowhere"].clone();
+    let yes = serde_json::json!(true);
+    let no = serde_json::json!(false);
+
+    // A leg told to walk, pinned to a body that has no act: it will never step.
+    let mut engine = engine_with_scene(vec![scene_frame(), body(), leg(Some("body"))]);
+    engine.select(vec!["thigh".into()]);
+    assert_eq!(nowhere(&engine), yes, "the body goes nowhere");
+    // The body is not asked: it has no motion that waits.
+    engine.select(vec!["body".into()]);
+    assert_eq!(nowhere(&engine), no);
+    // An act that only turns the body takes it nowhere.
+    engine.add_act();
+    engine.set_act(
+        0,
+        ActPatch {
+            turn: Some(30.0),
+            ..ActPatch::default()
+        },
+    );
+    engine.select(vec!["thigh".into()]);
+    assert_eq!(nowhere(&engine), yes, "a turn is no travel");
+    // Sent somewhere, it takes the leg with it.
+    engine.select(vec!["body".into()]);
+    assert!(engine.move_act_to_at(0, 700.0, 150.0));
+    engine.select(vec!["thigh".into()]);
+    assert_eq!(nowhere(&engine), no, "the body travels");
+    // Both selected: one of them waits, and it will go.
+    engine.select(vec!["thigh".into(), "body".into()]);
+    assert_eq!(nowhere(&engine), no);
+
+    // The same leg pinned to nothing beside a body that travels: nothing takes it.
+    let walker = acting(body(), &[travel(0.0, 1000.0, 300.0)]);
+    let mut engine = engine_with_scene(vec![scene_frame(), walker.clone(), leg(None)]);
+    engine.select(vec!["thigh".into()]);
+    assert_eq!(nowhere(&engine), yes, "pinned to nothing");
+    // A swing that always goes is not asked.
+    engine.set_motion_at(
+        0,
+        Some(MotionKind::Swing),
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(false),
+    );
+    assert_eq!(nowhere(&engine), no, "it does not wait to go");
+    // Its own act moving it is going somewhere.
+    let mut own = leg(None);
+    own.acts = Some(vec![travel(0.0, 1000.0, 300.0)]);
+    let mut engine = engine_with_scene(vec![scene_frame(), own]);
+    engine.select(vec!["thigh".into()]);
+    assert_eq!(nowhere(&engine), no);
+
+    // A whole group that bobs as one only while going, one member of which is pinned
+    // to a body that travels: the group goes where that goes.
+    let bob = Motion {
+        together: Some(true),
+        going: Some(true),
+        ..Motion::new(MotionKind::Bob)
+    };
+    let member = |element: DrawElement| {
+        let mut element = moving(element, &[bob]);
+        element.group_ids = vec!["pair".into()];
+        element
+    };
+    let hat = || member(inside(box_at(260.0, 60.0, 40.0, 30.0), "hat"));
+    let scarf = |to: Option<&str>| {
+        let mut scarf = member(inside(box_at(260.0, 200.0, 40.0, 30.0), "scarf"));
+        scarf.joint = Some(Joint {
+            to: to.map(Into::into),
+            ..Joint::at(0.0, 0.0)
+        });
+        scarf
+    };
+    let mut engine = engine_with_scene(vec![scene_frame(), walker, hat(), scarf(Some("body"))]);
+    engine.select(vec!["hat".into(), "scarf".into()]);
+    assert_eq!(
+        nowhere(&engine),
+        no,
+        "carried by what one of them is pinned to"
+    );
+    let mut engine = engine_with_scene(vec![scene_frame(), body(), hat(), scarf(None)]);
+    engine.select(vec!["hat".into(), "scarf".into()]);
+    assert_eq!(nowhere(&engine), yes, "a group nothing carries anywhere");
+}
+
+#[test]
+fn a_pose_that_puts_the_selection_outside_its_scene_says_so() {
+    // The scene is 1,000 by 600 from the corner; the crate is 80 by 60.
+    let mut engine = engine_with_scene(vec![scene_frame(), inside(crate_box(), "crate")]);
+    engine.select(vec!["crate".into()]);
+    engine.add_act();
+    // Below the scene: it is written — a thing may well leave its scene…
+    assert!(engine.move_act_to_at(0, 900.0, 700.0));
+    assert!(!engine.posed_out_of_scene(), "no pose is on");
+    // …and, looked at, the engine says nothing of it is seen there.
+    engine.preview_act(Some(0), None);
+    assert!(engine.posed_out_of_scene());
+    // Not in a show.
+    engine.set_playback(FRAME, 100.0);
+    assert!(!engine.posed_out_of_scene());
+    engine.clear_playback();
+    // Half out is seen.
+    assert!(engine.move_act_to_at(0, 990.0, 300.0));
+    engine.preview_act(Some(0), None);
+    assert!(!engine.posed_out_of_scene(), "half of it shows");
+    assert!(engine.move_act_to_at(0, 500.0, 300.0));
+    engine.preview_act(Some(0), None);
+    assert!(!engine.posed_out_of_scene(), "inside");
+    // Two things, one of which stays in sight.
+    let mut engine = engine_with_scene(vec![
+        scene_frame(),
+        inside(crate_box(), "crate"),
+        inside(box_at(400.0, 200.0, 100.0, 60.0), "post"),
+    ]);
+    engine.select(vec!["crate".into()]);
+    engine.add_act();
+    assert!(engine.move_act_to_at(0, 900.0, 700.0));
+    engine.select(vec!["crate".into(), "post".into()]);
+    engine.preview_act(Some(0), None);
+    assert!(!engine.posed_out_of_scene(), "the post is where it was");
+    // A thing in no scene is cut off by nothing.
+    let mut engine = engine_with_scene(vec![scene_frame(), {
+        let mut free = crate_box();
+        free.id = "free".into();
+        free
+    }]);
+    engine.select(vec!["free".into()]);
+    engine.add_act();
+    assert!(engine.move_act_to_at(0, 900.0, 700.0));
+    engine.preview_act(Some(0), None);
+    assert!(!engine.posed_out_of_scene());
 }

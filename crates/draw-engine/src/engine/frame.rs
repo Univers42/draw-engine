@@ -168,6 +168,12 @@ pub struct PaintView<'a> {
     /// cross. In the pose while an act is previewed. Empty with nothing pinned selected,
     /// while a scene is played, and in an export.
     pub pinned_to: Vec<&'a DrawElement>,
+    /// The selection's frame **where a pose shows it** (`engine/rig.rs` ›
+    /// `posed_selection`): while an act is looked at and moves anything selected, this
+    /// is drawn in place of the frame at rest, and no handle is — `linear_handles` and
+    /// `radius_handles` are empty then, and nothing is hit on one. `None` at rest,
+    /// while a scene is played, and in an export.
+    pub posed: Option<super::PosedSelection>,
 }
 
 impl<'a> PaintView<'a> {
@@ -236,6 +242,7 @@ fn without_editor_chrome(view: &mut PaintView<'_>) {
     view.eraser_ring = None;
     view.joint_marks = Vec::new();
     view.pinned_to = Vec::new();
+    view.posed = None;
     view.reveal = no_reveal();
     view.showing = false;
     view.motion = std::collections::HashMap::new();
@@ -589,6 +596,14 @@ impl DrawEngine {
         let motion = self.motions_now();
         self.clip_what_the_show_moves(&mut frame_clips, &motion);
         let joint_marks = self.joint_marks(&motion);
+        // A pose that moves what is selected: its frame goes where it is shown, and no
+        // handle is drawn — none can be taken there (`rig.rs` › `selection_posed`).
+        let posed = self.posed_selection(&motion);
+        let (linear_handles, radius_handles) = if posed.is_some() {
+            (Vec::new(), Vec::new())
+        } else {
+            (linear_handles, radius_handles)
+        };
 
         // What peers are doing right now, painted in place of what is committed: a shape
         // moves on every screen while it is being moved. See `peers.rs`.
@@ -620,9 +635,15 @@ impl DrawEngine {
                 .get(element.id.as_str())
                 .copied()
                 .unwrap_or(element);
+            // On screen where the show has it at this moment, not where it is drawn: an
+            // act carries a thing into sight, and out of it.
             if !element.is_deleted
                 && editing != Some(element.id.as_str())
-                && crate::render::bounds::intersects_viewport(element, &visible)
+                && crate::render::bounds::intersects_viewport_shown(
+                    element,
+                    motion.get(element.id.as_str()),
+                    &visible,
+                )
             {
                 elements.push(element);
             }
@@ -723,6 +744,7 @@ impl DrawEngine {
             eraser_ring: self.eraser_ring(),
             joint_marks,
             pinned_to: self.pinned_to(),
+            posed,
         }
     }
 

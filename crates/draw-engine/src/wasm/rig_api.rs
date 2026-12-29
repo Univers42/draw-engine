@@ -29,6 +29,10 @@ struct MotionAtPatch {
     together: Option<bool>,
     #[serde(default)]
     offset: Option<f64>,
+    #[serde(default)]
+    stiff: Option<bool>,
+    #[serde(default)]
+    going: Option<bool>,
 }
 
 /// An optional value whose field must be present.
@@ -177,6 +181,29 @@ impl WasmEngine {
         aimed
     }
 
+    /// Sets the `dx` and `dy` of act `index` so the selection's place — its joint, its
+    /// middle, a whole group's one place — is on the pointer when that act is done.
+    /// `false`, with nothing changed, for a point that is not one, while a scene is
+    /// played, and when nothing selected has an act there. One step.
+    #[wasm_bindgen(js_name = moveActToAt)]
+    pub fn move_act_to_at(&self, index: u32, sx: f64, sy: f64) -> bool {
+        let moved = self
+            .cell
+            .borrow_mut()
+            .engine
+            .move_act_to_at(place(index), sx, sy);
+        self.flush();
+        moved
+    }
+
+    /// Whether the pose being looked at shows the selection wholly outside its scene,
+    /// where its frame cuts it off and nothing of it is painted: what the host says
+    /// after a "Move it to…" that landed there. `false` with no pose on.
+    #[wasm_bindgen(js_name = posedOutOfScene)]
+    pub fn posed_out_of_scene(&self) -> bool {
+        self.cell.borrow().engine.posed_out_of_scene()
+    }
+
     /// Bends the selection and what it is pinned to so its tip is on the pointer: act
     /// `index` of the one and the act at that time of the other. `false`, with nothing
     /// changed, when it is not pinned to a thing with a joint. One step.
@@ -205,10 +232,10 @@ impl WasmEngine {
     }
 
     /// Sets one of the selection's motions, from a JSON object of `index` (0 to 2),
-    /// `kind`, `speed`, `amount`, `together` and `offset`. An `index` equal to how many
-    /// it has adds one; a `null` kind takes that one away; each of the rest is one thing
-    /// to set, and is left as it was when absent or `null`. One step. A malformed patch
-    /// changes nothing.
+    /// `kind`, `speed`, `amount`, `together`, `offset`, `stiff` and `going`. An `index`
+    /// equal to how many it has adds one; a `null` kind takes that one away; each of the
+    /// rest is one thing to set, and is left as it was when absent or `null`. One step.
+    /// A malformed patch changes nothing.
     #[wasm_bindgen(js_name = setMotionAt)]
     pub fn set_motion_at(&self, json: &str) {
         if let Ok(patch) = serde_json::from_str::<MotionAtPatch>(json) {
@@ -219,6 +246,8 @@ impl WasmEngine {
                 patch.amount,
                 patch.together,
                 patch.offset,
+                patch.stiff,
+                patch.going,
             );
             self.flush();
         }

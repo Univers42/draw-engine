@@ -527,7 +527,16 @@ impl DrawEngine {
         // hit where the grid put the press, a handle a few pixels off a grid line could not
         // be taken. Only what a gesture places is snapped.
         let press = self.screen_to_world(sx, sy);
-        if let Some(single) = self.single_selected().filter(|_| self.selection_framed()) {
+        // No handle is taken off a thing a pose shows somewhere else (`rig.rs` ›
+        // `selection_posed`): the press falls through to what is under it, as shown.
+        let posed = self.selection_posed();
+        // And nothing is picked up from where it is not (`Self::begin_press`): what the
+        // pose being looked at shows somewhere other than where it rests.
+        let shown_elsewhere = self.posed_now();
+        if let Some(single) = self
+            .single_selected()
+            .filter(|_| self.selection_framed() && !posed)
+        {
             if !single.locked() {
                 // Radius handles first. They sit *inside* the shape, so a press on one of
                 // a filled rectangle would otherwise pick the whole shape up and move it.
@@ -644,7 +653,7 @@ impl DrawEngine {
             }
         }
         // More than one element selected: the handles belong to the group's frame.
-        if self.selected_ids.len() > 1 {
+        if self.selected_ids.len() > 1 && !posed {
             if let Some(interaction) = self.begin_group_transform(press) {
                 self.interaction = Some(interaction);
                 return;
@@ -713,6 +722,12 @@ impl DrawEngine {
             } else if !duplicate && hit_ids != self.selected_ids {
                 self.narrow_on_click = Some(hit_ids);
             }
+            // Found where a pose shows it, and not where it is: selected, and not
+            // picked up.
+            if shown_elsewhere.contains_key(&hit.id) {
+                self.begin_press(world);
+                return;
+            }
             if duplicate {
                 self.duplicate_selection(0.0, 0.0);
             }
@@ -743,6 +758,13 @@ impl DrawEngine {
         // aiming at a two-pixel line. Checked *after* `element_at` so a shape lying
         // over the selection can still be clicked and selected in the normal way.
         if !additive && self.pointer_is_inside_selection(world) {
+            // Inside its frame where a pose shows it: a click on nothing, as it is at
+            // rest, and nothing to pick up — the selection is not there.
+            if posed {
+                self.narrow_on_click = Some(std::collections::HashSet::new());
+                self.begin_press(world);
+                return;
+            }
             if duplicate {
                 self.duplicate_selection(0.0, 0.0);
             } else {
@@ -802,9 +824,16 @@ impl DrawEngine {
     ///
     /// By reference: the hover cursor asks this on every move, and cloning the selection
     /// there cost the size of a select-all per move.
+    ///
+    /// **In a pose, the frame where it is shown** (`rig.rs` › `posed_selection`): the
+    /// same question, asked of each selected thing as the pose shows it — and for one
+    /// thing, of the point taken back through its turn, since a pose turns its frame.
     pub(crate) fn pointer_is_inside_selection(&self, world: Point) -> bool {
         if !self.selection_framed() {
             return false;
+        }
+        if self.selection_posed() {
+            return self.pointer_is_inside_posed_selection(world);
         }
         let selected = || {
             self.selected_ids
@@ -841,6 +870,45 @@ impl DrawEngine {
             && world.y <= bounds.max_y + pad
     }
 
+    /// [`Self::pointer_is_inside_selection`] while a pose shows the selection somewhere
+    /// other than where it rests.
+    fn pointer_is_inside_posed_selection(&self, world: Point) -> bool {
+        let shown = self.shown_in_pose(&self.selected_ids, &self.posed_now());
+        if shown.iter().all(|element| element.locked()) {
+            return false;
+        }
+        let pad = self.handle_layout().frame_pad + self.collision_tolerance();
+        let (bounds, at) = match shown.as_slice() {
+            [single] => {
+                if self.shows_point_handles(single) {
+                    return false;
+                }
+                // Its frame is turned with it: the point, taken back through that turn.
+                let centre = crate::scene::rotation_center(single);
+                let back = crate::selection::rotate_point(
+                    world.x - centre.x,
+                    world.y - centre.y,
+                    -single.angle,
+                );
+                (
+                    crate::scene::element_bounds(single),
+                    Point {
+                        x: centre.x + back.x,
+                        y: centre.y + back.y,
+                    },
+                )
+            }
+            several => match crate::scene_outline_bounds(several.iter()) {
+                Some(bounds) => (bounds, world),
+                None => return false,
+            },
+        };
+        at.x >= bounds.min_x - pad
+            && at.x <= bounds.max_x + pad
+            && at.y >= bounds.min_y - pad
+            && at.y <= bounds.max_y + pad
+    }
+
     /// Whether the selection's frame is drawn, and so takes a press: not while what is
     /// selected is the text being typed, which the painter leaves unframed (`paint_view`,
     /// `text_session.rs`). Its handles and the box around it then offer nothing, to the
@@ -874,6 +942,30 @@ impl DrawEngine {
             .collect();
         moving.extend(children);
         moving
+    }
+
+    /// A press that **picks nothing up**: on a thing, or inside the frame of one, that a
+    /// pose shows somewhere other than where it rests (`rig.rs` › `posed_now`).
+    ///
+    /// The press lets the pose go ([`Self::begin_pointer`]), so the thing is back where
+    /// it rests before the first move of a drag — and a drag begun where it was shown
+    /// would be moving, from somewhere else on the board, a thing that is no longer
+    /// under the pointer: after "Move it to…" a figure pressed where it stood jumped
+    /// back to where it was drawn and was dragged from there, 340 pixels from the hand.
+    /// The same reason no handle is taken there (`rig.rs` › `selection_posed`). So the
+    /// press is a click and no more: it selects what it landed on, or lets go of the
+    /// selection inside whose frame it landed, exactly as a click at rest does — and a
+    /// drag from it moves nothing. The thing is then where it is, to be picked up.
+    ///
+    /// A move of nothing, so that the release settles the click as a move's does.
+    fn begin_press(&mut self, world: Point) {
+        self.interaction = Some(Interaction::Move {
+            ids: Vec::new(),
+            start: world,
+            origins: std::collections::HashMap::new(),
+            static_bounds: Vec::new(),
+        });
+        self.request_draw();
     }
 
     fn begin_move(&mut self, world: Point) {

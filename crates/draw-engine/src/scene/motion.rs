@@ -37,7 +37,7 @@ use super::geometry::{
     local_center, mirror_signs, rotation_center, LINE_CONFIRM_THRESHOLD,
 };
 use super::playback::{speed_factor, EnterSpeed};
-use super::rig::{pose_at, pose_matrix, Pose};
+use super::rig::{going_at, gone_at, pose_at, pose_matrix, Pose};
 use crate::camera::WorldBounds;
 use crate::text::layout::unit_of;
 
@@ -122,6 +122,19 @@ pub struct Motion {
     /// cycle on, step. Absent is 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<f64>,
+    /// A swing or a flap turns a stroke, a line or an arrow **as one stiff piece** about
+    /// its hinge, instead of bending it along its length ([`deforms`]): a thigh, where a
+    /// bend is a tail. It changes nothing of any other motion, and nothing on a thing
+    /// with no line to bend. Stored only when `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stiff: Option<bool>,
+    /// It moves **only while the thing is going somewhere**: its reach is multiplied by
+    /// how far into a travelling act the thing, anything it is pinned to, or its group
+    /// is (`scene/rig.rs` › `going_at`). Never its time: it keeps its phase on the
+    /// show's clock. A **spin** has no reach, and turns for as long as the thing has
+    /// been going instead ([`spun`]). Stored only when `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub going: Option<bool>,
 }
 
 impl Motion {
@@ -133,6 +146,8 @@ impl Motion {
             amount: None,
             together: None,
             offset: None,
+            stiff: None,
+            going: None,
         }
     }
 
@@ -157,6 +172,16 @@ impl Motion {
         self.together.unwrap_or(false)
     }
 
+    /// Whether a swing or a flap turns a line as one stiff piece rather than bending it.
+    pub fn stiff(&self) -> bool {
+        self.stiff.unwrap_or(false)
+    }
+
+    /// Whether it moves only while the thing is going somewhere.
+    pub fn going(&self) -> bool {
+        self.going.unwrap_or(false)
+    }
+
     /// This motion as it is stored: with whatever the defaults already say left out, so
     /// two motions that move alike are written alike.
     #[must_use]
@@ -167,6 +192,8 @@ impl Motion {
             amount: self.amount.filter(|amount| *amount != MotionAmount::Normal),
             together: self.together.filter(|together| *together),
             offset: Some(self.offset()).filter(|offset| *offset != 0.0),
+            stiff: self.stiff.filter(|stiff| *stiff),
+            going: self.going.filter(|going| *going),
         }
     }
 }
@@ -715,12 +742,98 @@ pub fn stiff(motion: &Motion) -> Option<Motion> {
 /// ([`stiff`]). A stroke that waves, boils or bends is not this function's: its points
 /// move ([`displaced_points`]), and [`moved`] is what tells the two apart.
 pub fn rigid_matrix(motion: &Motion, body: &Body, unit: f64, t_ms: f64) -> [f64; 6] {
-    rigid(motion, body, unit, t_ms, 1.0)
+    // In full: there for ever, and going all the while.
+    let always = Going {
+        share: 1.0,
+        gone: t_ms,
+    };
+    rigid(motion, body, unit, t_ms, f64::INFINITY, always)
 }
 
-/// [`rigid_matrix`] for a body that has taken up `taken` of the motion ([`taken_up`]): its
-/// reach is that share of what was said.
-pub(crate) fn rigid(motion: &Motion, body: &Body, unit: f64, t_ms: f64, taken: f64) -> [f64; 6] {
+/// How a thing is **going somewhere** at a moment (`scene/rig.rs` › `going_at`,
+/// `gone_at`): what a motion that says [`Motion::going`] goes by. The scene's to know —
+/// whose travel it is, on whose clock — and handed in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Going {
+    /// How far into a stretch of travel it is, from 0 to 1: what the motion's reach is
+    /// multiplied by.
+    pub share: f64,
+    /// For how long it has been going since it arrived, in milliseconds at full —
+    /// `share` added up. What a **turn** goes by ([`spun`]): a spin has no reach.
+    pub gone: f64,
+}
+
+impl Going {
+    /// For a thing none of whose motions asks: nothing is held back.
+    pub const ALWAYS: Self = Self {
+        share: 1.0,
+        gone: 0.0,
+    };
+}
+
+/// Whether any of `motions` is a turn that goes only while the thing is going
+/// somewhere: the one motion that asks how long it has been going ([`Going::gone`]).
+pub(crate) fn turns_going<'a>(mut motions: impl Iterator<Item = &'a Motion>) -> bool {
+    motions.any(|motion| motion.going() && motion.kind == MotionKind::Spin)
+}
+
+/// `angle`, in radians, as the same direction from −π (not included) to π.
+fn half_turn(angle: f64) -> f64 {
+    let turned = (angle + PI).rem_euclid(TAU) - PI;
+    if turned == -PI {
+        PI
+    } else {
+        turned
+    }
+}
+
+/// How far a spin has turned a body at `t_ms`, in radians, the body having arrived
+/// `since` milliseconds ago.
+///
+/// **A turn has no reach to grow into.** Every other motion is taken up, and held back
+/// while a thing stands, by multiplying how far it reaches. A share of an angle that
+/// runs round and round is not less of a turn: wherever the angle is read from — 0 to a
+/// whole turn, or the shorter way round — it steps by a whole turn somewhere, and that
+/// share of the step is a jump. (It was read the shorter way round, and a wheel flipped
+/// half a turn in one millisecond as the clock's angle passed half way.) So a spin is
+/// held back in what a turn does have:
+///
+/// - **Going only while the thing is going somewhere** ([`Motion::going`]): it has
+///   turned for as long as the thing has been going ([`Going::gone`]) — its **speed**
+///   is what the share multiplies. It sets off as the thing does, stops as it stops,
+///   and stays where it stopped: a wheel. It is not on the show's clock, and the beat
+///   it was told to be on ([`Motion::offset`]) says nothing: it begins as it is drawn.
+/// - **Taking it up** ([`taken_up`]): the body turns from as it is drawn to where the
+///   clock has it, the shorter way round **as that was the moment it arrived** — read
+///   once, then, and not again at every moment — and is on the clock when it has.
+/// - Otherwise it is where the clock has it.
+fn spun(motion: &Motion, t_ms: f64, since: f64, going: Going) -> f64 {
+    let cycle = cycle_ms(motion.kind) * speed_factor(motion.speed());
+    if motion.going() {
+        return TAU * (going.gone / cycle).rem_euclid(1.0);
+    }
+    let cycles = turns(motion, t_ms);
+    if since.is_nan() || since >= SETTLE_MS {
+        return TAU * cycles.rem_euclid(1.0);
+    }
+    let since = since.max(0.0);
+    let through = TAU * since / cycle;
+    taken_up(since) * (half_turn(TAU * cycles - through) + through)
+}
+
+/// [`rigid_matrix`] for a body that arrived `since` milliseconds ago and is `going`
+/// somewhere as said: its reach is the share of what was said that it has taken up
+/// ([`taken_up`]) and, for a motion that moves only while going, that times how far it
+/// is going ([`reach_taken`]). A spin, which has no reach, is [`spun`].
+pub(crate) fn rigid(
+    motion: &Motion,
+    body: &Body,
+    unit: f64,
+    t_ms: f64,
+    since: f64,
+    going: Going,
+) -> [f64; 6] {
+    let taken = reach_taken(motion, taken_up(since), going.share);
     let amount = motion.amount();
     let cycles = turns(motion, t_ms);
     let swing = (TAU * cycles).sin() * taken;
@@ -732,21 +845,14 @@ pub(crate) fn rigid(motion: &Motion, body: &Body, unit: f64, t_ms: f64, taken: f
         // Up the page first: y goes down.
         MotionKind::Bob => shift(0.0, -at(BOB_UNITS, amount) * unit * swing),
         // Neither has a line to work on here: what it is instead, if anything.
-        MotionKind::Wave | MotionKind::Boil => {
-            stiff(motion).map_or(STILL, |instead| rigid(&instead, body, unit, t_ms, taken))
-        }
+        MotionKind::Wave | MotionKind::Boil => stiff(motion).map_or(STILL, |instead| {
+            rigid(&instead, body, unit, t_ms, since, going)
+        }),
         MotionKind::Drift => shift(at(DRIFT_UNITS, amount) * unit * swing, 0.0),
-        MotionKind::Spin => {
-            let angle = TAU * cycles.rem_euclid(1.0);
-            // A turn has no reach to grow into. Taking it up, the body turns to where the
-            // clock has it by the shorter way round, and is on it when it has.
-            let angle = if taken < 1.0 {
-                taken * if angle > PI { angle - TAU } else { angle }
-            } else {
-                angle
-            };
-            about(body.pivot_or(body.centre()), turn(angle))
-        }
+        MotionKind::Spin => about(
+            body.pivot_or(body.centre()),
+            turn(spun(motion, t_ms, since, going)),
+        ),
         MotionKind::Pulse => {
             let scale = 1.0 + at(PULSE_SHARE, amount) * swing;
             about(
@@ -941,7 +1047,8 @@ pub fn bend_angle(motion: &Motion, s: f64, t_ms: f64) -> f64 {
 /// - a **wave** moves each point along y by [`wave_offset`] at its own x;
 /// - a **boil** moves each by a small seeded noise, a new set every [`BOIL_SET_MS`];
 /// - a **swing** or a **flap** on three points or more turns each about the first by
-///   [`bend_angle`], `side` being the [`Body`]'s. Two points are a stick and swing as one.
+///   [`bend_angle`], `side` being the [`Body`]'s. Two points are a stick and swing as one,
+///   and so does a line of any length told to be stiff ([`Motion::stiff`]).
 ///
 /// A stroke that closes on itself stays closed: its last point goes where its first does.
 /// Its colour is laid inside that line, and a loop pulled open would lose it.
@@ -1010,7 +1117,7 @@ fn displaced(
                 })
                 .collect()
         }
-        MotionKind::Swing | MotionKind::Flap if points.len() >= 3 => {
+        MotionKind::Swing | MotionKind::Flap if bends(motion, points) => {
             let joint = given.unwrap_or(points[0]);
             let side = if motion.kind == MotionKind::Flap {
                 side
@@ -1111,13 +1218,42 @@ pub(crate) fn moves(motion: &Motion, element: &DrawElement) -> bool {
     stroke_points(element).is_some() || stiff(motion).is_some()
 }
 
+/// Whether a swing or a flap **could** bend a line of these `points` along its length:
+/// it has three points or more. Two are a stick, and turn as one.
+fn bendable(motion: &Motion, points: &[[f64; 2]]) -> bool {
+    matches!(motion.kind, MotionKind::Swing | MotionKind::Flap) && points.len() >= 3
+}
+
+/// Whether `motion` bends a line of these `points`: it could ([`bendable`]) and was not
+/// told to be stiff ([`Motion::stiff`]). The one place a bend is decided: the points
+/// that move ([`displaced_points`]), what is handed down to a thing pinned to the line
+/// ([`fastened`]) and whether the line is moved as one stiff thing ([`deforms`]) all ask
+/// here.
+fn bends(motion: &Motion, points: &[[f64; 2]]) -> bool {
+    bendable(motion, points) && !motion.stiff()
+}
+
 /// Whether `motion` changes the shape of `element`'s line rather than moving it stiffly.
 pub(crate) fn deforms(motion: &Motion, element: &DrawElement) -> bool {
     stroke_points(element).is_some_and(|points| match motion.kind {
         MotionKind::Wave | MotionKind::Boil => true,
-        MotionKind::Swing | MotionKind::Flap => points.len() >= 3,
+        MotionKind::Swing | MotionKind::Flap => bends(motion, points),
         _ => false,
     })
+}
+
+/// What `motion` does to `element`'s line when it is one that can bend it — a swing or
+/// a flap of its own (not its group's, which moves it as part of one stiff body) on a
+/// stroke, a line or an arrow of three points or more: `Some(true)` it bends it along
+/// its length, `Some(false)` it was told to be stiff and turns it as one piece. `None`
+/// for a motion with nothing to bend there: every other kind, and anything on a box, a
+/// text, a picture or a line of two points.
+///
+/// The panel's answer ("Bends: along its length / not at all"), and the engine's to
+/// give: the host does not count points.
+pub fn bending(motion: &Motion, element: &DrawElement) -> Option<bool> {
+    let points = stroke_points(element)?;
+    (!motion.together() && bendable(motion, points)).then(|| !motion.stiff())
 }
 
 /// What the show does to one element at a moment.
@@ -1199,12 +1335,19 @@ pub(crate) fn pose_of(element: &DrawElement, since: f64) -> Pose {
 ///
 /// `acts: false` leaves its acts out: they are its group's, done by the group as one
 /// (`scene/rig.rs` › `acts_as_one`).
+///
+/// `going` is how it is going somewhere at this moment ([`Going`], `scene/rig.rs` ›
+/// `going_at`): the reach of each motion that says [`Motion::going`] is multiplied by
+/// its share, on top of what it has taken up. Its time is not: the phase is the
+/// clock's. A spin, which has no reach, has turned for as long as it has gone
+/// ([`spun`]).
 pub(crate) fn own(
     element: &DrawElement,
     t_ms: f64,
     since: f64,
     motions: bool,
     acts: bool,
+    going: Going,
 ) -> Moved {
     let unit = unit_of(element);
     let body = Body::of(element);
@@ -1221,6 +1364,7 @@ pub(crate) fn own(
         // Whether there is a fill to read its line: only then must its reading be held.
         let coloured = !is_transparent(&element.background_color);
         for motion in motions_of(element).filter(|motion| !motion.together()) {
+            let taken = reach_taken(motion, taken, going.share);
             let bent = if deforms(motion, element) {
                 let from = points.as_deref().or(element.points.as_deref());
                 from.and_then(|from| {
@@ -1244,7 +1388,7 @@ pub(crate) fn own(
             };
             match bent {
                 Some(bent) => points = Some(bent),
-                None => matrix = mul(rigid(motion, &body, unit, t_ms, taken), matrix),
+                None => matrix = mul(rigid(motion, &body, unit, t_ms, since, going), matrix),
             }
         }
     }
@@ -1256,15 +1400,31 @@ pub(crate) fn own(
 }
 
 /// What a group that moves as one does to every member at `t_ms`, the last of it having
-/// arrived `since` milliseconds ago: one matrix, in world space.
-pub(crate) fn as_one(group: &GroupMotion, t_ms: f64, since: f64) -> [f64; 6] {
-    let together = taken_up(since);
+/// arrived `since` milliseconds ago: one matrix, in world space. `going` is how far the
+/// group is going somewhere, as [`own`] takes it.
+pub(crate) fn as_one(group: &GroupMotion, t_ms: f64, since: f64, going: Going) -> [f64; 6] {
     group.motions.iter().fold(STILL, |matrix, motion| {
         mul(
-            rigid(motion, &group.body, group.unit, t_ms, together),
+            rigid(motion, &group.body, group.unit, t_ms, since, going),
             matrix,
         )
     })
+}
+
+/// How much of its reach `motion` has at a moment: what it has `taken` up since it
+/// arrived, and — for one that moves only while the thing is going somewhere — that
+/// times how far it is `going`.
+fn reach_taken(motion: &Motion, taken: f64, going: f64) -> f64 {
+    if motion.going() {
+        taken * going.clamp(0.0, 1.0)
+    } else {
+        taken
+    }
+}
+
+/// Whether any of `element`'s own motions moves only while it is going somewhere.
+pub(crate) fn any_going(element: &DrawElement) -> bool {
+    motions_of(element).any(|motion| !motion.together() && motion.going())
 }
 
 /// How far `place` is of the way from a stroke's joint to its tip, as [`along_stroke`]
@@ -1314,8 +1474,15 @@ fn share_at(
 /// pinned is handed the turn the bend gives **the place it is pinned at** — about the
 /// line's joint, by [`bend_angle`] at that place's share of the way out — and the rise a
 /// wave gives that place. A boil strays point by point and carries nothing. [`STILL`] for
-/// anything whose shape does not change.
-pub(crate) fn fastened(element: &DrawElement, at: [f64; 2], t_ms: f64, since: f64) -> [f64; 6] {
+/// anything whose shape does not change — a line told to be stiff ([`Motion::stiff`])
+/// among them: it has a real matrix, and what is pinned to it goes through that.
+pub(crate) fn fastened(
+    element: &DrawElement,
+    at: [f64; 2],
+    t_ms: f64,
+    since: f64,
+    going: f64,
+) -> [f64; 6] {
     let Some(points) = stroke_points(element) else {
         return STILL;
     };
@@ -1329,9 +1496,10 @@ pub(crate) fn fastened(element: &DrawElement, at: [f64; 2], t_ms: f64, since: f6
     let mut place = apply(back, at);
     let mut carried: Option<[f64; 6]> = None;
     for motion in motions_of(element).filter(|motion| !motion.together()) {
+        let taken = reach_taken(motion, taken, going);
         let step = match motion.kind {
             MotionKind::Wave => shift(0.0, wave_offset(motion, place[0], unit, t_ms) * taken),
-            MotionKind::Swing | MotionKind::Flap if points.len() >= 3 => {
+            MotionKind::Swing | MotionKind::Flap if bends(motion, points) => {
                 let Some(share) = share_at(points, given, unit, place) else {
                     continue;
                 };
@@ -1365,7 +1533,9 @@ pub(crate) fn fastened(element: &DrawElement, at: [f64; 2], t_ms: f64, since: f6
 /// where the first has put it.
 ///
 /// Nothing it is pinned to is read here: that is the scene's to know
-/// ([`scene_motion_since`]).
+/// ([`scene_motion_since`]). So a motion that moves only while the thing is going
+/// somewhere ([`Motion::going`]) is asked here of the element's **own** acts alone, on
+/// its own clock — and a thing that has been there for ever is going nowhere.
 pub fn moved(element: &DrawElement, group: Option<&GroupMotion>, t_ms: f64) -> Moved {
     moved_since(element, group, t_ms, f64::INFINITY, f64::INFINITY)
 }
@@ -1381,9 +1551,16 @@ pub fn moved_since(
     own_since: f64,
     group_since: f64,
 ) -> Moved {
-    let mut moved = own(element, t_ms, own_since, true, true);
+    // Going somewhere by its own acts alone: what it is pinned to and what its group
+    // does as one are the scene's to know, as the rest of them is.
+    let acts = element.acts.as_deref().unwrap_or(&[]);
+    let going = Going {
+        share: going_at(acts, element.acts_every, own_since),
+        gone: gone_at(acts, element.acts_every, own_since),
+    };
+    let mut moved = own(element, t_ms, own_since, true, true, going);
     if let Some(group) = group {
-        moved.matrix = mul(as_one(group, t_ms, group_since), moved.matrix);
+        moved.matrix = mul(as_one(group, t_ms, group_since, going), moved.matrix);
     }
     moved
 }
