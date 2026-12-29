@@ -921,6 +921,9 @@ export interface DebugSnapshot {
      * piece of geometry,
      * stroked with a single canvas call thereafter. Misses climbing during a pan or a
      * drag mean the geometry fingerprint covers something it should not.
+     *
+     * Hits and misses are the board's own frames', like `elementsPaintedTotal`: what an
+     * export looks up is not in them. `pathCacheLen` is the cache's size, whoever filled it.
      */
     pathCacheHits: number;
     pathCacheMisses: number;

@@ -74,6 +74,10 @@ pub(crate) struct FrameLog {
     /// an export paints elements too, onto a canvas of its own, and a thumbnail taken in
     /// the middle of a measurement is not what the board's frames cost.
     pub painted: u64,
+    /// What those frames looked up in the path caches: hits, then misses. Of this
+    /// engine's frames only, for the same reason — an export draws every stroke at rest
+    /// at a scale of its own, and looks each of them up.
+    pub paths: (u64, u64),
 }
 
 impl Default for FrameLog {
@@ -85,6 +89,7 @@ impl Default for FrameLog {
             last_start: 0.0,
             total: 0,
             painted: 0,
+            paths: (0, 0),
         }
     }
 }
@@ -108,6 +113,12 @@ impl FrameLog {
         self.filled = (self.filled + 1).min(FRAME_HISTORY);
         self.total += 1;
         self.painted += painted;
+    }
+
+    /// Adds what one frame looked up in the path caches: hits, then misses.
+    fn looked_up(&mut self, (hits, misses): (u64, u64)) {
+        self.paths.0 += hits;
+        self.paths.1 += misses;
     }
 
     fn window(&self) -> &[FrameSample] {
@@ -447,9 +458,11 @@ fn paint_frame(cell: &Rc<RefCell<EngineCell>>) {
     let built = now_ms();
     let visible = view.elements.len();
     let painted_before = paint::elements_painted();
+    let paths_before = paint::path_cache_stats();
     CanvasPainter { ctx: &surface.ctx }.paint(&view);
     let painted = now_ms();
     let painted_elements = paint::elements_painted() - painted_before;
+    let paths_after = paint::path_cache_stats();
     drop(view);
 
     cell.engine.take_dirty();
@@ -466,6 +479,10 @@ fn paint_frame(cell: &Rc<RefCell<EngineCell>>) {
     };
     cell.frames
         .record(started, built - started, painted - built, painted_elements);
+    cell.frames.looked_up((
+        paths_after.0 - paths_before.0,
+        paths_after.1 - paths_before.1,
+    ));
 }
 
 fn emit_events(cell: &Rc<RefCell<EngineCell>>) {

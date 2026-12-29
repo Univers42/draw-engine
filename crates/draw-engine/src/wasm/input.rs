@@ -65,6 +65,12 @@ struct DebugRendering {
     /// one call and thousands. Misses climbing during a pan or a drag mean the geometry
     /// fingerprint covers something it should not — position, zoom and rotation are
     /// applied to the *context* and must not move it.
+    ///
+    /// Hits and misses are **the board's frames' own**, like `elements_painted_total`:
+    /// what an export looks up is not in them. A thumbnail is taken three seconds after a
+    /// board is opened, draws every stroke at rest at its own scale, and used to add its
+    /// misses to whatever measurement it landed in. `path_cache_len` is the cache's size,
+    /// whoever filled it.
     path_cache_hits: u64,
     path_cache_misses: u64,
     path_cache_len: usize,
@@ -638,7 +644,7 @@ impl WasmEngine {
             return "{}".into();
         };
         let (hits, misses) = crate::wasm::paint::shape_cache_stats();
-        let (path_hits, path_misses) = crate::wasm::paint::path_cache_stats();
+        let (path_hits, path_misses) = cell.frames.paths;
         // Read, not taken: `paintStatsJson` resets these, and a snapshot must not
         // disturb a measurement somebody else is in the middle of.
         let (redraws, scrolls, reuses) = crate::wasm::paint::plan_counts();
