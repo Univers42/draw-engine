@@ -47,7 +47,7 @@ pub(super) fn brings_sound(incoming: &DrawElement, existing: &DrawElement) -> bo
 }
 
 impl DrawEngine {
-    fn live_frame(&self, frame_id: &str) -> Option<&DrawElement> {
+    pub(super) fn live_frame(&self, frame_id: &str) -> Option<&DrawElement> {
         self.scene
             .get(frame_id)
             .filter(|element| !element.is_deleted && is_frame(element))

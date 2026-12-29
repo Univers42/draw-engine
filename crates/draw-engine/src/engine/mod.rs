@@ -21,6 +21,7 @@ mod debug;
 mod edit_by_id;
 mod elbow;
 mod eraser;
+mod film;
 mod flipbook;
 mod flowchart;
 mod frame;
@@ -59,6 +60,7 @@ pub use convert::{ConvertTo, LinearType};
 pub use debug::{DebugInteraction, DebugScene, DebugState, DebugViewport};
 pub use edit_by_id::EditOutcome;
 pub use eraser::{EraserMode, ERASER_SIZE_DEFAULT, ERASER_SIZE_MAX, ERASER_SIZE_MIN};
+pub use film::FilmFacts;
 pub use flipbook::{OnionGhost, CEL_GAP, CEL_HOLD_MS, ONION_OPACITY};
 pub use flowchart::LinkDirection;
 pub use frame::{NoopPainter, PaintView, Painter, PeerMark};
@@ -411,6 +413,9 @@ pub struct DrawEngine {
     conversion_lines: Option<HashMap<String, DrawElement>>,
     /// An in-flight eased camera move. See `style.rs`.
     camera_anim: Option<style::CameraAnim>,
+    /// The film being made of the board, when one is: the viewport is its picture. See
+    /// `film.rs`.
+    film: Option<film::Film>,
     /// The host's UI over each side of the canvas, which a reveal keeps clear of. See
     /// `style.rs` › `set_viewport_offsets`.
     viewport_offsets: crate::Offsets,
@@ -521,6 +526,7 @@ impl DrawEngine {
             conversion_font_sizes: None,
             conversion_lines: None,
             camera_anim: None,
+            film: None,
             viewport_offsets: crate::Offsets::default(),
             reduced_motion: false,
         }
@@ -781,6 +787,9 @@ impl DrawEngine {
     }
 
     pub fn set_viewport(&mut self, width: f64, height: f64, dpr: f64) {
+        if self.film_keeps_window(width, height, dpr) {
+            return;
+        }
         self.width = width;
         self.height = height;
         self.dpr = dpr;
@@ -796,7 +805,7 @@ impl DrawEngine {
     }
 
     pub fn in_motion(&self) -> bool {
-        self.now_ms < self.motion_until
+        self.film.is_none() && self.now_ms < self.motion_until
     }
 
     /// Whether another frame is owed, for any reason.

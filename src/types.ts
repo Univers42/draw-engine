@@ -1419,6 +1419,33 @@ export interface SceneTiming {
    * frame's `sound`. Read by the one length rule, after a typed `hold`.
    */
   voice?: SceneVoice;
+  /** The film's rate, in pictures a second (`setFilm`): the same on every frame. */
+  rate?: FilmRate;
+  /** The film's paper, `#rrggbb` (`setFilm`): the same on every frame. */
+  paper?: string;
+}
+
+/** The rates a film can be made at, in pictures a second: the engine's `FILM_RATES`. */
+export const FILM_RATES = [24, 25, 30, 60] as const;
+export type FilmRate = (typeof FILM_RATES)[number];
+
+/** The shape of a film's picture; `scenes` is the one most of its scenes have. */
+export const FILM_SHAPES = ["scenes", "landscape", "vertical", "square"] as const;
+export type FilmShape = (typeof FILM_SHAPES)[number];
+
+/** What a film of a board is made with (`filmFacts`). */
+export interface FilmFacts {
+  rate: FilmRate;
+  /** `null`: whatever paper the board has on this screen. */
+  paper: string | null;
+}
+
+/** The picture a film is made of (`filmSize`), in pixels. */
+export interface FilmSize {
+  width: number;
+  height: number;
+  /** How many scenes are of another shape, and lie in it with paper either side. */
+  barred: number;
 }
 
 /** How much sound one value of a voice's `env` stands for, in milliseconds. */
