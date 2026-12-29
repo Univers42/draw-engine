@@ -85,10 +85,71 @@ export interface TraceRings {
   coords: Float64Array;
 }
 
-/** What goes on the board: the editable rings, or the picture. */
+/**
+ * A picture's line plan, flat (`TraceLines` in the engine's `scene/draw_plan.rs`): the
+ * strokes a pen would draw it with and its colour areas, object by object in the order
+ * they are drawn.
+ *
+ * `objects` holds two numbers a thing: how many strokes, then how many areas. A stroke is
+ * `strokeLengths[i]` points in colour `strokeColours[i]`, taken in turn from `strokes`
+ * three numbers a point — `x`, `y`, half the mark's width there. An area is
+ * `areaLengths[i]` points taken in turn from `areas`, two a point. Every coordinate is a
+ * fraction of the picture, and a half-width a fraction of its width.
+ */
+export interface TraceLines {
+  objects: Uint32Array;
+  strokeColours: Uint32Array;
+  strokeLengths: Uint32Array;
+  strokes: Float64Array;
+  areaColours: Uint32Array;
+  areaLengths: Uint32Array;
+  areas: Float64Array;
+  /**
+   * The outline of what the picture is drawn on, `x, y` — a dark board, a coloured tile
+   * — and its colour (`0xRRGGBB`). Empty on white paper, which the board is already.
+   * Laid under the drawn lines; no part of the way a picture is drawn in.
+   */
+  ground: Float64Array;
+  groundColour: number;
+  /** The picture's width over its height, as it was read. */
+  aspect: number;
+}
+
+/** What a plan is made from: marks on paper, or a photograph it can only stencil. */
+export type PlanKind = "lines" | "photograph";
+
+/** What the dialog says of a plan (`PlanStats` in draw-trace). */
+export interface PlanStats {
+  kind: PlanKind;
+  lines: number;
+  areas: number;
+  /** Points across every line and every area's outline. */
+  points: number;
+  /** Marks too small to draw, left out. */
+  specks: number;
+  /** The share of the picture that is paper, 0 to 1. */
+  paper: number;
+  /** Light marks on a dark ground. */
+  inverted: boolean;
+  width: number;
+  height: number;
+}
+
+/** A read plan: what it holds, and a picture of it for the dialog. */
+export interface PlanResult {
+  stats: PlanStats;
+  /** The plan as an SVG picture of itself. */
+  preview: string;
+}
+
+/** Why the engine did not take a plan (`PlanRefusal` in `engine/picture_plan.rs`). */
+export type PlanRefusal = "not-a-picture" | "busy" | "malformed";
+
+/** What goes on the board: the editable rings, the picture, or the drawn lines. */
 export type VectorizeInsert =
   | { as: "shapes"; rings: TraceRings }
-  | { as: "picture"; dataUrl: string };
+  | { as: "picture"; dataUrl: string }
+  | { as: "lines"; lines: TraceLines };
 
 /** Why the engine inserted nothing (`VectorizeRefusal` in `engine/vectorize.rs`). */
 export type VectorizeRefusal =
@@ -127,7 +188,9 @@ export class TraceCancelled extends Error {
 export type TraceRequest =
   | { id: number; type: "open"; bitmap: ImageBitmap }
   | { id: number; type: "render"; config: TraceConfig }
-  | { id: number; type: "rings" };
+  | { id: number; type: "rings" }
+  | { id: number; type: "plan" }
+  | { id: number; type: "lines" };
 
 /** Messages from the worker. */
 export type TraceReply =
@@ -208,6 +271,25 @@ export class TraceWorker {
     const rings = (await this.request({ type: "rings" })) as TraceRings | null;
     if (!rings) throw new Error("nothing has been traced yet");
     return rings;
+  }
+
+  /**
+   * Reads the picture's line plan — the strokes a pen would draw it with — and says what
+   * it holds. Read once in the worker and kept: it has no dials, so asking again answers
+   * at once.
+   */
+  async plan(): Promise<PlanResult> {
+    return (await this.request({ type: "plan" })) as PlanResult;
+  }
+
+  /**
+   * The plan's lines, as `DrawEngine.vectorizeImage` and `DrawEngine.setDrawPlan` take
+   * them. After {@link plan}.
+   */
+  async lines(): Promise<TraceLines> {
+    const lines = (await this.request({ type: "lines" })) as TraceLines | null;
+    if (!lines) throw new Error("no plan has been read yet");
+    return lines;
   }
 
   /** Stops whatever is running, for good. Every pending request rejects. */

@@ -54,6 +54,41 @@ function answer(request: TraceRequest): [unknown, Transferable[]] {
     const stats: unknown = JSON.parse(session.render(config, reporter(request.id)));
     return [{ stats, svg: session.svg() }, []];
   }
+  if (request.type === "plan") {
+    const stats: unknown = JSON.parse(session.plan());
+    return [{ stats, preview: session.preview() ?? "" }, []];
+  }
+  if (request.type === "lines") {
+    const lines = session.lines();
+    if (!lines) return [null, []];
+    // Each getter copies out of WASM memory once; the copies are ours to hand over.
+    const flat = {
+      objects: lines.objects,
+      strokeColours: lines.strokeColours,
+      strokeLengths: lines.strokeLengths,
+      strokes: lines.strokes,
+      areaColours: lines.areaColours,
+      areaLengths: lines.areaLengths,
+      areas: lines.areas,
+      ground: lines.ground,
+      groundColour: lines.groundColour,
+      aspect: lines.aspect,
+    };
+    lines.free();
+    return [
+      flat,
+      [
+        flat.objects.buffer,
+        flat.strokeColours.buffer,
+        flat.strokeLengths.buffer,
+        flat.strokes.buffer,
+        flat.areaColours.buffer,
+        flat.areaLengths.buffer,
+        flat.areas.buffer,
+        flat.ground.buffer,
+      ],
+    ];
+  }
   const rings = session.rings();
   if (!rings) return [null, []];
   // Each getter copies out of WASM memory once; the copies are ours to hand over.

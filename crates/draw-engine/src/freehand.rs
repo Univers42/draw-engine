@@ -63,8 +63,114 @@ pub fn radius_at(size: f64, speed: f64, thinning: f64) -> f64 {
     nominal * scale.max(0.25)
 }
 
+/// The half-width of the stroke at a sample the pen **pressed** on, from 0 (it barely
+/// touched) to 1 (as hard as it goes): what a stroke that carries its own width
+/// (`DrawElement::pressures`) is as wide as, in place of [`radius_at`].
+///
+/// The same law, with the pen's pressure where the hand's speed was: pressing as hard as
+/// it goes is moving as slowly as it goes, and gives the whole of the nominal width;
+/// pressing on nothing is the fastest flick. So every width a hand's speed can give, a
+/// pressure can say, and a stroke whose pressures are all 1 is exactly `size` wide.
+///
+/// The oracle's is `size * easing(0.5 - thinning * (0.5 - pressure))` with
+/// `size = 4.25 * strokeWidth`, `thinning = 0.6` and a sine easing (perfect-freehand
+/// 1.2.0 › `getStrokeRadius`, called from `packages/element/src/shape.ts@1118751f:1224-1245`):
+/// the same straight line through the pressure, scaled and eased. Neither the 4.25 nor
+/// the easing is here because this engine's line never had them — its width is
+/// `strokeWidth` at most, by [`radius_at`], and one law has to serve both kinds of stroke.
+///
+/// A pressure that is not a number is read as the middle, as the oracle reads one
+/// (`packages/excalidraw/data/restore.ts@1118751f:209-212`).
+pub fn radius_for_pressure(size: f64, pressure: f64, thinning: f64) -> f64 {
+    let nominal = size / 2.0;
+    let light = 1.0 - clean_pressure(pressure);
+    let scale = 1.0 - thinning.clamp(0.0, 1.0) * light;
+    nominal * scale.max(0.25)
+}
+
+/// The pressure at which a stroke of `size` is `radius` to a side: [`radius_for_pressure`]
+/// the other way round, for whatever has measured a width and has to write it down — a
+/// line traced from a picture, a path brought in with a width of its own. From 0 to 1: a
+/// width the law cannot give is the nearest it can (no thinner than its lightest touch,
+/// no wider than `size`).
+pub fn pressure_for_radius(size: f64, radius: f64, thinning: f64) -> f64 {
+    let nominal = size / 2.0;
+    let thinning = thinning.clamp(0.0, 1.0);
+    if nominal.is_nan() || nominal <= 0.0 || !radius.is_finite() || thinning <= 0.0 {
+        return 1.0;
+    }
+    (1.0 - (1.0 - radius / nominal) / thinning).clamp(0.0, 1.0)
+}
+
+/// A stored pressure as it is read: from 0 to 1, and the middle for one that is no number.
+pub fn clean_pressure(pressure: f64) -> f64 {
+    if pressure.is_finite() {
+        pressure.clamp(0.0, 1.0)
+    } else {
+        0.5
+    }
+}
+
+/// How hard the pen pressed at each sample of a stroke, when the stroke has that stored
+/// (`DrawElement::pressures`): one for each of its points, and one for each sample past a
+/// cut end ([`Beyond`]). All empty — [`Pressed::NONE`] — for a stroke whose width is
+/// worked out from the speed of the hand, which is every stroke a mouse draws.
+///
+/// Read only when there is one for **every** point: a list of any other length says
+/// nothing about which sample each is for, and the stroke is then one whose width is
+/// worked out, as if it had none.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pressed<'a> {
+    pub own: &'a [f64],
+    pub before: &'a [f64],
+    pub after: &'a [f64],
+}
+
+impl Pressed<'_> {
+    /// No pressure stored: the width is the speed's.
+    pub const NONE: Pressed<'static> = Pressed {
+        own: &[],
+        before: &[],
+        after: &[],
+    };
+
+    pub fn is_none(&self) -> bool {
+        self.own.is_empty()
+    }
+}
+
+/// What a stroke's ink is made from: its samples, the samples it had past its cut ends,
+/// and how hard the pen pressed at each.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Ink<'a> {
+    pub points: &'a [[f64; 2]],
+    pub beyond: Beyond<'a>,
+    pub pressed: Pressed<'a>,
+}
+
+impl<'a> Ink<'a> {
+    /// A stroke as it was drawn with a mouse: its samples and nothing else.
+    pub fn of(points: &'a [[f64; 2]]) -> Self {
+        Ink {
+            points,
+            beyond: Beyond::NONE,
+            pressed: Pressed::NONE,
+        }
+    }
+
+    /// The pressures its width is read from: one for each point, or `None` for a stroke
+    /// whose width is worked out from the speed of the hand.
+    pub fn pressures(&self) -> Option<&'a [f64]> {
+        (self.points.len() >= 2 && self.pressed.own.len() == self.points.len())
+            .then_some(self.pressed.own)
+    }
+}
+
 /// The two sides of a stroke: for each sample that has a direction, a point a radius to
 /// its left and one a radius to its right, and which sample that was.
+///
+/// As wide at each sample as the pen pressed there (`pressures`, one for each point), or
+/// with none as the hand was slow ([`radius_at`]).
 ///
 /// A sample with no direction — its two neighbours on one spot — has no sides and is left
 /// out, which is why the samples are told: what is known of a sample ([`corners`]) has to
@@ -81,6 +187,7 @@ fn sides(
     size: f64,
     thinning: f64,
     joined: bool,
+    pressures: Option<&[f64]>,
 ) -> (Vec<[f64; 2]>, Vec<[f64; 2]>, Vec<usize>) {
     let mut left: Vec<[f64; 2]> = Vec::with_capacity(points.len());
     let mut right: Vec<[f64; 2]> = Vec::with_capacity(points.len());
@@ -107,8 +214,13 @@ fn sides(
         }
         // Speed is measured over the step actually taken, not over the two-sample span
         // used for direction, or every point would report the average of its neighbours.
-        let speed = (x - previous[0]).hypot(y - previous[1]);
-        let radius = radius_at(size, speed, thinning);
+        let radius = match pressures {
+            Some(pressures) => radius_for_pressure(size, pressures[i], thinning),
+            None => {
+                let speed = (x - previous[0]).hypot(y - previous[1]);
+                radius_at(size, speed, thinning)
+            }
+        };
         let (nx, ny) = (-dy / length * radius, dx / length * radius);
         left.push([x + nx, y + ny]);
         right.push([x - nx, y - ny]);
@@ -148,7 +260,7 @@ pub fn stroke_outline_corners(
     let turns = corners(points);
     // A loop that turns a corner where it joins: only then are its two ends one corner.
     let joined = points.len() >= 4 && points[0] == points[points.len() - 1] && turns[0];
-    let (mut left, mut right, samples) = sides(points, size, thinning, joined);
+    let (mut left, mut right, samples) = sides(points, size, thinning, joined, None);
     if left.is_empty() {
         return (Vec::new(), Vec::new());
     }
@@ -159,6 +271,111 @@ pub fn stroke_outline_corners(
     left.extend(right);
     marks.extend(back);
     (left, marks)
+}
+
+/// The half turn round `centre` that closes a **round end**: from `side`, the point of
+/// the outline beside the end's sample, round the far side of the end to the point
+/// opposite — the points in between, neither end.
+///
+/// Which way is the far side needs no telling. The two sides are laid a quarter turn
+/// either way from the line's direction ([`sides`]), so from the left of the last sample
+/// and from the right of the first, the same quarter turn points out of the stroke.
+fn round_cap(centre: [f64; 2], side: [f64; 2]) -> Vec<[f64; 2]> {
+    let (vx, vy) = (side[0] - centre[0], side[1] - centre[1]);
+    cut_cap(centre, side, [vy, -vx])
+}
+
+/// [`stroke_outline_corners`] for a stroke that **carries its own width**: as wide at
+/// each sample as the pen pressed there ([`radius_for_pressure`]), and with **round
+/// ends** — a half turn round its first sample and one round its last, each as wide as
+/// the line is there — where a stroke drawn with a mouse is drawn to a point. So a stroke
+/// whose pressures are all one number is a line of one width from end to end: a marker's.
+///
+/// The oracle's stroke ends the same way: `getStroke` is called with no `start` or `end`
+/// (`packages/element/src/shape.ts@1118751f:1236-1244`), and perfect-freehand's ends are
+/// then round caps of the radius the line has there.
+///
+/// What is past a cut end (`ink.beyond`) is as [`stroke_outline_cut`] has it, the cut
+/// closed by its own half turn; an end that was never cut gets the round one.
+///
+/// With no pressure for every point this is [`stroke_outline_cut`], point for point: a
+/// stroke that stores none is the stroke it always was.
+pub fn stroke_outline_of(ink: Ink<'_>, size: f64, thinning: f64) -> (Vec<[f64; 2]>, Vec<bool>) {
+    let Some(pressures) = ink.pressures() else {
+        return stroke_outline_cut(ink.points, size, thinning, ink.beyond);
+    };
+    let points = ink.points;
+    if !ink.beyond.is_none() {
+        return outline_cut(points, size, thinning, ink.beyond, Some(ink.pressed));
+    }
+    let turns = corners(points);
+    let joined = points.len() >= 4 && points[0] == points[points.len() - 1] && turns[0];
+    let (left, right, samples) = sides(points, size, thinning, joined, Some(pressures));
+    let (Some(&first), Some(&last)) = (samples.first(), samples.last()) else {
+        return (Vec::new(), Vec::new());
+    };
+    let end = left.len() - 1;
+    let mut outline: Vec<[f64; 2]> = Vec::with_capacity(2 * left.len() + 2 * CUT_CAP_STEPS);
+    let mut marks: Vec<bool> = Vec::with_capacity(outline.capacity());
+    // Where a side meets a round end is kept, as a corner is ([`meets_round_end`]).
+    let all = 0..left.len();
+    let kept = |at: usize| turns[samples[at]] || meets_round_end(at, &all, !joined, !joined);
+    // Down one side, round the far end, back up the other, round the near end.
+    outline.extend(&left);
+    marks.extend((0..=end).map(kept));
+    if !joined {
+        let cap = round_cap(points[last], left[end]);
+        marks.extend(cap.iter().map(|_| false));
+        outline.extend(cap);
+    }
+    outline.extend(right.iter().rev());
+    marks.extend((0..=end).rev().map(kept));
+    if !joined {
+        let cap = round_cap(points[first], right[0]);
+        marks.extend(cap.iter().map(|_| false));
+        outline.extend(cap);
+        begin_mid_side(&mut outline, &mut marks, 0, left.len());
+    }
+    (outline, marks)
+}
+
+/// Whether the side point `at`, of the run `side`, is where a side **meets a round end**:
+/// the first of the run when its start is round, the last when its finish is. Such a
+/// point is marked as a corner is — kept when the outline is simplified for the zoom, and
+/// gone straight through rather than rounded off (`render/path_data.rs` ›
+/// `simplify_keeping`, `smooth_closed_corners_at`).
+///
+/// A point that is not a corner is rounded off by as much as its neighbours are far, and
+/// once a straight side has been simplified the neighbour of its last point is half the
+/// stroke away. The rounding then began there: the line drew in towards its end over all
+/// of that run — a sixth of a unit a side on a line 3.8 wide, measured on the canvas —
+/// and a line of one width was not one. Gone straight through, a side is the side to its
+/// last sample, and only the round end itself is smoothed.
+fn meets_round_end(
+    at: usize,
+    side: &std::ops::Range<usize>,
+    round_start: bool,
+    round_finish: bool,
+) -> bool {
+    (round_start && at == side.start) || (round_finish && at + 1 == side.end)
+}
+
+/// Turns a closed outline round so that it **begins half way along a side** — the run of
+/// `side` points from `from` — and not beside a round end.
+///
+/// Where an outline begins is the one place its path is not smoothed: the path is moved
+/// to its first point and closed back to it with a straight step
+/// (`render/path_data.rs` › `smooth_closed_corners_at`). Half way along a side that is a
+/// point among points nearly in line with it, and nothing shows. Beside a round end it
+/// is where the line turns right round, on an outline simplified to a handful of points
+/// for the zoom: the end came out with one flat side. The same points in the same order,
+/// begun somewhere else.
+fn begin_mid_side(outline: &mut [[f64; 2]], marks: &mut [bool], from: usize, side: usize) {
+    let by = from + side / 2;
+    if by < outline.len() {
+        outline.rotate_left(by);
+        marks.rotate_left(by);
+    }
 }
 
 /// The samples a stroke had **past its ends** before it was cut there: the ones before
@@ -276,8 +493,52 @@ pub fn stroke_outline_cut(
     thinning: f64,
     beyond: Beyond<'_>,
 ) -> (Vec<[f64; 2]>, Vec<bool>) {
+    outline_cut(points, size, thinning, beyond, None)
+}
+
+/// The pressures of the whole stroke's samples about a cut piece: the piece's own, less
+/// the ones of the points a cut made, with the ones from beyond in their places — as the
+/// samples themselves are put together. A sample from beyond that came with no pressure
+/// is given the one the piece has at that end, which the cut worked out from it.
+fn whole_pressures(pressed: Pressed<'_>, beyond: Beyond<'_>, lead: bool, trail: bool) -> Vec<f64> {
+    let own = pressed.own;
+    let past = |stored: &[f64], samples: &[[f64; 2]], at_end: f64| -> Vec<f64> {
+        if stored.len() == samples.len() {
+            stored.to_vec()
+        } else {
+            vec![at_end; samples.len()]
+        }
+    };
+    let mut whole = past(pressed.before, beyond.before, own[0]);
+    whole.extend(&own[usize::from(lead)..own.len() - usize::from(trail)]);
+    whole.extend(past(pressed.after, beyond.after, own[own.len() - 1]));
+    whole
+}
+
+/// [`stroke_outline_cut`], and — with `pressed`, one pressure for each point — the same
+/// for a stroke that carries its own width ([`stroke_outline_of`]): its sides as wide as
+/// the pen pressed, and an end no cut made closed by a round one.
+fn outline_cut(
+    points: &[[f64; 2]],
+    size: f64,
+    thinning: f64,
+    beyond: Beyond<'_>,
+    pressed: Option<Pressed<'_>>,
+) -> (Vec<[f64; 2]>, Vec<bool>) {
+    let pressed = pressed.filter(|pressed| pressed.own.len() == points.len());
     if beyond.is_none() || points.len() < 2 {
-        return stroke_outline_corners(points, size, thinning);
+        return match pressed {
+            Some(pressed) => stroke_outline_of(
+                Ink {
+                    points,
+                    beyond: Beyond::NONE,
+                    pressed,
+                },
+                size,
+                thinning,
+            ),
+            None => stroke_outline_corners(points, size, thinning),
+        };
     }
     let (lead, trail) = (!beyond.before.is_empty(), !beyond.after.is_empty());
     // The whole stroke's samples about here: the cut made the piece's end, not the pen.
@@ -289,8 +550,9 @@ pub fn stroke_outline_cut(
         .chain(beyond.after)
         .copied()
         .collect();
+    let pressures = pressed.map(|pressed| whole_pressures(pressed, beyond, lead, trail));
     let turns = corners(&samples);
-    let (left, right, of) = sides(&samples, size, thinning, false);
+    let (left, right, of) = sides(&samples, size, thinning, false, pressures.as_deref());
     let slot = |sample: usize| of.iter().position(|&at| at == sample);
     // The cut at `at`, in the step from sample `step` to the next.
     let end_at = |step: usize, at: [f64; 2], outward: f64| -> Option<(CutEnd, usize, usize, f64)> {
@@ -318,7 +580,7 @@ pub fn stroke_outline_cut(
     let mut start = None;
     if lead {
         let Some((end, _, to, share)) = end_at(beyond.before.len() - 1, points[0], -1.0) else {
-            return stroke_outline_corners(points, size, thinning);
+            return outline_cut(points, size, thinning, Beyond::NONE, pressed);
         };
         first = if share >= 1.0 - ON_A_SAMPLE {
             to + 1
@@ -331,7 +593,7 @@ pub fn stroke_outline_cut(
     if trail {
         let step = beyond.before.len() + own.len() - 1;
         let Some((end, from, _, share)) = end_at(step, points[points.len() - 1], 1.0) else {
-            return stroke_outline_corners(points, size, thinning);
+            return outline_cut(points, size, thinning, Beyond::NONE, pressed);
         };
         past = if share <= ON_A_SAMPLE { from } else { from + 1 };
         finish = Some(end);
@@ -343,12 +605,19 @@ pub fn stroke_outline_cut(
         outline.push(place);
         marks.push(corner);
     };
+    // An end no cut made, of a stroke that carries its width, is a round one
+    // ([`stroke_outline_of`]): the sample it is round, and that sample's two places.
+    let round = |at: Option<usize>| at.filter(|_| pressures.is_some());
+    // And where a side meets a round end is kept, as a corner is ([`meets_round_end`]).
+    let pressed = pressures.is_some();
+    let (round_start, round_finish) = (pressed && start.is_none(), pressed && finish.is_none());
+    let met = |at: usize| meets_round_end(at, &kept, round_start, round_finish);
     // Down one side, round the far end, back up the other, round the near end.
     if let Some(end) = &start {
         put(&mut outline, end.left, true);
     }
     for at in kept.clone() {
-        put(&mut outline, left[at], turns[of[at]]);
+        put(&mut outline, left[at], turns[of[at]] || met(at));
     }
     if let Some(end) = &finish {
         put(&mut outline, end.left, true);
@@ -356,18 +625,33 @@ pub fn stroke_outline_cut(
             put(&mut outline, place, true);
         }
         put(&mut outline, end.right, true);
+    } else if let Some(at) = round(kept.clone().next_back()) {
+        for place in round_cap(samples[of[at]], left[at]) {
+            put(&mut outline, place, false);
+        }
     }
-    for at in kept.rev() {
-        put(&mut outline, right[at], turns[of[at]]);
+    for at in kept.clone().rev() {
+        put(&mut outline, right[at], turns[of[at]] || met(at));
     }
     if let Some(end) = &start {
         put(&mut outline, end.right, true);
         for place in cut_cap(end.centre, end.right, end.out) {
             put(&mut outline, place, true);
         }
+    } else if let Some(at) = round(kept.clone().next()) {
+        for place in round_cap(samples[of[at]], right[at]) {
+            put(&mut outline, place, false);
+        }
     }
     if outline.len() < 3 {
         return (Vec::new(), Vec::new());
+    }
+    // A stroke that carries its width has a round end wherever no cut made one, and is
+    // not begun beside it ([`begin_mid_side`]). One whose width is worked out begins
+    // where it always did.
+    if pressures.is_some() && !(start.is_some() && finish.is_some()) {
+        let side = kept.len();
+        begin_mid_side(&mut outline, &mut marks, usize::from(start.is_some()), side);
     }
     (outline, marks)
 }

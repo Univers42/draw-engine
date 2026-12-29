@@ -592,6 +592,7 @@ fn a_scratched_thing_does_not_travel_and_stands_in_its_place() {
     let coming = draw_engine::Reveal {
         progress: 0.4,
         kind: EnterKind::Scratch,
+        ..draw_engine::Reveal::BLANK
     };
     assert_eq!(
         placed(&stone, None, Some(coming), None),
@@ -620,6 +621,7 @@ fn a_group_is_uncovered_over_the_box_of_all_of_it() {
                     Reveal {
                         progress: 0.5,
                         kind: EnterKind::Scratch,
+                        ..Reveal::BLANK
                     },
                 )
             })
@@ -647,6 +649,7 @@ fn a_group_is_uncovered_over_the_box_of_all_of_it() {
         Reveal {
             progress: 0.5,
             kind: EnterKind::Draw,
+            ..Reveal::BLANK
         },
     );
     let boxes = scratch_boxes(scene.iter(), &reveal);

@@ -1,6 +1,7 @@
 pub mod binding;
 pub mod bucket_fill;
 pub mod clip;
+pub mod draw_plan;
 pub mod elbow;
 pub mod element;
 pub mod embed;

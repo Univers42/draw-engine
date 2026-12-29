@@ -56,9 +56,21 @@ fn lacks_picture(copy: &DrawElement, existing: &DrawElement) -> bool {
 /// An image's picture never changes once it has one, so peers send it once and leave it
 /// off every later edit of the same image: moving a photo is then a few hundred bytes
 /// rather than megabytes, every time. The copy without it keeps the one here.
+///
+/// **Its plan too** (`scene/draw_plan.rs`). That is read off the picture, which does not
+/// change, so a copy that has none — an edit made before the plan was read, or an undo
+/// of one — has not taken it away: it keeps the plan this scene has.
 pub(super) fn inherit_picture(copy: &mut DrawElement, existing: &DrawElement) {
     if lacks_picture(copy, existing) {
         copy.data_url = existing.data_url.clone();
+    }
+    if copy.kind == DrawElementType::Image
+        && !copy.is_deleted
+        && copy.draw_plan.is_none()
+        && existing.draw_plan.is_some()
+        && (copy.data_url.is_none() || copy.data_url == existing.data_url)
+    {
+        copy.draw_plan.clone_from(&existing.draw_plan);
     }
 }
 

@@ -48,7 +48,11 @@ fn entering(mut element: DrawElement, kind: EnterKind) -> DrawElement {
 }
 
 fn coming_in(kind: EnterKind, progress: f64) -> Option<Reveal> {
-    Some(Reveal { progress, kind })
+    Some(Reveal {
+        progress,
+        kind,
+        ..Reveal::BLANK
+    })
 }
 
 fn assert_matrix(got: [f64; 6], want: [f64; 6], why: &str) {

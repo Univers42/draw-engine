@@ -295,6 +295,11 @@ fn clip_to_disc(p: Point, q: Point, centre: Point, radius: f64) -> Option<(f64, 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PathPiece {
     pub points: Vec<Point>,
+    /// How hard the pen pressed at each point, for a freehand stroke that carries its own
+    /// width (`DrawElement::pressures`): one for each point, or empty. A piece cut from
+    /// this one has its own in step with its points — at a new end, the pressure that far
+    /// between the two samples the cut fell between ([`split_ranges`]).
+    pub pressures: Vec<f64>,
     /// Drawn as the Catmull-Rom curve through the points rather than straight between
     /// them — a line or arrow with round edges.
     pub smooth: bool,
@@ -312,11 +317,23 @@ impl PathPiece {
     pub fn whole(points: Vec<Point>, smooth: bool, closed: bool) -> Self {
         Self {
             points,
+            pressures: Vec::new(),
             smooth,
             closed,
             has_start: true,
             has_end: true,
         }
+    }
+
+    /// This path with how hard the pen pressed at each of its points. Taken only when
+    /// there is one for each point and the path runs straight between them — a curve is
+    /// cut along chords that are not its points, and nothing that curves is pressed.
+    #[must_use]
+    pub fn pressed(mut self, pressures: &[f64]) -> Self {
+        if !self.smooth && pressures.len() == self.points.len() {
+            self.pressures = pressures.to_vec();
+        }
+        self
     }
 
     /// `[min_x, min_y, max_x, max_y]` of the path as drawn: a curve bulges past its own
@@ -613,21 +630,41 @@ pub fn point_at(flat: &[Point], position: f64) -> Point {
     }
 }
 
-/// The points of one piece: the two ends of `range`, and between them the path's own
-/// points that fall inside it.
+/// The pressure at a position along a path that has one for each of its points: a
+/// point's own on that point, and between two points that far between theirs, to a
+/// thousandth — finer than any pen tells.
+pub fn pressure_at(pressures: &[f64], position: f64) -> f64 {
+    let last = pressures.len() - 1;
+    let index = (position.floor().max(0.0) as usize).min(last.saturating_sub(1));
+    let t = position - index as f64;
+    let (from, to) = (pressures[index], pressures[(index + 1).min(last)]);
+    if t <= SAME_PLACE {
+        from
+    } else if t >= 1.0 - SAME_PLACE {
+        to
+    } else {
+        ((from + (to - from) * t) * 1000.0).round() / 1000.0
+    }
+}
+
+/// One piece of a path, sampled: the two ends of `range` (`at`, by their position along
+/// the chords), and between them the path's own points that fall inside it (`own`, by
+/// which point). Asked once for where the piece's points are and once for how hard each
+/// was pressed, so the two lists cannot fall out of step.
 ///
 /// On a curve, a point closer than half a span to a new end is left out. The curve through
 /// a run of points bends by how far apart they are, and a point crowding an end pulls the
 /// curve into a hook there; spans of even length keep the piece on the curve it was cut
 /// from.
-fn points_within(
-    flat: &[Point],
+fn sampled_within<T>(
     chords: usize,
     range: Range,
     ends_are_cuts: (bool, bool),
-) -> Vec<Point> {
+    at: impl Fn(f64) -> T,
+    own: impl Fn(usize) -> T,
+) -> Vec<T> {
     let (from, to) = range;
-    let mut points = vec![point_at(flat, from)];
+    let mut points = vec![at(from)];
     let clear = if chords > 1 {
         chords as f64 / 2.0
     } else {
@@ -644,9 +681,9 @@ fn points_within(
         if near_start || near_end {
             continue;
         }
-        points.push(flat[vertex * chords]);
+        points.push(own(vertex));
     }
-    points.push(point_at(flat, to));
+    points.push(at(to));
     points
 }
 
@@ -663,10 +700,27 @@ pub fn split_ranges(piece: &PathPiece, ranges: &[Range], min_len: f64) -> Vec<Pa
     let end = (flat.len() - 1) as f64;
     let at_start = |range: &Range| range.0 <= SAME_PLACE;
     let at_end = |range: &Range| range.1 >= end - SAME_PLACE;
+    // One pressure for each point of the path as it is walked: a path of straight steps.
+    let pressed = (chords == 1 && piece.pressures.len() == flat.len()).then_some(&piece.pressures);
     let build = |range: &Range| {
         let cuts = (!at_start(range), !at_end(range));
         PathPiece {
-            points: points_within(&flat, chords, *range, cuts),
+            points: sampled_within(
+                chords,
+                *range,
+                cuts,
+                |position| point_at(&flat, position),
+                |vertex| flat[vertex * chords],
+            ),
+            pressures: pressed.map_or_else(Vec::new, |pressures| {
+                sampled_within(
+                    chords,
+                    *range,
+                    cuts,
+                    |position| pressure_at(pressures, position),
+                    |vertex| pressures[vertex],
+                )
+            }),
             smooth: piece.smooth,
             closed: false,
             has_start: piece.has_start && at_start(range),
@@ -683,6 +737,7 @@ pub fn split_ranges(piece: &PathPiece, ranges: &[Range], min_len: f64) -> Vec<Pa
             if let Some(tail) = pieces.last_mut() {
                 // The seam is one place: the loop's last point and its first.
                 tail.points.extend(head.points.into_iter().skip(1));
+                tail.pressures.extend(head.pressures.into_iter().skip(1));
             }
         }
     }

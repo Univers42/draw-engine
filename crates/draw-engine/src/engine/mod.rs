@@ -35,6 +35,7 @@ mod multi_linear;
 mod pan_session;
 mod paste_text;
 mod peers;
+mod picture_plan;
 mod playback;
 mod point_edit;
 mod pointer;
@@ -59,6 +60,7 @@ pub use flipbook::{OnionGhost, CEL_GAP, CEL_HOLD_MS, ONION_OPACITY};
 pub use flowchart::LinkDirection;
 pub use frame::{NoopPainter, PaintView, Painter, PeerMark};
 pub use hover::HoverCursor;
+pub use picture_plan::{PictureDraws, PlanRefusal};
 pub use playback::{EnterFacts, SceneFacts, ScenePlan};
 pub use rig::{
     ActPatch, JointFacts, JointMark, JointPlaced, PosedSelection, RigFacts, Shared, ACT_GAP_MS,
@@ -342,6 +344,9 @@ pub struct DrawEngine {
     onion_skin: bool,
     /// Alt, as of the last pointer move. See `set_alt_held`.
     alt_held: bool,
+    /// How hard the pointer is pressing, as of the event about to be reported: the
+    /// platform's `PointerEvent.pressure`. See `set_pointer_pressure`.
+    pointer_pressure: f64,
     /// Ctrl/Cmd, as of the last press or move: while held, an arrow end binds to nothing,
     /// as in Excalidraw (`App.tsx@1118751f:5754-5762`). See `set_ctrl_held`.
     ctrl_held: bool,
@@ -490,6 +495,7 @@ impl DrawEngine {
             arrivals: HashMap::new(),
             onion_skin: false,
             alt_held: false,
+            pointer_pressure: pointer::NO_PRESSURE,
             ctrl_held: false,
             history: SnapshotHistory::new(stamp::HistoryEntry::default(), |entry| entry.seq, 200),
             history_seq: 0,

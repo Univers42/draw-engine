@@ -214,6 +214,48 @@ fn linear_body_svg(element: &DrawElement, palette: &ExportPalette<'_>) -> String
     format!("{shaft}{heads}")
 }
 
+/// The zoom the outline of a stroke that carries its own width is written for: four
+/// times, so a file opened large still shows a round end as round. A line of one width
+/// needs none — the reader strokes it at whatever size it is shown.
+///
+/// ponytail: an outline is simplified to a third of a pixel at the zoom it is built for
+/// (`render/path_data.rs`), so this one strays up to a twelfth of a unit from the true
+/// one, and shows facets on its round ends past about 800%. A larger number here is a
+/// larger file for every stroke.
+const PRESSED_STROKE_DETAIL: f64 = 4.0;
+
+/// The ink of a freehand stroke that carries its own width (`DrawElement::pressed`), as
+/// the filled outline the canvas paints (`path_data::freehand_path_data_of`): as wide at
+/// each point as the pen pressed there, with round ends. `None` for a stroke whose width
+/// is worked out, which is written as it always was.
+fn pressed_stroke_svg(
+    element: &DrawElement,
+    rect: &crate::scene::geometry::Rect,
+    palette: &ExportPalette<'_>,
+) -> Option<String> {
+    element.pressed()?;
+    let unit = crate::text::layout::unit_of(element);
+    let outline = crate::render::path_data::freehand_path_data_of(
+        crate::scene::rig::ink_of(element),
+        element.stroke_width,
+        unit,
+        PRESSED_STROKE_DETAIL / unit,
+    )?;
+    // The outline is the stroke's at 100%, as the painter's is: scaled back here.
+    let scale = if unit == 1.0 {
+        String::new()
+    } else {
+        format!(" scale({unit})")
+    };
+    Some(format!(
+        "<path d=\"{outline}\" transform=\"translate({} {}){scale}\" fill=\"{}\" stroke=\"none\" opacity=\"{}\"/>",
+        rect.x,
+        rect.y,
+        palette.color(&element.stroke_color),
+        element.opacity / 100.0
+    ))
+}
+
 fn element_svg<'a>(
     element: &DrawElement,
     lookup: impl Fn(&str) -> Option<&'a DrawElement>,
@@ -294,6 +336,12 @@ fn element_svg<'a>(
             } else {
                 String::new()
             };
+            // A stroke that carries its own width is not a line of one width, and a
+            // `<polyline>` can be nothing else: its ink is written as the outline the
+            // canvas fills.
+            if let Some(ink) = pressed_stroke_svg(element, &rect, palette) {
+                return format!("{fill}{ink}");
+            }
             format!(
                 "{fill}<polyline points=\"{pts}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"round\" stroke-linecap=\"round\" opacity=\"{}\"/>",
                 palette.color(&element.stroke_color),

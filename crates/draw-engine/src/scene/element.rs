@@ -246,6 +246,44 @@ where
     Ok(value.as_f64().filter(|value| LINE_HEIGHTS.contains(value)))
 }
 
+/// A stroke's `pressures` as they come in: each from 0 to 1, one that is no number read
+/// as the middle — the oracle's `isFiniteNumber(pressure) ? pressure : 0.5`
+/// (`packages/excalidraw/data/restore.ts@1118751f:209-212`) — and an empty list, which
+/// is what the oracle writes for a stroke that has none, read as none. Anything that is
+/// not a list is dropped rather than refusing the document, as an unreadable font is.
+fn stored_pressures<'de, D>(deserializer: D) -> Result<Option<Vec<f64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_array()
+        .filter(|pressures| !pressures.is_empty())
+        .map(|pressures| {
+            pressures
+                .iter()
+                .map(|pressure| {
+                    crate::freehand::clean_pressure(pressure.as_f64().unwrap_or(f64::NAN))
+                })
+                .collect()
+        }))
+}
+
+/// Drops, on the way in, pressures that cannot be read: on anything that is not a
+/// freehand stroke, and on a stroke that does not have one for each of its points. A
+/// document may say anything; what the engine holds is either a stroke with a pressure
+/// for every point or one with none, so nothing downstream has to ask. Idempotent, and
+/// an element with no pressures — nearly every one — is untouched.
+pub fn normalize_pressures(element: &mut DrawElement) {
+    let Some(pressures) = element.pressures.as_ref() else {
+        return;
+    };
+    let points = element.points.as_ref().map_or(0, Vec::len);
+    if element.kind != DrawElementType::Freedraw || pressures.len() != points {
+        element.pressures = None;
+    }
+}
+
 /// The family to draw with, or `None` for the system stack every text used before
 /// families existed.
 ///
@@ -358,6 +396,38 @@ pub struct DrawElement {
     pub seed: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub points: Option<Vec<[f64; 2]>>,
+    /// Only a freehand stroke's: how hard the pen pressed at each of its points, from 0 to
+    /// 1 — Excalidraw's `pressures` (`packages/element/src/types.ts@1118751f:434`). With
+    /// one for every point the stroke **carries its own width**: it is as wide at each
+    /// point as the pen pressed there, with round ends (`freehand.rs` ›
+    /// `stroke_outline_of`), and one whose pressures are all one number is a line of one
+    /// width. Read it through [`Self::pressed`].
+    ///
+    /// `None` — every stroke a mouse draws, and every stroke saved before this existed —
+    /// is a stroke whose width is worked out from the speed of the hand, exactly as
+    /// before. The oracle writes an empty list for that; here it is not written at all,
+    /// and an empty one read is `None`.
+    ///
+    /// **Whatever changes how many points a stroke has, or their order, has to do the same
+    /// to these** — a cut, a piece, a point taken out. A list of another length is not
+    /// read at all, so the worst a slip does is draw the stroke as a mouse's.
+    #[serde(
+        default,
+        deserialize_with = "stored_pressures",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pressures: Option<Vec<f64>>,
+    /// Excalidraw's `simulatePressure` (`types.ts@1118751f:435`): `true` says the width
+    /// is worked out and the pressures, if there are any, are not read
+    /// (`packages/element/src/shape.ts@1118751f:1228-1234`). `None` reads as the oracle's
+    /// `false` — the stored pressures are the width — and is what the engine writes: it
+    /// stores pressures only for a stroke that is read from them.
+    ///
+    /// `Some(true)` beside pressures is a stroke **still being drawn** whose device has
+    /// not yet shown that it reads pressure (`engine/pointer.rs` › `begin_freedraw`); a
+    /// finished stroke never has both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simulate_pressure: Option<bool>,
     /// Only a line's: closes on its first point and paints as a filled shape rather than
     /// an open stroke — Excalidraw's `ExcalidrawLineElement.polygon`
     /// (`packages/element/src/types.ts@1118751f:382`).
@@ -511,6 +581,11 @@ pub struct DrawElement {
     /// element before it — and on every element saved before playback existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enter: Option<crate::scene::playback::Entrance>,
+    /// That this element does not stay to the end, and how long it does stay once it has
+    /// arrived (`scene/playback.rs` › `Leave`). `None` on everything nobody told to
+    /// leave, which stays. Like its entrance, read only while its scene is played.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leave: Option<crate::scene::playback::Leave>,
     /// A frame's timing as a scene: how long it stays once drawn, and how it gives way to
     /// the next. `None` on everything else, and on a frame nobody has timed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -549,6 +624,18 @@ pub struct DrawElement {
     /// cost is scene size, and the swap is mechanical when a blob endpoint exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_url: Option<String>,
+    /// The strokes a pen would draw this picture with, read off its pixels
+    /// (`scene/draw_plan.rs`): what `Enter: Draw` uncovers it along while its scene is
+    /// played. `None` on a picture nobody has asked to be drawn in, on one whose plan has
+    /// not been read yet — which is scribbled in meanwhile — and on everything that is
+    /// not a picture. Like an entrance, nothing at rest reads it. `drawPlan` on the wire,
+    /// where anything that is not a plan reads as none.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::scene::draw_plan::stored"
+    )]
+    pub draw_plan: Option<std::sync::Arc<crate::scene::draw_plan::DrawPlan>>,
     /// The page an embed frames.
     ///
     /// The **resolved** embed URL, not the one that was pasted: a YouTube watch page in
@@ -649,6 +736,19 @@ impl DrawElement {
         next
     }
 
+    /// How hard the pen pressed at each of this stroke's points, when its width is read
+    /// from that ([`Self::pressures`]): a freehand stroke with one pressure for every
+    /// point, not told to work its width out. `None` for every other element, which is
+    /// drawn exactly as it was before a stroke could carry its width.
+    pub fn pressed(&self) -> Option<&[f64]> {
+        if self.kind != DrawElementType::Freedraw || self.simulate_pressure == Some(true) {
+            return None;
+        }
+        let pressures = self.pressures.as_deref()?;
+        let points = self.points.as_deref()?;
+        (points.len() >= 2 && pressures.len() == points.len()).then_some(pressures)
+    }
+
     /// See [`Self::polygon`].
     pub fn is_polygon(&self) -> bool {
         self.polygon.unwrap_or(false)
@@ -727,6 +827,8 @@ pub fn create_element(
         corner_radius: None,
         seed: rand_int(),
         points: None,
+        pressures: None,
+        simulate_pressure: None,
         polygon: None,
         start_binding: None,
         end_binding: None,
@@ -758,6 +860,7 @@ pub fn create_element(
         name: None,
         path_step: None,
         enter: None,
+        leave: None,
         scene: None,
         motion: None,
         joint: None,
@@ -765,6 +868,7 @@ pub fn create_element(
         acts_every: None,
         cut: None,
         data_url: None,
+        draw_plan: None,
         embed_url: None,
         locked: None,
         base_height: None,

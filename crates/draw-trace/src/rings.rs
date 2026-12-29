@@ -237,7 +237,7 @@ fn perpendicular(p: Pt, a: Pt, b: Pt) -> f64 {
 /// ponytail: a second RDP beside draw-engine's `simplify_path` — this crate cannot link
 /// the engine without shipping it in the trace WASM. One shared geometry crate if a third
 /// copy is ever needed.
-fn simplify(ring: &[Pt], tolerance: f64) -> Vec<Pt> {
+pub(crate) fn simplify(ring: &[Pt], tolerance: f64) -> Vec<Pt> {
     let n = ring.len();
     if n <= 3 {
         return ring.to_vec();

@@ -1,5 +1,11 @@
 //! Vectorizing an image already on the board: its trace, put where the image is.
 //!
+//! Three ways: every traced region as a filled shape ([`DrawEngine::vectorize_to_shapes`]),
+//! the trace as one picture ([`DrawEngine::vectorize_to_picture`]), or — from the
+//! picture's line plan rather than its regions — **drawn lines**
+//! ([`DrawEngine::vectorize_to_lines`]): each mark a freehand stroke of the board's own,
+//! as wide at each point as the mark was, over each colour area as a closed filled shape.
+//!
 //! The trace itself is made elsewhere — by `draw-trace`, in a Web Worker, from the
 //! image's pixels — and arrives here as fractions of the traced picture. What is left
 //! is everything that depends on the board: where those pixels are drawn (the image's
@@ -13,7 +19,9 @@ use std::collections::HashSet;
 use serde::Deserialize;
 
 use crate::engine::DrawEngine;
+use crate::freehand::{pressure_for_radius, THINNING};
 use crate::scene::binding::release_bindings_to_removed;
+use crate::scene::draw_plan::{TraceLines, TracedStroke};
 use crate::scene::element::rand_int;
 use crate::scene::geometry::{mirror_signs, rotation_center};
 use crate::scene::{
@@ -246,6 +254,185 @@ impl DrawEngine {
         }
         self.commit_trace(&image.id, &ids, options.keep_original);
         Ok(ids)
+    }
+
+    /// Replaces an image with its **drawn lines**: what its line plan found in it
+    /// (`scene/draw_plan.rs` › `TraceLines`), as things of the board's own.
+    ///
+    /// - Each mark is a **freehand stroke** along its middle, as wide at each point as
+    ///   the mark was measured there: its `strokeWidth` is the widest it gets, and its
+    ///   `pressures` say the rest (`freehand.rs` › `pressure_for_radius`). So it has
+    ///   round ends and no taper, a joint can be put on it and the eraser cuts it.
+    /// - Each colour area is a **closed filled shape**, as a traced region is
+    ///   ([`Self::trace_line`]).
+    /// - They are stacked **object by object, in the plan's order**, each object's areas
+    ///   under its lines — so drawn in a scene, the picture is drawn a thing at a time,
+    ///   each thing's colour first and its lines over it. Colour first because the stack
+    ///   is the order things are drawn in, and a colour laid after its line would cover
+    ///   it.
+    /// - What the picture is **drawn on**, when the plan says that is not white paper —
+    ///   a dark board, a coloured tile — is one more closed filled shape under all of
+    ///   them ([`TraceLines::ground`]).
+    /// - All of it is one new group, directly above the image, selected; one step.
+    ///
+    /// Returns the new elements' ids in paint order.
+    pub fn vectorize_to_lines(
+        &mut self,
+        image_id: &str,
+        lines: &TraceLines,
+        options: VectorizeOptions,
+    ) -> Result<Vec<String>, VectorizeRefusal> {
+        let image = self.vectorizable(image_id)?;
+        let limits = options.limits;
+        let shapes = lines.stroke_lengths.len()
+            + lines.area_lengths.len()
+            + usize::from(!lines.ground.is_empty());
+        if shapes > limits.max_trace_shapes {
+            return Err(VectorizeRefusal::TooManyShapes);
+        }
+        if !lines.well_formed() {
+            return Err(VectorizeRefusal::Malformed);
+        }
+        let mapping = ImageMapping::new(&image);
+        // A width of the picture as it was read, in units of the board: what a mark's
+        // half-width is a fraction of. The mean of the two ways the box may have been
+        // pulled, so a line is as wide as it looked whichever way that was.
+        let unit = (image.width * image.height).abs().sqrt() * lines.aspect.sqrt();
+        let mut group_ids = image.group_ids.clone();
+        if group_ids.len() < limits.max_group_depth {
+            group_ids.insert(0, new_element_id());
+        }
+        let mut made: Vec<DrawElement> = Vec::new();
+        for (strokes, areas) in lines.objects() {
+            for area in areas {
+                if let Some(points) = board_ring(
+                    area.ring.as_flattened(),
+                    &mapping,
+                    limits.max_points_per_element,
+                ) {
+                    made.push(self.trace_line(&points, area.rgb, &image, &group_ids));
+                }
+            }
+            for stroke in strokes {
+                made.extend(self.traced_stroke(
+                    &stroke,
+                    &mapping,
+                    unit,
+                    &image,
+                    &group_ids,
+                    limits.max_points_per_element,
+                ));
+            }
+        }
+        if made.is_empty() {
+            return Err(VectorizeRefusal::Empty);
+        }
+        // What the picture is drawn on, when that is not the board's own white, goes
+        // under everything drawn on it: white chalk without its board is white on white.
+        // It is no mark, so a picture that is nothing else is still nothing.
+        if let Some(points) = lines.ground().and_then(|ground| {
+            board_ring(
+                ground.ring.as_flattened(),
+                &mapping,
+                limits.max_points_per_element,
+            )
+            .map(|points| (points, ground.rgb))
+        }) {
+            made.insert(0, self.trace_line(&points.0, points.1, &image, &group_ids));
+        }
+        self.check_room(made.len(), options)?;
+
+        let ids: Vec<String> = made.iter().map(|element| element.id.clone()).collect();
+        for element in made {
+            self.scene.put(element);
+        }
+        self.commit_trace(&image.id, &ids, options.keep_original);
+        Ok(ids)
+    }
+
+    /// One mark of a picture as a freehand stroke that carries its own width — `None`
+    /// for a mark with no point to it.
+    fn traced_stroke(
+        &self,
+        stroke: &TracedStroke<'_>,
+        mapping: &ImageMapping,
+        unit: f64,
+        image: &DrawElement,
+        group_ids: &[String],
+        max_points: usize,
+    ) -> Option<DrawElement> {
+        let mut points: Vec<Point> = Vec::with_capacity(stroke.points.len());
+        let mut halves: Vec<f64> = Vec::with_capacity(stroke.points.len());
+        for &[u, v, half] in stroke.points {
+            let at = mapping.map(u, v);
+            let half = half.max(0.0) * unit;
+            if points.last() == Some(&at) {
+                // Two samples on one spot: one point, as wide as the wider.
+                if let Some(last) = halves.last_mut() {
+                    *last = last.max(half);
+                }
+            } else {
+                points.push(at);
+                halves.push(half);
+            }
+        }
+        let first = *points.first()?;
+        if points.len() == 1 {
+            // A dot: two points half a unit apart, which is what a dot is to a stroke
+            // with round ends (`docs/reference/drawing.md`).
+            points.push(Point {
+                x: first.x + 0.5,
+                y: first.y,
+            });
+            halves.push(halves[0]);
+        }
+        if points.len() > max_points.max(2) {
+            // Every so-manieth point, its ends kept: a line this long is this finely
+            // sampled nowhere a person would see.
+            let step = points.len().div_ceil(max_points.max(2));
+            let last = points.len() - 1;
+            let keep = |index: &usize| index.is_multiple_of(step) || *index == last;
+            points = (0..=last).filter(keep).map(|index| points[index]).collect();
+            halves = (0..=last).filter(keep).map(|index| halves[index]).collect();
+        }
+        // As wide as the widest it gets; every other place is said by how hard the pen
+        // pressed there. Never under a hair, so a mark that measured as nothing is seen.
+        let width = round2((2.0 * halves.iter().copied().fold(0.0, f64::max)).max(0.2));
+        let pressures: Vec<f64> = halves
+            .iter()
+            .map(|half| (pressure_for_radius(width, *half, THINNING) * 1000.0).round() / 1000.0)
+            .collect();
+
+        let mut line = create_element(
+            DrawElementType::Freedraw,
+            Geometry {
+                x: first.x,
+                y: first.y,
+                width: 0.0,
+                height: 0.0,
+            },
+            default_element_style(),
+            self.now_ms,
+        );
+        line.points = Some(
+            points
+                .iter()
+                .map(|p| [round2(p.x - first.x), round2(p.y - first.y)])
+                .collect(),
+        );
+        let span = local_box(&line);
+        line.width = span.width;
+        line.height = span.height;
+        line.pressures = Some(pressures);
+        line.stroke_color = format!("#{:06x}", stroke.rgb);
+        line.background_color = "transparent".into();
+        line.stroke_width = width;
+        line.roughness = 0.0;
+        line.roundness = None;
+        line.opacity = image.opacity;
+        line.group_ids = group_ids.to_vec();
+        line.frame_id = image.frame_id.clone();
+        Some(line)
     }
 
     /// Replaces an image with its trace as one picture: an SVG in the same box, mirror

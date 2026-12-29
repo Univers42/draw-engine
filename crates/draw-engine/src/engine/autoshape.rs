@@ -28,6 +28,10 @@ impl DrawEngine {
         }
 
         let mut next = element.clone();
+        // How hard the pen pressed is a stroke's, one for each of its points: a shape has
+        // no such points, and a line's two are not the stroke's.
+        next.pressures = None;
+        next.simulate_pressure = None;
         // The stroke's own style carries over: someone who set a colour before drawing
         // meant it for whatever the stroke became.
         match shape {

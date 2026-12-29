@@ -7,6 +7,60 @@ use crate::scene::binding::{set_anchor, End};
 use crate::scene::{default_element_style, merge_style, DrawElement, DrawElementType, Geometry};
 use crate::selection::{hit_handle, selection_handles, HandleKind};
 
+/// What the platform reports for a pointer that is down and cannot tell how hard: a
+/// mouse, and a finger on most screens (Pointer Events, `pressure`).
+pub const NO_PRESSURE: f64 = 0.5;
+
+/// A pressure as it is written down: from 0 to 1, to a thousandth. A pen tells four
+/// thousand levels at most and the width cannot show a thousandth of itself; written as
+/// it comes — a 32-bit fraction in a 64-bit number — each would be seventeen digits in
+/// every file.
+pub(crate) fn recorded(pressure: f64) -> f64 {
+    (crate::freehand::clean_pressure(pressure) * 1000.0).round() / 1000.0
+}
+
+/// Adds to a stroke being drawn how hard the pointer pressed at the point just added:
+/// one pressure for each point, and never one without the other. Nothing for a stroke
+/// whose press began no record.
+///
+/// The first sample that differs from the press is what shows the device reads pressure
+/// at all, and from then on the stroke is drawn from the record (`begin_freedraw`).
+pub(crate) fn record_pressure(element: &mut DrawElement, pressure: f64) {
+    let points = element.points.as_ref().map_or(0, Vec::len);
+    let Some(pressures) = element.pressures.as_mut() else {
+        return;
+    };
+    // A move that reports nothing readable is pressed as the one before it.
+    let last = pressures.last().copied().unwrap_or(NO_PRESSURE);
+    let pressure = if pressure.is_finite() {
+        recorded(pressure)
+    } else {
+        last
+    };
+    pressures.resize(points.saturating_sub(1), last);
+    pressures.push(pressure);
+    if pressures.first().is_some_and(|first| *first != pressure) {
+        element.simulate_pressure = None;
+    }
+}
+
+/// Ends the record of a stroke's pressures at the release: kept when the device showed
+/// that it reads pressure, and dropped when every sample said the same — the stroke is
+/// then one a mouse drew, as the oracle drops the pressures of a simulated stroke
+/// (`pressures = newElement.simulatePressure ? [] : …`, `App.tsx@1118751f:11686-11688`).
+pub(crate) fn settle_pressures(element: &mut DrawElement) {
+    let read = element.simulate_pressure != Some(true)
+        && element
+            .pressures
+            .as_ref()
+            .zip(element.points.as_ref())
+            .is_some_and(|(pressures, points)| pressures.len() == points.len());
+    if !read {
+        element.pressures = None;
+    }
+    element.simulate_pressure = None;
+}
+
 impl DrawEngine {
     pub fn begin_pointer(&mut self, sx: f64, sy: f64, additive: bool, duplicate: bool) {
         // What the press selects is settled on the release, as the oracle captures at
@@ -283,6 +337,31 @@ impl DrawEngine {
         self.request_draw();
     }
 
+    /// How hard the pointer is pressing, for the pointer event about to be reported: the
+    /// platform's `PointerEvent.pressure`, as it came. The host forwards the number and
+    /// nothing else; what it means is read here ([`Self::pen_reading`]).
+    ///
+    /// Reported before the press and before each move, as Alt and Ctrl are
+    /// (`set_alt_held`), and read only by a freehand stroke.
+    pub fn set_pointer_pressure(&mut self, pressure: f64) {
+        self.pointer_pressure = pressure;
+    }
+
+    /// The pressure a press begins a stroke with, when the device gave one: a number
+    /// above nothing and other than a half.
+    ///
+    /// A half is what the platform reports for a pointer that cannot tell — a mouse, most
+    /// fingers — and is the oracle's own test: `const simulatePressure = event.pressure
+    /// === 0.5` (`App.tsx@1118751f:9910`). Nothing at all is the same answer from the
+    /// platforms that report a finger as 0: a pointer that is down and pressing on
+    /// nothing has not been measured, and read as a pressure it would be the thinnest
+    /// line there is.
+    fn pen_reading(&self) -> Option<f64> {
+        let pressure = self.pointer_pressure;
+        (pressure.is_finite() && pressure > 0.0 && pressure != NO_PRESSURE)
+            .then(|| recorded(pressure))
+    }
+
     fn begin_freedraw(&mut self, world: Point) {
         let style = merge_style(&default_element_style(), &self.next_style);
         let mut element = self.create_element_with_dynamic_size(
@@ -297,6 +376,21 @@ impl DrawEngine {
             self.now_ms,
         );
         element.points = Some(vec![[0.0, 0.0]]);
+        // A press with a pressure of its own begins a record of them, one for each
+        // point, as the oracle's does (`pressures: simulatePressure ? [] :
+        // [event.pressure]`, `App.tsx@1118751f:9937-9939`).
+        //
+        // Not yet read, though (`simulatePressure`): a device that reports one number
+        // for the whole stroke — a finger on most screens, which says 1 — has told
+        // nothing, and drawn from that the stroke would be a line of one width where a
+        // finger's has always thinned with its speed. The record is read from the first
+        // sample that differs (`record_pressure`), and a stroke that ends with none is a
+        // stroke a mouse drew (`end_freedraw`). The oracle reads any press that is not a
+        // half; that one departure is the only difference.
+        if let Some(pressure) = self.pen_reading() {
+            element.pressures = Some(vec![pressure]);
+            element.simulate_pressure = Some(true);
+        }
         let id = element.id.clone();
         self.scene.add(element);
         self.interaction = Some(Interaction::Freedraw { id, start: world });

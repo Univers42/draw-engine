@@ -322,10 +322,16 @@ impl DrawEngine {
                         // `packages/element/src/delta.ts@1118751f:1732-1781`) — so an
                         // `isDeleted` the delta never carried is left exactly as the
                         // live (tombstoned) element already has it.
-                    } else if !same_content(want, &now) {
-                        let version = now.version.max(want.version) + 1;
-                        self.scene.put(stamped((**want).clone(), version, clock));
-                        replayed.insert(id.clone());
+                    } else {
+                        // The picture's plan is not the step's to take away: it was
+                        // read off the picture since, and the picture is the same.
+                        let mut want = (**want).clone();
+                        super::clipboard::inherit_picture(&mut want, &now);
+                        if !same_content(&want, &now) {
+                            let version = now.version.max(want.version) + 1;
+                            self.scene.put(stamped(want, version, clock));
+                            replayed.insert(id.clone());
+                        }
                     }
                 }
                 (Some(want), None) => {

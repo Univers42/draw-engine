@@ -39,6 +39,7 @@ interface PanEngine {
   movePointer(x: number, y: number, shift: boolean, invert: boolean): void;
   setAltHeld(held: boolean): void;
   setCtrlHeld(held: boolean): void;
+  setPointerPressure(pressure: number): void;
   setTool(tool: string): void;
   getTool(): string;
   linearInProgress(): boolean;
@@ -58,16 +59,20 @@ interface Knobs {
 function stubEngine(
   hit: { id: string } | null = null,
   knobs: Knobs = {},
-): PanEngine & { calls: string[]; gesture: string[] } {
+): PanEngine & { calls: string[]; gesture: string[]; pressed: string[] } {
   const calls: string[] = [];
   // What a left-button gesture asked for, kept apart from `calls` so the right-button
   // cases above can go on comparing that list whole.
   const gesture: string[] = [];
+  // How hard the pointer pressed, and the press or move it was reported for, in the
+  // order the engine was told: a list of its own, for the same reason.
+  const pressed: string[] = [];
   let session = false;
   let suppressed = false;
   return {
     calls,
     gesture,
+    pressed,
     beginSecondaryPan(_sx, _sy, pointersDown) {
       calls.push(`beginSecondaryPan:${pointersDown}`);
       if (pointersDown > 1) return "declined";
@@ -97,13 +102,20 @@ function stubEngine(
     hitsSelectionBox: () => false,
     getSelection: () => [],
     selectElement: (id) => calls.push(`selectElement:${id}`),
-    beginPointer: () => void gesture.push("beginPointer"),
+    beginPointer: () => {
+      gesture.push("beginPointer");
+      pressed.push("press");
+    },
     endPointer: () => void gesture.push("endPointer"),
     hoverPointer: () => void gesture.push("hoverPointer"),
     endHover: () => {},
-    movePointer: () => void gesture.push("movePointer"),
+    movePointer: () => {
+      gesture.push("movePointer");
+      pressed.push("move");
+    },
     setAltHeld: () => {},
     setCtrlHeld: () => {},
+    setPointerPressure: (pressure) => void pressed.push(String(pressure)),
     setTool: () => {},
     getTool: () => "select",
     linearInProgress: () => false,
@@ -442,6 +454,24 @@ describe("a release the canvas never hears of", () => {
     fire("pointercancel", left({ pointerId: 9, buttons: 0 }));
     runFrames();
     assert.deepEqual(engine.gesture, ["beginPointer", "movePointer"], "still a drag");
+  });
+
+  it("tells the engine how hard the pen pressed, before the press and before each move", () => {
+    // The number as the platform gave it, and nothing made of it here: a mouse's half,
+    // a finger's one and a pen's reading all go through, and the engine says which is a
+    // reading. Before the call it belongs to, as Alt and Ctrl are, so the point a move
+    // adds to a stroke is pressed as that move was.
+    const engine = stubEngine();
+    const { fire } = bound(engine);
+    fire("pointerdown", left({ pressure: 0.25 }));
+    fire("pointermove", left({ button: -1, pressure: 0.5 }));
+    fire("pointermove", left({ button: -1, pressure: 0.75 }));
+    runFrames();
+    assert.deepEqual(
+      engine.pressed,
+      ["0.25", "press", "0.75", "move"],
+      "one step a frame, pressed as the last move of the frame was",
+    );
   });
 
   it("ends a right-button session the same way, and owes it no menu", () => {

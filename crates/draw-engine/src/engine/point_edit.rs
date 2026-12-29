@@ -348,6 +348,18 @@ impl DrawEngine {
         }
 
         element.points = Some(next);
+        // A stroke that carries its own width loses, with each point, how hard the pen
+        // pressed there: the two lists stay one for one.
+        if let Some(pressures) = element.pressures.take().filter(|all| all.len() == before) {
+            element.pressures = Some(
+                pressures
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(idx, _)| !point_indices.contains(idx))
+                    .map(|(_, pressure)| pressure)
+                    .collect(),
+            );
+        }
         crate::engine::multi_linear::reseat_points(&mut element);
         self.scene.put(bump_version(element, self.now_ms));
         self.apply_bindings();

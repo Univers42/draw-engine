@@ -14,8 +14,9 @@
 
 use draw_rough::ops::{Op, OpSet, OpSetKind};
 
+use crate::scene::draw_plan::{area_way, line_way, DrawOrder, DrawPlan};
 use crate::scene::motion::{element_matrix, mul, Moved, STILL};
-use crate::scene::playback::{EnterKind, Reveal};
+use crate::scene::playback::{EnterKind, Reveal, WipeFrom};
 use crate::scene::DrawElement;
 use crate::text::layout::unit_of;
 
@@ -111,8 +112,355 @@ pub fn scratch_marks(width: f64, height: f64, progress: f64) -> Vec<[[f64; 2]; 4
 /// its width outside the box of its points, and a sketched one strays a little further.
 pub const SCRATCH_MARGIN_UNITS: f64 = 6.0;
 
-/// The box each thing being scratched out is uncovered over, in the world, by id: what
-/// [`scratch_marks`] are laid across. Empty when `reveal` holds no scratch.
+/// Whether an entrance of `kind` has the thing whole from its first moment and **covered**,
+/// and uncovers it: by a scribble ([`scratch_marks`]) or by one hard edge ([`wipe_clip`]).
+/// What the painter clips, over the box [`scratch_boxes`] gives.
+pub fn uncovers(kind: EnterKind) -> bool {
+    matches!(
+        kind,
+        EnterKind::Scratch | EnterKind::Wipe | EnterKind::Scribble
+    )
+}
+
+// A picture drawn in. **A fresh design, 2026-12-29; no oracle.** A picture someone
+// brought in has no strokes to trace: it is whole from the first moment and covered, as
+// a scratched thing is, and uncovered by a **fat line** laid along the way a pen would
+// have drawn it — its plan, read off its pixels (`scene/draw_plan.rs`) — or, with no
+// plan, along a marker's scribble across its box. What is under the line is the picture
+// at full strength; nothing is ever at part strength but the little the plan missed,
+// which comes up at the very end. This is Doodly's draw path and VideoScribe's reveal
+// stroke, worked out instead of clicked in.
+
+/// How many rows of a scribble cross the longer side of a box.
+pub const SCRIBBLE_ROWS: f64 = 14.0;
+/// How wide the marker is, in rows: wider than one, so no hairline is left between two.
+pub const SCRIBBLE_WIDTH: f64 = 1.3;
+/// The slant of a scribble's rows, in radians: the marker's own ([`BRUSH_SLANT`]).
+const SCRIBBLE_SLANT: f64 = BRUSH_SLANT;
+/// The share of a picture's entrance its plan is drawn in; the rest lets what the plan
+/// missed come up.
+pub const PLAN_DRAWN_BY: f64 = 0.9;
+/// A turn sharper than this, in radians, leaves a notch between the two straight pieces
+/// of a fat line that a disc has to fill; a gentler one leaves less than shows.
+const ROUND_FROM: f64 = 0.2;
+
+/// What of a picture is uncovered at a moment of its being drawn in, in the picture's own
+/// box (`0, 0` its top-left corner, in its own units): everything the painter clips it to.
+///
+/// **Every piece winds the same way** — clockwise as a canvas sees it — so the pieces
+/// are one region under the non-zero rule however they overlap: wound against each other,
+/// two overlapping pieces cancel and leave a hole where both have been.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Uncovered {
+    /// The straight pieces of the fat lines drawn so far.
+    pub quads: Vec<[[f64; 2]; 4]>,
+    /// Their round ends and joints: centre and radius.
+    pub discs: Vec<[f64; 3]>,
+    /// The colour areas wholly laid in: their outlines.
+    pub areas: Vec<Vec<[f64; 2]>>,
+    /// The area being laid in now.
+    pub brushing: Option<Brushing>,
+    /// How strongly the whole of the picture shows, under and beyond what is uncovered:
+    /// 0 while its plan is being drawn, then up to 1 — what the plan missed coming up.
+    pub rest: f64,
+    /// Where the pen is: the end of the line being drawn, or of the marker's sweep.
+    /// `None` once there is nothing left to draw.
+    pub tip: Option<[f64; 2]>,
+}
+
+/// A colour area part-way through being laid in: the picture shows where **both** its
+/// outline and the marker's bands are.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Brushing {
+    pub outline: Vec<[f64; 2]>,
+    /// Where the marker has been across the area's box ([`brush_sweeps`]).
+    pub bands: Vec<[[f64; 2]; 4]>,
+}
+
+/// Twice the area of a ring, positive when it runs clockwise as a canvas sees it (its
+/// `y` downwards).
+fn winding(ring: &[[f64; 2]]) -> f64 {
+    let n = ring.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum()
+}
+
+impl Uncovered {
+    /// Lays a fat line along `points`, `half` to a side, round at its ends and at every
+    /// turn sharp enough to need it.
+    fn lay(&mut self, points: &[[f64; 2]], half: f64) {
+        let Some((&first, rest)) = points.split_first() else {
+            return;
+        };
+        self.discs.push([first[0], first[1], half]);
+        let mut before: Option<f64> = None;
+        let mut from = first;
+        for &to in rest {
+            let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+            let length = dx.hypot(dy);
+            if length <= f64::EPSILON {
+                continue;
+            }
+            // A quarter turn clockwise from the way it runs, so the four corners go
+            // round clockwise.
+            let (nx, ny) = (-dy / length * half, dx / length * half);
+            self.quads.push([
+                [from[0] - nx, from[1] - ny],
+                [to[0] - nx, to[1] - ny],
+                [to[0] + nx, to[1] + ny],
+                [from[0] + nx, from[1] + ny],
+            ]);
+            let heading = dy.atan2(dx);
+            if let Some(was) = before {
+                let turn = (heading - was + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
+                    - std::f64::consts::PI;
+                if turn.abs() > ROUND_FROM {
+                    self.discs.push([from[0], from[1], half]);
+                }
+            }
+            before = Some(heading);
+            from = to;
+        }
+        if before.is_some() {
+            self.discs.push([from[0], from[1], half]);
+        }
+        self.tip = Some(from);
+    }
+
+    fn area(&mut self, mut ring: Vec<[f64; 2]>) {
+        if winding(&ring) < 0.0 {
+            ring.reverse();
+        }
+        self.areas.push(ring);
+    }
+}
+
+/// The way a marker scribbles across a box `width` by `height`: back and forth in slanted
+/// rows a [`SCRIBBLE_ROWS`]th of its longer side apart, from the top row to the bottom,
+/// each row reaching past the box at both ends — and half the marker's width, which is
+/// [`SCRIBBLE_WIDTH`] rows, so that the last row leaves nothing covered. In the box's own
+/// coordinates.
+pub fn scribble_way(width: f64, height: f64) -> (Vec<[f64; 2]>, f64) {
+    if !(width > 0.0 && height > 0.0) {
+        return (Vec::new(), 0.0);
+    }
+    let gap = width.max(height) / SCRIBBLE_ROWS;
+    let (sin, cos) = SCRIBBLE_SLANT.sin_cos();
+    let (cx, cy) = (width / 2.0, height / 2.0);
+    // The box's reach along a row and across the rows, from its middle.
+    let along = (cx * cos).abs() + (cy * sin).abs();
+    let across = (cx * sin).abs() + (cy * cos).abs();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let rows = (2.0 * across / gap).ceil().max(1.0) as usize;
+    let at = |u: f64, v: f64| [cx + u * cos - v * sin, cy + u * sin + v * cos];
+    let mut way = Vec::with_capacity(2 * rows);
+    for row in 0..rows {
+        #[allow(clippy::cast_precision_loss)]
+        let v = -across + (row as f64 + 0.5) * gap;
+        let (from, to) = if row % 2 == 0 {
+            (-along, along)
+        } else {
+            (along, -along)
+        };
+        way.push(at(from, v));
+        way.push(at(to, v));
+    }
+    (way, gap * SCRIBBLE_WIDTH / 2.0)
+}
+
+/// What a scribble has uncovered of a box `width` by `height` at `progress` (0 to 1) of
+/// a picture's being scribbled in: the marker's fat line so far, along
+/// [`scribble_way`]. Nothing at 0, and at 1 the whole box is under it.
+pub fn scribble(width: f64, height: f64, progress: f64) -> Uncovered {
+    let mut uncovered = Uncovered::default();
+    let (way, half) = scribble_way(width, height);
+    if progress > 0.0 {
+        uncovered.lay(&partial_points(&way, progress.min(1.0)), half);
+    }
+    if progress >= 1.0 {
+        uncovered.tip = None;
+    }
+    uncovered
+}
+
+/// What a picture's plan has uncovered of it at `progress` (0 to 1) of its being drawn
+/// in, in a box `width` by `height`.
+///
+/// The pen goes through the plan in `order`, at an even speed along its whole way
+/// (`DrawPlan::way`): each object's lines, then that object's colour areas brushed in,
+/// then the next object. Up to [`PLAN_DRAWN_BY`] of the entrance; over the rest, whatever
+/// the plan did not cover — a soft shadow, a mark too small to plan — comes up
+/// ([`Uncovered::rest`]), so that what ends on the board is the picture as it was.
+///
+/// A plan that says the picture is scribbled in is [`scribble`].
+pub fn uncover(
+    plan: &DrawPlan,
+    order: DrawOrder,
+    width: f64,
+    height: f64,
+    progress: f64,
+) -> Uncovered {
+    if plan.scribble || plan.way() <= 0.0 {
+        return scribble(width, height, progress);
+    }
+    let mut uncovered = Uncovered {
+        rest: ((progress - PLAN_DRAWN_BY) / (1.0 - PLAN_DRAWN_BY)).clamp(0.0, 1.0),
+        ..Uncovered::default()
+    };
+    // A hair over, so that the last line is whole at the moment it should be and not a
+    // rounding short of it.
+    let mut left = plan.way() * (progress / PLAN_DRAWN_BY).clamp(0.0, 1.0);
+    if left <= 0.0 {
+        return uncovered;
+    }
+    left += plan.way() * 1e-9;
+    let mut all_drawn = true;
+    // A width of the plan's picture, in the box's units: its lines are as fat here as
+    // they were there, whatever shape the box has been pulled to.
+    let unit = (width * height * plan.aspect).sqrt();
+    let place = |point: &[f64; 2]| [point[0] * width, point[1] * height];
+    'drawing: for object in plan.in_order(order) {
+        for line in &object.lines {
+            let way = line_way(&line.points, plan.aspect);
+            let points: Vec<[f64; 2]> = line.points.iter().map(place).collect();
+            if way <= left {
+                uncovered.lay(&points, line.half * unit);
+                left -= way;
+            } else {
+                // Cut where the pen is, by the length it has gone — measured on the
+                // plan's own picture, as its whole way is.
+                let scaled: Vec<[f64; 2]> = line
+                    .points
+                    .iter()
+                    .map(|p| [p[0], p[1] / plan.aspect])
+                    .collect();
+                let so_far = partial_points(&scaled, left / way);
+                let cut: Vec<[f64; 2]> = so_far
+                    .iter()
+                    .map(|p| [p[0] * width, p[1] * plan.aspect * height])
+                    .collect();
+                uncovered.lay(&cut, line.half * unit);
+                all_drawn = false;
+                break 'drawing;
+            }
+        }
+        for ring in &object.areas {
+            let way = area_way(ring, plan.aspect);
+            let outline: Vec<[f64; 2]> = ring.iter().map(place).collect();
+            if way <= left {
+                uncovered.area(outline);
+                left -= way;
+            } else {
+                let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+                for point in &outline {
+                    x0 = x0.min(point[0]);
+                    y0 = y0.min(point[1]);
+                    x1 = x1.max(point[0]);
+                    y1 = y1.max(point[1]);
+                }
+                let bands: Vec<[[f64; 2]; 4]> = brush_sweeps(x1 - x0, y1 - y0, left / way)
+                    .into_iter()
+                    .map(|band| band.map(|corner| [x0 + corner[0], y0 + corner[1]]))
+                    .collect();
+                // The marker is at the far edge of the band under way.
+                uncovered.tip = bands.last().map(|band| {
+                    [
+                        (band[1][0] + band[2][0]) / 2.0,
+                        (band[1][1] + band[2][1]) / 2.0,
+                    ]
+                });
+                let mut outline = outline;
+                if winding(&outline) < 0.0 {
+                    outline.reverse();
+                }
+                uncovered.brushing = Some(Brushing { outline, bands });
+                all_drawn = false;
+                break 'drawing;
+            }
+        }
+    }
+    if all_drawn {
+        // The pen has nothing to be at.
+        uncovered.tip = None;
+    }
+    uncovered
+}
+
+/// What is uncovered of the picture `element` at `progress` of its being drawn in, in its
+/// own box: along its plan when it has one, in the order its entrance says, and by a
+/// scribble across it when it has none.
+pub fn picture_uncovered(element: &DrawElement, progress: f64) -> Uncovered {
+    let (width, height) = (element.width.abs(), element.height.abs());
+    let order = element
+        .enter
+        .as_ref()
+        .map_or_else(DrawOrder::default, crate::scene::playback::Entrance::order);
+    match element.draw_plan.as_deref() {
+        Some(plan) => uncover(plan, order, width, height, progress),
+        None => scribble(width, height, progress),
+    }
+}
+
+/// What an Uncover has uncovered of a box `width` by `height` at `progress` (0 to 1): one
+/// outline, corner by corner, in the box's own coordinates. Empty at 0, and at 1 the
+/// whole box.
+///
+/// **One hard edge, and nothing soft about it.** From a side it is the part of the box
+/// between that side and a straight edge `progress` of the way across. Going round it is
+/// what a clock's hand has passed since twelve, about the middle of the box: so a quarter
+/// of the way is exactly the top right quarter of the box, half the right half, and in a
+/// stepped scene — where an Uncover is four steps (`scene/playback.rs` › `WIPE_BEATS`) —
+/// it comes in the four quarters, one a step. The painter clips the whole thing to the
+/// outline, as it does to a scribble's marks: what is inside is the drawing at full
+/// strength and what is outside is paper.
+pub fn wipe_clip(width: f64, height: f64, from: WipeFrom, progress: f64) -> Vec<[f64; 2]> {
+    let share = progress.clamp(0.0, 1.0);
+    if !(width > 0.0 && height > 0.0 && share > 0.0) {
+        return Vec::new();
+    }
+    let rect = |x0: f64, y0: f64, x1: f64, y1: f64| vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    if share >= 1.0 {
+        return rect(0.0, 0.0, width, height);
+    }
+    match from {
+        WipeFrom::Left => rect(0.0, 0.0, width * share, height),
+        WipeFrom::Right => rect(width * (1.0 - share), 0.0, width, height),
+        WipeFrom::Top => rect(0.0, 0.0, width, height * share),
+        WipeFrom::Bottom => rect(0.0, height * (1.0 - share), width, height),
+        WipeFrom::Round => {
+            let (cx, cy) = (width / 2.0, height / 2.0);
+            // The hand's angle from twelve, clockwise; and where each corner is on that dial.
+            let hand = share * std::f64::consts::TAU;
+            let corner = cx.atan2(cy);
+            let corners = [
+                (corner, [width, 0.0]),
+                (std::f64::consts::PI - corner, [width, height]),
+                (std::f64::consts::PI + corner, [0.0, height]),
+                (std::f64::consts::TAU - corner, [0.0, 0.0]),
+            ];
+            let mut outline = vec![[cx, cy], [cx, 0.0]];
+            outline.extend(
+                corners
+                    .iter()
+                    .filter(|(at, _)| *at < hand)
+                    .map(|(_, point)| *point),
+            );
+            // Where the hand meets the edge of the box.
+            let (dx, dy) = (hand.sin(), -hand.cos());
+            let reach = (cx / dx.abs()).min(cy / dy.abs());
+            outline.push([cx + dx * reach, cy + dy * reach]);
+            outline
+        }
+    }
+}
+
+/// The box each thing being scratched out or uncovered is uncovered over, in the world, by
+/// id: what [`scratch_marks`] are laid across, and what [`wipe_clip`] crosses. Empty when
+/// `reveal` holds neither.
 ///
 /// **A group is uncovered as one**: every member, and the label of each, is given the box
 /// round all of them as they stand, so one scribble crosses the whole drawing — not nine
@@ -127,14 +475,11 @@ pub fn scratch_boxes<'a>(
 ) -> std::collections::HashMap<String, crate::camera::WorldBounds> {
     use std::collections::HashMap;
     let mut boxes = HashMap::new();
-    if !reveal.values().any(|at| at.kind == EnterKind::Scratch) {
+    if !reveal.values().any(|at| uncovers(at.kind)) {
         return boxes;
     }
-    let scratched = |element: &DrawElement| {
-        reveal
-            .get(&element.id)
-            .is_some_and(|at| at.kind == EnterKind::Scratch)
-    };
+    let scratched =
+        |element: &DrawElement| reveal.get(&element.id).is_some_and(|at| uncovers(at.kind));
     // Each scene's children in array order, and the labels by the shape they are on.
     let mut scenes: Vec<Vec<&DrawElement>> = Vec::new();
     let mut scene_of: HashMap<&str, usize> = HashMap::new();
@@ -367,6 +712,10 @@ pub fn arrival(kind: EnterKind, progress: f64, height: f64, unit: f64) -> Arriva
         | EnterKind::Fade
         | EnterKind::Pop
         | EnterKind::Scratch
+        | EnterKind::Scribble
+        | EnterKind::Cut
+        | EnterKind::Pieces
+        | EnterKind::Wipe
         | EnterKind::None => Arrival::IN_PLACE,
     }
 }
@@ -655,6 +1004,47 @@ pub fn partial_points(points: &[[f64; 2]], share: f64) -> Vec<[f64; 2]> {
     traced
 }
 
+/// How hard the pen pressed at each of [`partial_points`]: the pressures of the samples
+/// traced so far, and at the nib — the point between two samples the prefix ends on — the
+/// pressure that far between theirs. One for each point `partial_points` returns for the
+/// same stroke and share, so a stroke that carries its own width is drawn in as wide,
+/// place for place, as it will be when it is whole. Empty when `pressures` is not one for
+/// each of `points`: a stroke whose width is worked out has none to trace.
+pub fn partial_pressures(points: &[[f64; 2]], pressures: &[f64], share: f64) -> Vec<f64> {
+    if pressures.len() != points.len() {
+        return Vec::new();
+    }
+    if share >= 1.0 || points.len() < 2 {
+        return pressures.to_vec();
+    }
+    if share <= 0.0 {
+        return Vec::new();
+    }
+    let total: f64 = points
+        .windows(2)
+        .map(|pair| distance(pair[0], pair[1]))
+        .sum();
+    let mut budget = total * share;
+    let mut traced = vec![pressures[0]];
+    for (index, pair) in points.windows(2).enumerate() {
+        let length = distance(pair[0], pair[1]);
+        if length <= budget {
+            traced.push(pressures[index + 1]);
+            budget -= length;
+        } else {
+            if budget > 0.0 {
+                let (from, to) = (pressures[index], pressures[index + 1]);
+                traced.push(from + (to - from) * (budget / length));
+            }
+            break;
+        }
+    }
+    if traced.len() < 2 {
+        return Vec::new();
+    }
+    traced
+}
+
 /// The first `share` of `text`'s characters, as a prefix of it: letter by letter, a line
 /// break costing nothing. Never cut inside a character.
 pub fn partial_text(text: &str, share: f64) -> &str {
@@ -680,4 +1070,29 @@ pub fn partial_text(text: &str, share: f64) -> &str {
         }
     }
     text
+}
+
+/// The lines of `text` that are there at `share` of a text that comes **in pieces**: the
+/// first so many of them whole, a line at a time and never a part of one. All of it at 1,
+/// none at 0. `share` is the lines there over the lines there are (`scene/playback.rs` ›
+/// `scene_cues`, which has the first there at the text's own turn), read to the nearest
+/// line below, a hair's slack for the arithmetic.
+pub fn partial_lines(text: &str, share: f64) -> &str {
+    if share >= 1.0 {
+        return text;
+    }
+    let lines = text.split('\n').count();
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    let shown = (lines as f64 * share.max(0.0) + 1e-6).floor() as usize;
+    if shown == 0 {
+        return "";
+    }
+    match text.match_indices('\n').nth(shown - 1) {
+        Some((index, _)) => &text[..index],
+        None => text,
+    }
 }

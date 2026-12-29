@@ -241,6 +241,32 @@ export interface DrawElement extends DrawElementStyle {
   seed: number;
   points?: Array<[number, number]>;
   /**
+   * Only a freehand stroke's: how hard the pen pressed at each of its points, from 0 to 1
+   * (Excalidraw's `pressures`). With one for every point the stroke carries its own width:
+   * as wide at each point as it was pressed — the whole of `strokeWidth` at 1, two fifths
+   * of it at 0 — with round ends, and one width from end to end when they are all one
+   * number. Absent — every stroke a mouse draws — is a stroke whose width is worked out
+   * from the speed of the hand, as it always was. The engine records them from a pen
+   * (`setPointerPressure`) and keeps them one for one with the points through every edit;
+   * a list of any other length is not read.
+   */
+  pressures?: number[];
+  /**
+   * Excalidraw's `simulatePressure`: `true` says the width is worked out and `pressures`
+   * are not read. Absent reads as `false`. The engine never writes it on a finished
+   * stroke.
+   */
+  simulatePressure?: boolean;
+  /**
+   * Only a picture's: the strokes a pen would draw it with, read off its pixels and kept
+   * with it so that every machine draws it in the same way. What `Enter: Draw` uncovers
+   * the picture along while its scene is played; nothing at rest reads it. **Made by the
+   * app and opaque**: a text the engine packs and unpacks (`scene/draw_plan.rs`). Absent
+   * on a picture nobody asked to be drawn in, and on one whose plan has not been read
+   * yet, which is scribbled in meanwhile.
+   */
+  drawPlan?: string;
+  /**
    * Only a line's: closed on its first point and painted as a filled shape rather than
    * an open stroke (Excalidraw's `polygon`). Absent — every line saved before this field
    * existed — reads as `false`, the open path it always was.
@@ -366,8 +392,13 @@ export interface DrawElement extends DrawElementStyle {
    * else, and on a frame nobody has placed.
    */
   pathStep?: number;
-  /** How this element comes in when its scene is played; absent is traced, after the one before. */
+  /**
+   * How this element comes in when its scene is played; absent is after the one before,
+   * as its scene says everything in it enters — traced, when the scene says nothing.
+   */
   enter?: Entrance;
+  /** That it does not stay to the end, and how long it does. Absent on everything that stays. */
+  leave?: Leave;
   /**
    * How this element keeps moving once it has arrived, while its scene is played: at most
    * `MAX_MOTIONS`, applied in the order listed. Absent on everything nobody set moving.
@@ -1107,14 +1138,51 @@ export const ENTER_KINDS = [
   "slide",
   "grow",
   "scratch",
+  "cut",
+  "pieces",
+  "wipe",
 ] as const;
 /**
  * Traced as it was drawn, faded in, popped in, or there from the scene's first moment —
  * or moved into its place, whole: built up from below, dropped from above, slid in from
  * the left, grown from its base — or whole from the first moment and covered, and
  * scratched out from under its cover by a scribble.
+ *
+ * And the three a cut-out film is made of: `cut`, there whole at its turn; `pieces`, a
+ * group's parts one at a beat, each there whole at its own turn; `wipe`, uncovered by one
+ * hard edge from a side or going round (`WipeFrom`). "Cut in", "In pieces" and "Uncover"
+ * to a person.
  */
 export type EnterKind = (typeof ENTER_KINDS)[number];
+
+/** Where the edge of an Uncover (`wipe`) sets off from: a side, or twelve o'clock going round. */
+export const WIPE_FROMS = ["left", "right", "top", "bottom", "round"] as const;
+export type WipeFrom = (typeof WIPE_FROMS)[number];
+
+/**
+ * The order a picture is drawn in along its plan (`DrawElement.drawPlan`): as the plan
+ * has it — one thing at a time, as a page is read; from the left of the picture to its
+ * right; from its top to its bottom; from its edges in to its middle. "As it comes",
+ * "Left to right", "Top to bottom" and "Outside in" to a person.
+ */
+export const DRAW_ORDERS = ["plan", "across", "down", "inward"] as const;
+export type DrawOrder = (typeof DRAW_ORDERS)[number];
+
+/**
+ * How a picture is drawn in when its scene is played: along its own lines (it has a
+ * plan), or by a scribble across it (it has none yet, or is a photograph).
+ */
+export type PictureDraws = "lines" | "scribble";
+
+/** How a thing told to leave goes: it is simply gone. The only way there is yet. */
+export const LEAVE_KINDS = ["cut"] as const;
+export type LeaveKind = (typeof LEAVE_KINDS)[number];
+/** How long a thing told to leave stays when it does not say, in milliseconds. */
+export const DEFAULT_STAY_MS = 1200;
+/** The longest a thing can be told to stay before it leaves, in milliseconds. */
+export const MAX_STAY_MS = 600_000;
+/** The most pictures of the video one step of a stepped scene lasts. */
+export const MAX_SCENE_STEP = 12;
 
 export const ENTER_SPEEDS = ["slow", "normal", "fast"] as const;
 export type EnterSpeed = (typeof ENTER_SPEEDS)[number];
@@ -1213,6 +1281,13 @@ export interface Cut {
   before?: [number, number][];
   /** The samples after its last point. */
   after?: [number, number][];
+  /**
+   * How hard the pen pressed at each of `before`, for a stroke that carries its own width
+   * (`DrawElement.pressures`): one for each sample. Absent for every other stroke.
+   */
+  beforePressures?: number[];
+  /** How hard the pen pressed at each of `after`. */
+  afterPressures?: number[];
 }
 
 export const ACT_EASES = ["bounce"] as const;
@@ -1277,10 +1352,25 @@ export type JointPlaced = "set" | "cut" | "end" | null;
 
 /** An element's entrance as it is stored: every field optional, absent the default. */
 export interface Entrance {
+  /** Absent: as its scene says everything in it enters (`SceneTiming.enter`), else traced. */
   kind?: EnterKind;
   speed?: EnterSpeed;
   /** Starts with the element before it rather than after. */
   with?: boolean;
+  /** Where an Uncover sets off from. Absent: the left. Read by no other entrance. */
+  from?: WipeFrom;
+  /** The order a picture is drawn in along its plan. Absent: as the plan has it. */
+  order?: DrawOrder;
+}
+
+/**
+ * An element that does not stay to the end: it is gone `stay` milliseconds after it has
+ * arrived — after the whole of its group has, when it is in one. Absent `stay`:
+ * `DEFAULT_STAY_MS`.
+ */
+export interface Leave {
+  kind: LeaveKind;
+  stay?: number;
 }
 
 /** A frame's timing as it is stored. `hold` is in milliseconds. */
@@ -1291,13 +1381,36 @@ export interface SceneTiming {
   instant?: boolean;
   /** The frame this one follows as a cel: whose content is ghosted under it. */
   after?: string;
+  /**
+   * Its rhythm: how many pictures of the video one step lasts, 1 to `MAX_SCENE_STEP`.
+   * With one, everything in it comes in a step at a time. Absent: smooth. To
+   * `setSceneTiming`, 0 says smooth.
+   */
+  step?: number;
+  /** How everything in it enters that does not say how itself. Absent: traced. */
+  enter?: EnterKind;
 }
 
 /** The selection's entrance, resolved: a value everything shares, or `null` for mixed. */
 export interface EnterFacts {
+  /** How it enters: what it says, or what its scene says of everything in it. */
   kind: EnterKind | null;
   speed: EnterSpeed | null;
   with: boolean | null;
+  /** Where an Uncover sets off from: the left when nothing is said. `null` for mixed. */
+  from: WipeFrom | null;
+  /** The order a picture is drawn in: `"plan"` when nothing is said. `null` for mixed. */
+  order: DrawOrder | null;
+  /**
+   * How the selection's pictures are drawn in. `null` when it is not pictures, or they
+   * differ. The panel offers an order only for `"lines"`.
+   */
+  picture: PictureDraws | null;
+  /**
+   * How long it stays once it has arrived, in milliseconds: `null` for what stays to the
+   * end, `"mixed"` when the selection differs.
+   */
+  stays: number | null | "mixed";
   /**
    * How the selection moves once it has arrived: the kind everything selected shares.
    * `null` when nothing selected moves, and when they differ — `motionMixed` tells the two
@@ -1359,6 +1472,15 @@ export interface SceneFacts {
   transition: SceneTransition | null;
   /** Whether what they hold is there at once: a flipbook's cels. */
   instant: boolean | null;
+  /** Their rhythm: pictures of the video to a step, 0 for a smooth scene. `null` for mixed. */
+  step: number | null;
+  /**
+   * What one step lasts, in milliseconds, at the rate the scene is shown at: the engine's
+   * to say. `null` for a smooth scene, and for mixed.
+   */
+  stepMs: number | null;
+  /** How everything in them enters that does not say how itself. `null` for mixed. */
+  enter: EnterKind | null;
 }
 
 /** One scene for the host that plays them, in milliseconds. */

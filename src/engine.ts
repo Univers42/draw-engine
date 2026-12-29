@@ -965,6 +965,16 @@ export class DrawEngine {
   }
 
   /**
+   * How hard the pointer is pressing, for the pointer event about to be reported: the
+   * platform's `PointerEvent.pressure`, exactly as it came. Forward the number and
+   * nothing else. Whether it is a reading at all (a mouse reports a half, some fingers
+   * nothing), and what a stroke does with one, are the engine's to say.
+   */
+  setPointerPressure(pressure: number): void {
+    this.inner.setPointerPressure(pressure);
+  }
+
+  /**
    * Sets how wide the eraser is — a diameter in screen pixels — and returns what the
    * engine kept after clamping. Show and store the answer, not the request.
    */
@@ -1066,9 +1076,20 @@ export class DrawEngine {
   /**
    * Sets how the selection enters when its scene is played: each field given is one thing
    * to set, each left out is left as it is. One step, synced and saved like any edit.
+   * `from` is the side an Uncover (`wipe`) comes from, and `order` the order a picture is
+   * drawn in along its plan.
    */
   setEntrance(patch: Entrance): void {
     this.inner.setEntrance(JSON.stringify(patch));
+  }
+
+  /**
+   * Sets how long the selection stays once it has arrived, in milliseconds, after which
+   * it is gone — at once, as it was cut in. `null`: it stays to the end. One step,
+   * synced and saved like any edit. Held to ten minutes.
+   */
+  setStays(ms: number | null): void {
+    this.inner.setStays(ms ?? undefined);
   }
 
   /**
@@ -1271,7 +1292,12 @@ export class DrawEngine {
     this.inner.previewAct(index ?? undefined, draft ? JSON.stringify(draft) : undefined);
   }
 
-  /** Sets how long the selected scenes stay (`hold`, milliseconds) and how they give way. */
+  /**
+   * Sets how long the selected scenes stay (`hold`, milliseconds) and how they give way;
+   * their rhythm (`step`: pictures of the video to a step, 0 for a smooth scene); and how
+   * everything in them enters that does not say how itself (`enter`). Each one thing to
+   * set, each left out left as it is.
+   */
   setSceneTiming(patch: SceneTiming): void {
     this.inner.setSceneTiming(JSON.stringify(patch));
   }
@@ -1585,8 +1611,10 @@ export class DrawEngine {
 
   /**
    * Replaces the image `imageId` with its trace, in one undoable step: the traced regions
-   * as a group of editable shapes, or one SVG picture in the image's box. Tracing itself
-   * happens off the main thread — see `TraceWorker` in `./vectorize`.
+   * as a group of editable shapes, one SVG picture in the image's box, or its drawn lines
+   * — each mark a freehand stroke as wide as the mark was, over each colour area as a
+   * filled shape. Tracing itself happens off the main thread — see `TraceWorker` in
+   * `./vectorize`.
    */
   vectorizeImage(
     imageId: string,
@@ -1594,22 +1622,80 @@ export class DrawEngine {
     options: import("./vectorize").VectorizeOptions,
   ): import("./vectorize").VectorizeOutcome {
     const json = JSON.stringify(options);
-    const raw =
-      insert.as === "shapes"
-        ? this.inner.vectorizeToShapes(
-            imageId,
-            insert.rings.colours,
-            insert.rings.lengths,
-            insert.rings.coords,
-            json,
-          )
-        : this.inner.vectorizeToPicture(imageId, insert.dataUrl, json);
+    let raw: string;
+    if (insert.as === "shapes") {
+      raw = this.inner.vectorizeToShapes(
+        imageId,
+        insert.rings.colours,
+        insert.rings.lengths,
+        insert.rings.coords,
+        json,
+      );
+    } else if (insert.as === "lines") {
+      const { lines } = insert;
+      raw = this.inner.vectorizeToLines(
+        imageId,
+        lines.objects,
+        lines.strokeColours,
+        lines.strokeLengths,
+        lines.strokes,
+        lines.areaColours,
+        lines.areaLengths,
+        lines.areas,
+        lines.ground,
+        lines.groundColour,
+        lines.aspect,
+        json,
+      );
+    } else {
+      raw = this.inner.vectorizeToPicture(imageId, insert.dataUrl, json);
+    }
     const outcome = parseJson<{ ids?: string[]; id?: string; refused?: import("./vectorize").VectorizeRefusal }>(
       raw,
       { refused: "malformed" },
     );
     if (outcome.refused) return { refused: outcome.refused };
     return { ids: outcome.ids ?? (outcome.id ? [outcome.id] : []) };
+  }
+
+  /**
+   * The pictures waiting for a line plan, by id: every picture a scene draws in that has
+   * none yet. A picture in no scene, or one that fades or pops in, wants none.
+   */
+  picturesWantingPlan(): string[] {
+    return parseJson<string[]>(this.inner.picturesWantingPlan(), []);
+  }
+
+  /** The picture of the image `imageId`, as its `data:` URL; `null` for what is not one. */
+  pictureOf(imageId: string): string | null {
+    return this.inner.pictureOf(imageId) ?? null;
+  }
+
+  /**
+   * Gives the picture `imageId` its line plan — `TraceWorker.lines()` — to be drawn in
+   * along; `null` for a picture with no lines to it (a photograph), which is then
+   * scribbled in and not asked about again. No step of undo; saved and sent like an edit.
+   * Returns `null` when it was taken, and why not otherwise: `"busy"` while something is
+   * being changed or played — ask again later.
+   */
+  setDrawPlan(
+    imageId: string,
+    lines: import("./vectorize").TraceLines | null,
+  ): import("./vectorize").PlanRefusal | null {
+    const refused = lines
+      ? this.inner.setDrawPlan(
+          imageId,
+          lines.objects,
+          lines.strokeColours,
+          lines.strokeLengths,
+          lines.strokes,
+          lines.areaColours,
+          lines.areaLengths,
+          lines.areas,
+          lines.aspect,
+        )
+      : this.inner.setDrawPlanScribbled(imageId);
+    return (refused as import("./vectorize").PlanRefusal | undefined) ?? null;
   }
 
   /** Everything the properties panel shows. Ask again when `styleRevision()` moves. */

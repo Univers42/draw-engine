@@ -53,6 +53,7 @@ fn cel(after: Option<String>) -> SceneTiming {
         transition: Some(SceneTransition::Cut),
         instant: Some(true),
         after,
+        ..SceneTiming::default()
     }
 }
 

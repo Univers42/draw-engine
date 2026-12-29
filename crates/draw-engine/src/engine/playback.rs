@@ -23,10 +23,12 @@ use std::collections::HashMap;
 use serde::Serialize;
 
 use crate::engine::DrawEngine;
+use crate::scene::draw_plan::DrawOrder;
 use crate::scene::motion::{scene_motion_arriving, Motion, MotionAmount, MotionKind, Moved};
 use crate::scene::playback::{
-    cues_end, resolved_hold_ms, resolved_transition, reveal_at, scene_cues, scene_order, EnterKind,
-    EnterSpeed, Entrance, Reveal, SceneTransition, MAX_HOLD_MS,
+    cues_end, on_step, resolved_hold_ms, resolved_transition, reveal_at, scene_cues, scene_order,
+    scene_step_ms, EnterKind, EnterSpeed, Entrance, Leave, Reveal, SceneTiming, SceneTransition,
+    WipeFrom, MAX_HOLD_MS, MAX_SCENE_STEP,
 };
 use crate::scene::rig::{acts_done_ms, ACTED_HOLD_MS};
 use crate::scene::{is_frame, DrawElement};
@@ -47,9 +49,23 @@ pub struct ScenePlan {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnterFacts {
+    /// How it enters: what each thing says, and what its scene says of everything in it
+    /// for a thing that says nothing (`SceneTiming::enter`).
     pub kind: Option<EnterKind>,
     pub speed: Option<EnterSpeed>,
     pub with: Option<bool>,
+    /// Where an Uncover sets off from. Left for what says nothing, whatever it enters as.
+    pub from: Option<WipeFrom>,
+    /// The order a picture is drawn in along its plan (`scene/draw_plan.rs`): as the plan
+    /// has it for what says nothing.
+    pub order: Option<DrawOrder>,
+    /// How the selection's pictures are drawn in — along their own lines, or by a
+    /// scribble — and `None`, `null` to the host, when it is not pictures or they
+    /// differ. What the panel offers an order by.
+    pub picture: Option<super::PictureDraws>,
+    /// How long it stays once it has arrived, in milliseconds: `None` — `null` to the
+    /// host — for what stays to the end, and mixed when the selection differs.
+    pub stays: super::Shared<Option<u32>>,
     /// How the selection moves once it has arrived (`scene/motion.rs`): the kind everything
     /// selected shares. `None` when nothing selected moves — and when they differ, which
     /// [`Self::motion_mixed`] tells apart. The panel sets one motion on a thing, so this
@@ -77,13 +93,23 @@ pub struct EnterFacts {
 
 /// The selected frames' timing as scenes, resolved: what nothing set means reads back as
 /// the default it is played with.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneFacts {
     pub hold: Option<u32>,
     pub transition: Option<SceneTransition>,
     /// Whether what they hold is there at once: a flipbook's cels (`flipbook.rs`).
     pub instant: Option<bool>,
+    /// Their rhythm: how many pictures of the video a step lasts, and 0 for a smooth
+    /// scene. `None` when they differ.
+    pub step: Option<u32>,
+    /// What one step lasts, in milliseconds, at the rate the scene is shown at
+    /// (`scene/playback.rs` › `scene_step_ms`): the engine's to say, so the panel works
+    /// out no time. `None` for a smooth scene, and when they differ.
+    pub step_ms: Option<f64>,
+    /// How everything in them enters that does not say how itself: Draw when the scene
+    /// says nothing.
+    pub enter: Option<EnterKind>,
 }
 
 /// The value every item shares, or `None` when they differ or there are none.
@@ -147,26 +173,37 @@ impl DrawEngine {
         // A pose shown at rest gives way to the show.
         self.end_act_preview();
         let cues = scene_cues(self.scene.iter_ordered(), frame_id);
-        let mut reveal = reveal_at(&cues, t_ms);
+        // A stepped scene is the same picture all through a step: what has come in is
+        // asked of the moment the step began. Only that — what moves once it has arrived
+        // goes by the clocks as they are, and an arrival is on a step either way.
+        let step = self.scene.get(frame_id).and_then(scene_step_ms);
+        let mut reveal = reveal_at(&cues, on_step(t_ms, step));
         // When each thing of this scene has arrived: what its motion is taken up from
         // (`scene/motion.rs` › `taken_up`).
         self.arrivals = cues.into_iter().map(|cue| (cue.id, cue.end)).collect();
-        let blank = Reveal {
-            progress: 0.0,
-            kind: EnterKind::None,
-        };
+        let blank = Reveal::BLANK;
         // The scenes after this one are still blank paper. A story that opens on an
         // overview would otherwise show every scene before it is told, and a scene nested
         // in this one would be there before the camera ever went to it.
         let order = scene_order(self.scene.iter_ordered());
         if let Some(at) = order.iter().position(|id| *id == frame_id) {
             let later: std::collections::HashSet<&str> = order[at + 1..].iter().copied().collect();
+            // And what was told to leave a scene before this one has left it: a scene
+            // that is over is over for all it held, however long each was to stay.
+            let earlier: std::collections::HashSet<&str> = order[..at].iter().copied().collect();
+            let left = |element: &DrawElement| {
+                element.leave.is_some()
+                    || element
+                        .container_id
+                        .as_deref()
+                        .and_then(|shape| self.scene.get(shape))
+                        .is_some_and(|shape| shape.leave.is_some())
+            };
             for element in self.scene.iter_ordered().filter(|element| {
                 !element.is_deleted
-                    && element
-                        .frame_id
-                        .as_deref()
-                        .is_some_and(|frame| later.contains(frame))
+                    && element.frame_id.as_deref().is_some_and(|frame| {
+                        later.contains(frame) || (earlier.contains(frame) && left(element))
+                    })
             }) {
                 reveal.insert(element.id.clone(), blank);
             }
@@ -385,35 +422,118 @@ impl DrawEngine {
             .collect()
     }
 
+    /// How everything in `element`'s scene enters when it does not say: what its frame
+    /// says, and Draw for a thing in no frame or in one that says nothing.
+    fn scene_entrance_of(&self, element: &DrawElement) -> EnterKind {
+        element
+            .frame_id
+            .as_deref()
+            .and_then(|frame| self.scene.get(frame))
+            .and_then(|frame| frame.scene.as_ref())
+            .map_or(EnterKind::Draw, SceneTiming::enter)
+    }
+
+    /// Changes the entrance of everything selected by `change`, as one step of undo,
+    /// synced and saved like any edit. An entrance that says nothing the defaults do not
+    /// is not stored — nor one that says only what its scene says of everything in it.
+    fn change_entrance(&mut self, change: impl Fn(&mut Entrance)) {
+        let changed: Vec<DrawElement> = self
+            .entering_selection()
+            .into_iter()
+            .filter_map(|element| {
+                let mut entrance = element.enter.clone().unwrap_or_default();
+                change(&mut entrance);
+                let said = !entrance.says_nothing_in(self.scene_entrance_of(element));
+                let next = said.then_some(entrance);
+                (next != element.enter).then(|| {
+                    let mut patched = element.clone();
+                    patched.enter = next;
+                    patched
+                })
+            })
+            .collect();
+        if !changed.is_empty() {
+            self.apply_patches(changed);
+        }
+    }
+
     /// Sets how the selection enters, each `Some` being one thing to set and each `None`
     /// one to leave as it is. One step of undo, synced and saved like any edit. An
     /// entrance that says nothing the defaults do not is not stored.
+    ///
+    /// In a scene whose things enter some other way than drawn (`SceneTiming::enter`), a
+    /// thing told to be drawn keeps the word: left out, it would enter as the scene says.
     pub fn set_entrance(
         &mut self,
         kind: Option<EnterKind>,
         speed: Option<EnterSpeed>,
         with: Option<bool>,
     ) {
+        self.set_entrance_all(kind, speed, with, None);
+    }
+
+    /// Sets where the selection is uncovered from, when it is uncovered
+    /// (`EnterKind::Wipe`). One step. From the left is what nothing said means, and is
+    /// not stored.
+    pub fn set_entrance_from(&mut self, from: WipeFrom) {
+        self.set_entrance_all(None, None, None, Some(from));
+    }
+
+    /// [`Self::set_entrance`] and [`Self::set_entrance_from`] as the one step they are
+    /// when both are said at once: what the host's one call comes to.
+    pub fn set_entrance_all(
+        &mut self,
+        kind: Option<EnterKind>,
+        speed: Option<EnterSpeed>,
+        with: Option<bool>,
+        from: Option<WipeFrom>,
+    ) {
+        self.set_entrance_in_full(kind, speed, with, from, None);
+    }
+
+    /// [`Self::set_entrance_all`], and the order a picture is drawn in along its plan
+    /// (`scene/draw_plan.rs`): everything an entrance says, as the one step it is when
+    /// said at once. As the plan has it is what no order means, and is not stored.
+    pub fn set_entrance_in_full(
+        &mut self,
+        kind: Option<EnterKind>,
+        speed: Option<EnterSpeed>,
+        with: Option<bool>,
+        from: Option<WipeFrom>,
+        order: Option<DrawOrder>,
+    ) {
+        self.change_entrance(|entrance| {
+            if let Some(order) = order {
+                entrance.order = (order != DrawOrder::default()).then_some(order);
+            }
+            if let Some(kind) = kind {
+                entrance.kind = Some(kind);
+            }
+            if let Some(speed) = speed {
+                entrance.speed = Some(speed);
+            }
+            if let Some(with) = with {
+                entrance.with = Some(with);
+            }
+            if let Some(from) = from {
+                entrance.from = (from != WipeFrom::default()).then_some(from);
+            }
+        });
+    }
+
+    /// Sets how long the selection stays once it has arrived: `Some` milliseconds and it
+    /// is gone after them, `None` and it stays to the end. One step. Held to ten minutes;
+    /// the stay nothing said means is not stored.
+    pub fn set_stays(&mut self, stay: Option<u32>) {
+        let next = stay.map(Leave::after);
         let changed: Vec<DrawElement> = self
             .entering_selection()
             .into_iter()
-            .filter_map(|element| {
-                let mut entrance = element.enter.clone().unwrap_or_default();
-                if let Some(kind) = kind {
-                    entrance.kind = Some(kind);
-                }
-                if let Some(speed) = speed {
-                    entrance.speed = Some(speed);
-                }
-                if let Some(with) = with {
-                    entrance.with = Some(with);
-                }
-                let next = (!entrance.is_default()).then_some(entrance);
-                (next != element.enter).then(|| {
-                    let mut patched = element.clone();
-                    patched.enter = next;
-                    patched
-                })
+            .filter(|element| element.leave != next)
+            .map(|element| {
+                let mut patched = element.clone();
+                patched.leave.clone_from(&next);
+                patched
             })
             .collect();
         if !changed.is_empty() {
@@ -470,18 +590,26 @@ impl DrawEngine {
     /// Sets how long the selected scenes stay and how they give way, as [`Self::set_entrance`]
     /// sets an entrance. A hold is capped at [`MAX_HOLD_MS`].
     pub fn set_scene_timing(&mut self, hold: Option<u32>, transition: Option<SceneTransition>) {
+        self.change_scene_timing(|timing| {
+            if let Some(hold) = hold {
+                timing.hold = Some(hold.min(MAX_HOLD_MS));
+            }
+            if let Some(transition) = transition {
+                timing.transition = Some(transition);
+            }
+        });
+    }
+
+    /// Changes the timing of every selected scene by `change`, as one step. A timing that
+    /// says nothing the defaults do not is not stored.
+    fn change_scene_timing(&mut self, change: impl Fn(&mut SceneTiming)) {
         let changed: Vec<DrawElement> = self
             .panel_selection()
             .into_iter()
             .filter(|element| is_frame(element))
             .filter_map(|frame| {
                 let mut timing = frame.scene.clone().unwrap_or_default();
-                if let Some(hold) = hold {
-                    timing.hold = Some(hold.min(MAX_HOLD_MS));
-                }
-                if let Some(transition) = transition {
-                    timing.transition = Some(transition);
-                }
+                change(&mut timing);
                 let next = (!timing.is_default()).then_some(timing);
                 (next != frame.scene).then(|| {
                     let mut patched = frame.clone();
@@ -493,6 +621,22 @@ impl DrawEngine {
         if !changed.is_empty() {
             self.apply_patches(changed);
         }
+    }
+
+    /// Sets the selected scenes' rhythm: `pictures` of the video to a step, and none for
+    /// a smooth scene. One step of undo. Held to [`MAX_SCENE_STEP`].
+    pub fn set_scene_step(&mut self, pictures: u32) {
+        self.change_scene_timing(|timing| {
+            timing.step = (pictures > 0).then_some(pictures.min(MAX_SCENE_STEP));
+        });
+    }
+
+    /// Sets how everything in the selected scenes enters that does not say how itself.
+    /// One step of undo. Drawn is what nothing said means, and is not stored.
+    pub fn set_scene_entrance(&mut self, kind: EnterKind) {
+        self.change_scene_timing(|timing| {
+            timing.enter = (kind != EnterKind::Draw).then_some(kind);
+        });
     }
 
     /// The panel's Animate rows: `None` when nothing selected can enter.
@@ -521,9 +665,22 @@ impl DrawEngine {
         let unsaid = Motion::new(MotionKind::Sway);
         let or_unsaid = |element: &&DrawElement| moving(element).unwrap_or(unsaid);
         Some(EnterFacts {
-            kind: shared(entering.iter().map(|element| of(element).kind())),
+            kind: shared(
+                entering
+                    .iter()
+                    .map(|element| of(element).kind_in(self.scene_entrance_of(element))),
+            ),
             speed: shared(entering.iter().map(|element| of(element).speed())),
             with: shared(entering.iter().map(|element| of(element).with())),
+            from: shared(entering.iter().map(|element| of(element).from())),
+            order: shared(entering.iter().map(|element| of(element).order())),
+            picture: self.picture_draws(&entering),
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            stays: super::Shared::of(
+                entering
+                    .iter()
+                    .map(|element| element.leave.as_ref().map(|leave| leave.stay_ms() as u32)),
+            )?,
             motion: motion.flatten(),
             motion_speed: shared(entering.iter().map(|element| or_unsaid(element).speed())),
             motion_amount: shared(entering.iter().map(|element| or_unsaid(element).amount())),
@@ -542,6 +699,13 @@ impl DrawEngine {
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let hold = |frame: &&DrawElement| resolved_hold_ms(frame) as u32;
+        let step = shared(selected.iter().map(|frame| {
+            frame
+                .scene
+                .as_ref()
+                .and_then(SceneTiming::step)
+                .unwrap_or(0)
+        }));
         Some(SceneFacts {
             hold: shared(selected.iter().map(hold)),
             transition: shared(selected.iter().map(|frame| resolved_transition(frame))),
@@ -550,6 +714,18 @@ impl DrawEngine {
                     .iter()
                     .map(|frame| frame.scene.as_ref().is_some_and(|scene| scene.instant())),
             ),
+            step,
+            // Of one of them, when they share a step: they are shown at one rate today,
+            // and a scene with a rate of its own would make this differ where steps agree.
+            step_ms: step
+                .and_then(|_| shared(selected.iter().map(|frame| scene_step_ms(frame))))
+                .flatten(),
+            enter: shared(selected.iter().map(|frame| {
+                frame
+                    .scene
+                    .as_ref()
+                    .map_or(EnterKind::Draw, SceneTiming::enter)
+            })),
         })
     }
 }

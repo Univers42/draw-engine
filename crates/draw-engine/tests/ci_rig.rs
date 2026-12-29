@@ -4214,51 +4214,6 @@ use draw_engine::render::path_data::{
 };
 use draw_engine::scene::rig::beyond_of;
 
-/// A path of moves, lines and curves through half-way points, as straight steps.
-fn steps_of(data: &str) -> Vec<[f64; 2]> {
-    let mut numbers: Vec<f64> = Vec::new();
-    let mut commands: Vec<(char, usize)> = Vec::new();
-    let mut token = String::new();
-    let flush = |token: &mut String, numbers: &mut Vec<f64>| {
-        if !token.is_empty() {
-            numbers.push(token.parse().expect("a number"));
-            token.clear();
-        }
-    };
-    for character in data.chars() {
-        match character {
-            'M' | 'Q' | 'L' | 'Z' => {
-                flush(&mut token, &mut numbers);
-                commands.push((character, numbers.len()));
-            }
-            ' ' => flush(&mut token, &mut numbers),
-            other => token.push(other),
-        }
-    }
-    flush(&mut token, &mut numbers);
-    let mut path: Vec<[f64; 2]> = Vec::new();
-    for (command, at) in commands {
-        match command {
-            'M' | 'L' => path.push([numbers[at], numbers[at + 1]]),
-            'Q' => {
-                let from = *path.last().expect("a pen");
-                let control = [numbers[at], numbers[at + 1]];
-                let to = [numbers[at + 2], numbers[at + 3]];
-                for step in 1..=12 {
-                    let t = f64::from(step) / 12.0;
-                    let mt = 1.0 - t;
-                    path.push([
-                        mt * mt * from[0] + 2.0 * mt * t * control[0] + t * t * to[0],
-                        mt * mt * from[1] + 2.0 * mt * t * control[1] + t * t * to[1],
-                    ]);
-                }
-            }
-            _ => {}
-        }
-    }
-    path
-}
-
 /// The ink of an unturned stroke as the painter fills it, in the world, built for a
 /// zoom of 6400% so that what is compared is the line and not its simplifying.
 fn ink_of(stroke: &DrawElement) -> Vec<[f64; 2]> {
@@ -4269,21 +4224,6 @@ fn ink_of(stroke: &DrawElement) -> Vec<[f64; 2]> {
         .into_iter()
         .map(|[x, y]| [stroke.x + x, stroke.y + y])
         .collect()
-}
-
-/// Whether `at` is inside the closed path `ink`: the rule a canvas fills by.
-fn inked(ink: &[[f64; 2]], at: [f64; 2]) -> bool {
-    let mut winding = 0;
-    for (index, from) in ink.iter().enumerate() {
-        let to = ink[(index + 1) % ink.len()];
-        let side = (to[0] - from[0]) * (at[1] - from[1]) - (at[0] - from[0]) * (to[1] - from[1]);
-        if from[1] <= at[1] && to[1] > at[1] && side > 0.0 {
-            winding += 1;
-        } else if from[1] > at[1] && to[1] <= at[1] && side < 0.0 {
-            winding -= 1;
-        }
-    }
-    winding != 0
 }
 
 /// How far `at` is from the edge of `ink`.
@@ -4423,6 +4363,7 @@ fn a_cut_piece_keeps_the_samples_that_were_past_the_cut() {
         Some(Cut {
             before: None,
             after: Some(vec![[120.0, 0.0], [140.0, 0.0]]),
+            ..Cut::default()
         }),
         "the root: the two samples after it, from where it begins at (100, 100)"
     );
@@ -4431,6 +4372,7 @@ fn a_cut_piece_keeps_the_samples_that_were_past_the_cut() {
         Some(Cut {
             before: Some(vec![[-35.0, 0.0], [-15.0, 0.0]]),
             after: None,
+            ..Cut::default()
         }),
         "the far piece: the two before it, from where it begins at (215, 100)"
     );
@@ -4459,6 +4401,7 @@ fn a_cut_piece_keeps_the_samples_that_were_past_the_cut() {
         Some(Cut {
             before: Some(vec![[-35.0, 0.0], [-15.0, 0.0]]),
             after: Some(vec![[45.0, 0.0], [65.0, 0.0]]),
+            ..Cut::default()
         }),
         "the fore piece: what it had, and the sample it was cut on and the next"
     );
@@ -4467,6 +4410,7 @@ fn a_cut_piece_keeps_the_samples_that_were_past_the_cut() {
         Some(Cut {
             before: Some(vec![[-20.0, 0.0], [0.0, 0.0]]),
             after: None,
+            ..Cut::default()
         }),
         "the hand: the sample before, and the one it was cut on"
     );
@@ -4611,6 +4555,7 @@ fn an_element_at_another_scale_has_its_joint_and_its_cut_at_that_scale() {
     arm.cut = Some(Cut {
         before: Some(vec![[-20.0, 2.0]]),
         after: Some(vec![[220.0, 0.0], [240.0, -4.0]]),
+        ..Cut::default()
     });
     let doubled = arm.scaled(2.0);
     assert_eq!(doubled.joint, Some(Joint::at(80.0, 12.0)));
@@ -4619,6 +4564,7 @@ fn an_element_at_another_scale_has_its_joint_and_its_cut_at_that_scale() {
         Some(Cut {
             before: Some(vec![[-40.0, 4.0]]),
             after: Some(vec![[440.0, 0.0], [480.0, -8.0]]),
+            ..Cut::default()
         })
     );
     assert_eq!(
@@ -4636,6 +4582,7 @@ fn the_samples_past_a_cut_turn_with_a_stroke_that_bends() {
     let cut = Cut {
         before: Some(vec![[-10.0, 0.0]]),
         after: Some(vec![[30.0, 0.0], [40.0, 0.0]]),
+        ..Cut::default()
     };
     // Its last step turned a quarter down: what is past that end is a quarter down too.
     let bent = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]];

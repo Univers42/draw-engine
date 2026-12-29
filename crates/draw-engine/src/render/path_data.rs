@@ -19,7 +19,7 @@
 
 use std::fmt::Write;
 
-use crate::freehand::Beyond;
+use crate::freehand::{Beyond, Ink, Pressed};
 
 /// How far a simplified outline may stray from the true one, in device pixels.
 ///
@@ -330,6 +330,30 @@ pub fn freehand_shape_cut(
     size_scale: f64,
     detail_scale: f64,
 ) -> FreehandShape {
+    freehand_shape_of(
+        Ink {
+            points,
+            beyond,
+            pressed: Pressed::NONE,
+        },
+        stroke_width,
+        size_scale,
+        detail_scale,
+    )
+}
+
+/// [`freehand_shape_cut`] for any stroke, one that carries its own width included
+/// (`ink.pressed`, `freehand::stroke_outline_of`): as wide at each sample as the pen
+/// pressed there, with round ends. A pressure is a share of the width and has no unit, so
+/// a stroke made at depth has the pressures it would have at 100%. With none stored it is
+/// [`freehand_shape_cut`].
+pub fn freehand_shape_of(
+    ink: Ink<'_>,
+    stroke_width: f64,
+    size_scale: f64,
+    detail_scale: f64,
+) -> FreehandShape {
+    let (points, beyond) = (ink.points, ink.beyond);
     let scale = if size_scale.is_finite() && size_scale > 0.0 {
         size_scale
     } else {
@@ -346,7 +370,7 @@ pub fn freehand_shape_cut(
     } else {
         at_100(points).into()
     };
-    let (outline, corners) = if beyond.is_none() {
+    let (outline, corners) = if beyond.is_none() && ink.pressures().is_none() {
         crate::freehand::stroke_outline_corners(
             &unit,
             stroke_width / scale,
@@ -354,14 +378,17 @@ pub fn freehand_shape_cut(
         )
     } else {
         let (before, after) = (at_100(beyond.before), at_100(beyond.after));
-        crate::freehand::stroke_outline_cut(
-            &unit,
+        crate::freehand::stroke_outline_of(
+            Ink {
+                points: &unit,
+                beyond: Beyond {
+                    before: &before,
+                    after: &after,
+                },
+                pressed: ink.pressed,
+            },
             stroke_width / scale,
             crate::freehand::THINNING,
-            Beyond {
-                before: &before,
-                after: &after,
-            },
         )
     };
     if outline.len() < 3 {
@@ -415,7 +442,27 @@ pub fn freehand_path_data_cut(
     size_scale: f64,
     detail_scale: f64,
 ) -> Option<String> {
-    let shape = freehand_shape_cut(points, beyond, stroke_width, size_scale, detail_scale);
+    freehand_path_data_of(
+        Ink {
+            points,
+            beyond,
+            pressed: Pressed::NONE,
+        },
+        stroke_width,
+        size_scale,
+        detail_scale,
+    )
+}
+
+/// [`freehand_path_data_cut`] for any stroke, one that carries its own width included
+/// ([`freehand_shape_of`]).
+pub fn freehand_path_data_of(
+    ink: Ink<'_>,
+    stroke_width: f64,
+    size_scale: f64,
+    detail_scale: f64,
+) -> Option<String> {
+    let shape = freehand_shape_of(ink, stroke_width, size_scale, detail_scale);
     if shape.outline.len() < 3 {
         return None;
     }
@@ -460,6 +507,45 @@ pub fn freehand_key_cut(
         freehand_fingerprint(samples, stroke_width, salt).rotate_left(17)
     };
     key ^ past(beyond.before, -1) ^ past(beyond.after, -2).rotate_left(23)
+}
+
+/// [`freehand_key_cut`] for any stroke: how hard the pen pressed at each sample is what
+/// the ink of a stroke that carries its own width is made from too, so two strokes
+/// through the same points pressed differently are two paths. With none stored it is
+/// [`freehand_key_cut`], bit for bit.
+pub fn freehand_key_of(ink: Ink<'_>, stroke_width: f64, size_scale: f64, detail_scale: f64) -> u64 {
+    let key = freehand_key_cut(
+        ink.points,
+        ink.beyond,
+        stroke_width,
+        size_scale,
+        detail_scale,
+    );
+    if ink.pressures().is_none() {
+        return key;
+    }
+    // Each list told apart, as the samples past each end are.
+    let pressed = ink.pressed;
+    key ^ pressure_fingerprint(pressed.own, 0x9e37_79b9_7f4a_7c15)
+        ^ pressure_fingerprint(pressed.before, 0xc2b2_ae3d_27d4_eb4f).rotate_left(29)
+        ^ pressure_fingerprint(pressed.after, 0x1656_67b1_9e37_79f9).rotate_left(41)
+}
+
+/// A fingerprint of a list of pressures, as [`freehand_fingerprint`] is of the samples.
+fn pressure_fingerprint(pressures: &[f64], salt: u64) -> u64 {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+    let mut h: u64 = salt;
+    let mut eat = |word: u64| {
+        h = (h.rotate_left(5) ^ word).wrapping_mul(K);
+    };
+    eat(pressures.len() as u64);
+    for pressure in pressures {
+        eat(pressure.to_bits());
+    }
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
+    h
 }
 
 /// A fast fingerprint of a freehand stroke's geometry at one detail level.

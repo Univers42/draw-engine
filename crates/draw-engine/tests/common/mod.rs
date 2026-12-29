@@ -427,3 +427,65 @@ pub fn svg_of(engine: &DrawEngine, padding: f64) -> String {
     let options = ExportOptions::default();
     engine.export_svg_of(&scope, &options).unwrap_or_default()
 }
+
+/// A path of moves, lines and curves through half-way points — what a freehand stroke's
+/// ink is filled from (`render/path_data.rs`) — as straight steps, twelve to a curve. For
+/// the tests that ask where the ink of a stroke is.
+pub fn steps_of(data: &str) -> Vec<[f64; 2]> {
+    let mut numbers: Vec<f64> = Vec::new();
+    let mut commands: Vec<(char, usize)> = Vec::new();
+    let mut token = String::new();
+    let flush = |token: &mut String, numbers: &mut Vec<f64>| {
+        if !token.is_empty() {
+            numbers.push(token.parse().expect("a number"));
+            token.clear();
+        }
+    };
+    for character in data.chars() {
+        match character {
+            'M' | 'Q' | 'L' | 'Z' => {
+                flush(&mut token, &mut numbers);
+                commands.push((character, numbers.len()));
+            }
+            ' ' => flush(&mut token, &mut numbers),
+            other => token.push(other),
+        }
+    }
+    flush(&mut token, &mut numbers);
+    let mut path: Vec<[f64; 2]> = Vec::new();
+    for (command, at) in commands {
+        match command {
+            'M' | 'L' => path.push([numbers[at], numbers[at + 1]]),
+            'Q' => {
+                let from = *path.last().expect("a pen");
+                let control = [numbers[at], numbers[at + 1]];
+                let to = [numbers[at + 2], numbers[at + 3]];
+                for step in 1..=12 {
+                    let t = f64::from(step) / 12.0;
+                    let mt = 1.0 - t;
+                    path.push([
+                        mt * mt * from[0] + 2.0 * mt * t * control[0] + t * t * to[0],
+                        mt * mt * from[1] + 2.0 * mt * t * control[1] + t * t * to[1],
+                    ]);
+                }
+            }
+            _ => {}
+        }
+    }
+    path
+}
+
+/// Whether `at` is inside the closed path `ink`: the rule a canvas fills by.
+pub fn inked(ink: &[[f64; 2]], at: [f64; 2]) -> bool {
+    let mut winding = 0;
+    for (index, from) in ink.iter().enumerate() {
+        let to = ink[(index + 1) % ink.len()];
+        let side = (to[0] - from[0]) * (at[1] - from[1]) - (at[0] - from[0]) * (to[1] - from[1]);
+        if from[1] <= at[1] && to[1] > at[1] && side > 0.0 {
+            winding += 1;
+        } else if from[1] > at[1] && to[1] <= at[1] && side < 0.0 {
+            winding -= 1;
+        }
+    }
+    winding != 0
+}

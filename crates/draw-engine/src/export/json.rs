@@ -35,10 +35,12 @@ pub fn elements_from_json(json: &str) -> Option<Vec<DrawElement>> {
     // Boards saved before groups could nest carry a single `groupId`. Folded here, at
     // the one door scenes come in through, so nothing downstream has to know the old
     // spelling ever existed. A line's `polygon` flag is sanitized against its own points
-    // the same way — see `normalize_polygon`.
+    // the same way — see `normalize_polygon` — and so are a stroke's pressures against
+    // its points (`normalize_pressures`).
     for element in &mut elements {
         crate::scene::element::normalize_group_ids(element);
         crate::scene::element::normalize_polygon(element);
+        crate::scene::element::normalize_pressures(element);
     }
     Some(elements)
 }

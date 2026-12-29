@@ -19,6 +19,7 @@
 //! Rust. The browser binding is `wasm.rs`, built only for `wasm32`.
 
 pub mod config;
+pub mod plan;
 pub mod rings;
 mod tracer;
 
@@ -26,6 +27,7 @@ mod tracer;
 mod wasm;
 
 pub use config::{PresetName, TraceConfig, TraceMode};
+pub use plan::{FlatLines, LinePlan, PlanArea, PlanKind, PlanObject, PlanStats, PlanStroke};
 pub use rings::{FlatRings, ShapesPayload, TraceShape};
 pub use tracer::{Rendered, TraceStats, Tracer};
 

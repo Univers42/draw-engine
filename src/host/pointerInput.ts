@@ -24,6 +24,9 @@ function processMove(session: HostSession, event: PointerEvent): void {
   // duplicates, and one key doing both meant a duplicate could never snap. It also keeps
   // an arrow end from binding.
   session.engine.setCtrlHeld(event.ctrlKey || event.metaKey);
+  // How hard the pen is pressing at this point of a stroke. The number as the platform
+  // gave it: what it means is the engine's to read.
+  session.engine.setPointerPressure(event.pressure);
   session.engine.movePointer(x, y, event.shiftKey, event.ctrlKey || event.metaKey);
 }
 
@@ -223,6 +226,8 @@ export function attachPointerInput(session: HostSession): () => void {
     }
     intercepted = false;
     engine.setCtrlHeld(event.ctrlKey || event.metaKey);
+    // Before the press, as Ctrl is: a stroke begins with how hard the pen came down.
+    engine.setPointerPressure(event.pressure);
     engine.beginPointer(x, y, event.shiftKey, event.altKey);
   };
 

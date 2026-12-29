@@ -5,6 +5,7 @@ use vtracer::svg::SvgWriter;
 use vtracer::{CancelToken, ColorImage, Progress, Session, VectorDoc};
 
 use crate::config::TraceConfig;
+use crate::plan::LinePlan;
 use crate::rings::{shapes_payload, ShapesPayload};
 use crate::{FLATTEN_TOLERANCE, MAX_RING_POINTS};
 
@@ -40,6 +41,11 @@ pub struct Rendered {
 pub struct Tracer {
     session: Session,
     rendered: Option<Rendered>,
+    /// The picture as it was handed over, for its line plan: the session keeps its own
+    /// copy for clustering and does not lend it.
+    pixels: Vec<u8>,
+    size: (usize, usize),
+    planned: Option<LinePlan>,
 }
 
 impl Tracer {
@@ -55,10 +61,13 @@ impl Tracer {
             ));
         }
         let mut image = ColorImage::new_w_h(width, height);
-        image.pixels = rgba;
+        image.pixels.clone_from(&rgba);
         Ok(Self {
             session: Session::new(image),
             rendered: None,
+            pixels: rgba,
+            size: (width, height),
+            planned: None,
         })
     }
 
@@ -97,6 +106,21 @@ impl Tracer {
 
     pub fn rendered(&self) -> Option<&Rendered> {
         self.rendered.as_ref()
+    }
+
+    /// Reads the picture's line plan (`plan/mod.rs`): the strokes a pen would draw it
+    /// with. Read once and kept; it has no dials.
+    pub fn plan(&mut self) -> Result<&LinePlan, String> {
+        if self.planned.is_none() {
+            self.planned = Some(LinePlan::of(&self.pixels, self.size.0, self.size.1)?);
+        }
+        self.planned
+            .as_ref()
+            .ok_or_else(|| "the picture has no plan".to_string())
+    }
+
+    pub fn planned(&self) -> Option<&LinePlan> {
+        self.planned.as_ref()
     }
 }
 

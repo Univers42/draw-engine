@@ -6,7 +6,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{CanvasRenderingContext2d, Path2d};
 
 use crate::engine::{PaintView, Painter};
-use crate::freehand::Beyond;
+use crate::freehand::{Beyond, Ink, Pressed};
 use crate::interaction::Axis;
 use crate::render::arrowheads::{
     arrowhead_shapes, curve_path_ops, ArrowheadPrimitive, FillRole, Position,
@@ -15,8 +15,9 @@ use crate::render::cache::{shape_fingerprint, ShapeCache};
 use crate::render::default_arrowhead;
 use crate::render::opts::{dash_array, generate_rough_options};
 use crate::render::reveal::{
-    brush_sweeps, ease_out, fill_box, laying_in, outline_progress, partial_outline, partial_points,
-    partial_text, placed, pop_scale, scratch_marks, sketch_so_far, travels, Placed,
+    brush_sweeps, ease_out, fill_box, laying_in, outline_progress, partial_lines, partial_outline,
+    partial_points, partial_pressures, partial_text, picture_uncovered, placed, pop_scale,
+    scratch_marks, scribble, sketch_so_far, travels, uncovers, wipe_clip, Placed, Uncovered,
 };
 use crate::render::scroll::{chrome_digest, layer_key, LayerKey};
 use crate::scene::element::StrokeStyle;
@@ -133,10 +134,20 @@ fn evict_images(live: &[&DrawElement]) {
 fn paint_image(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawElement) {
     let (w, h) = (element.width.abs(), element.height.abs());
     let decoded = decoded_image(element);
+    // Still being drawn in as its scene is played: what its plan — or, with none, a
+    // scribble — has uncovered of it so far (`render/reveal.rs` › `picture_uncovered`).
+    let drawing = tracing(element).map(|progress| picture_uncovered(element, progress));
 
     with_element_transform(ctx, view, element, || match decoded {
         Some(image) => {
-            let _ = ctx.draw_image_with_html_image_element_and_dw_and_dh(&image, 0.0, 0.0, w, h);
+            let whole = || {
+                let _ =
+                    ctx.draw_image_with_html_image_element_and_dw_and_dh(&image, 0.0, 0.0, w, h);
+            };
+            match &drawing {
+                Some(uncovered) => paint_uncovered(ctx, uncovered, whole),
+                None => whole(),
+            }
         }
         None => {
             ctx.save();
@@ -148,6 +159,96 @@ fn paint_image(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawEle
             ctx.restore();
         }
     });
+}
+
+/// Writes a closed straight-sided outline into a path string.
+fn outline_data(data: &mut String, corners: &[[f64; 2]]) {
+    use std::fmt::Write;
+    for (index, corner) in corners.iter().enumerate() {
+        let _ = write!(
+            data,
+            "{}{:.2} {:.2}",
+            if index == 0 { "M" } else { "L" },
+            corner[0],
+            corner[1]
+        );
+    }
+    if !corners.is_empty() {
+        data.push('Z');
+    }
+}
+
+/// The fat lines and the areas of `uncovered` as one path string: every piece closed and
+/// wound clockwise, as `Uncovered` hands them over, so the canvas's non-zero rule reads
+/// them as one region.
+fn uncovered_data(uncovered: &Uncovered) -> String {
+    use std::fmt::Write;
+    let mut data = String::with_capacity(64 * (uncovered.quads.len() + uncovered.discs.len()));
+    for quad in &uncovered.quads {
+        outline_data(&mut data, quad);
+    }
+    for &[x, y, r] in &uncovered.discs {
+        // Two half turns, clockwise: an arc cannot be a whole turn.
+        let _ = write!(
+            data,
+            "M{:.2} {y:.2}A{r:.2} {r:.2} 0 1 1 {:.2} {y:.2}A{r:.2} {r:.2} 0 1 1 {:.2} {y:.2}Z",
+            x + r,
+            x - r,
+            x + r
+        );
+    }
+    for area in &uncovered.areas {
+        outline_data(&mut data, area);
+    }
+    data
+}
+
+/// Paints a picture that is being drawn in: `whole` paints all of it, and it is seen
+/// where `uncovered` says — at full strength under the fat lines laid so far and in the
+/// areas brushed in, and, at the very end, coming up everywhere else.
+///
+/// The area being brushed in is the picture where its outline **and** the marker's bands
+/// both are. That is not a region a path can say, but it is what two clips leave: the
+/// lines with the outline, then the lines with the bands — what is in both is the lines,
+/// and the outline where the marker has been. So the picture is painted once, and a
+/// see-through picture is not painted twice where two regions overlap.
+fn paint_uncovered(ctx: &CanvasRenderingContext2d, uncovered: &Uncovered, whole: impl Fn()) {
+    let alpha = ctx.global_alpha();
+    if uncovered.rest > 0.0 {
+        // What the plan missed. Under what is already uncovered it is painted twice —
+        // which shows only in the see-through pixels of a picture that has them, for the
+        // tenth of the entrance this lasts.
+        ctx.set_global_alpha(alpha * uncovered.rest);
+        whole();
+        ctx.set_global_alpha(alpha);
+    }
+    let lines = uncovered_data(uncovered);
+    if lines.is_empty() && uncovered.brushing.is_none() {
+        return;
+    }
+    ctx.save();
+    match &uncovered.brushing {
+        None => {
+            if let Ok(path) = Path2d::new_with_path_string(&lines) {
+                ctx.clip_with_path_2d(&path);
+            }
+        }
+        Some(brushing) => {
+            let mut with_outline = lines.clone();
+            outline_data(&mut with_outline, &brushing.outline);
+            let mut with_bands = lines;
+            for band in &brushing.bands {
+                outline_data(&mut with_bands, band);
+            }
+            for data in [with_outline, with_bands] {
+                if let Ok(path) = Path2d::new_with_path_string(&data) {
+                    ctx.clip_with_path_2d(&path);
+                }
+            }
+        }
+    }
+    whole();
+    ctx.restore();
 }
 
 thread_local! {
@@ -697,15 +798,13 @@ fn own_alpha(element: &DrawElement) -> f64 {
 }
 
 /// Whether playback **traces** this kind when it is drawn in — a stroke along its path, an
-/// outline then its fill, a text letter by letter — or has nothing to trace: a picture, a
-/// page, a note and a frame come in as a fade does (`scene/playback.rs` › `draw_ms`).
+/// outline then its fill, a text letter by letter, a picture along its plan — or has
+/// nothing to trace: a page, a note and a frame come in as a fade does
+/// (`scene/playback.rs` › `draw_ms`).
 fn is_traced(kind: DrawElementType) -> bool {
     !matches!(
         kind,
-        DrawElementType::Image
-            | DrawElementType::Embed
-            | DrawElementType::StickyNote
-            | DrawElementType::Frame
+        DrawElementType::Embed | DrawElementType::StickyNote | DrawElementType::Frame
     )
 }
 
@@ -731,9 +830,14 @@ fn entrance_look(element: &DrawElement) -> (f64, f64) {
         // `render/reveal.rs` › `placed` says: where each is at a moment, and how clear a
         // built thing still is, come to `with_element_transform` through `PLACED`. And a
         // scratched thing is whole and at full strength under its cover: what is seen of
-        // it is the scene loop's clip (`paint_elements_faded`), never a strength.
+        // it is the scene loop's clip (`paint_elements_faded`), never a strength. So is
+        // an uncovered one; and what is cut in or comes in pieces is simply there, or not.
         EnterKind::Draw
         | EnterKind::Scratch
+        | EnterKind::Scribble
+        | EnterKind::Cut
+        | EnterKind::Pieces
+        | EnterKind::Wipe
         | EnterKind::None
         | EnterKind::Build
         | EnterKind::Drop
@@ -1493,12 +1597,13 @@ fn paint_elements_faded(
         // is what makes a frame read as a window onto a region rather than as a
         // rectangle drawn behind things. The engine decides which children need it.
         let clip = view.frame_clips.get(&element.id);
-        // Scratched out from under its cover: all of it is painted, and cut to where the
-        // scribble has been (`render/reveal.rs` › `scratch_marks`). The box the marks
-        // are laid across is the engine's — its own, or its group's.
+        // Scratched out from under its cover, or uncovered by one hard edge: all of it is
+        // painted, and cut to where the scribble has been (`render/reveal.rs` ›
+        // `scratch_marks`) or to what the edge has passed (`wipe_clip`). The box either
+        // crosses is the engine's — its own, or its group's.
         let scratch = reveal
-            .filter(|reveal| reveal.kind == EnterKind::Scratch)
-            .and_then(|reveal| Some((view.scratch.get(&element.id)?, reveal.progress)));
+            .filter(|reveal| uncovers(reveal.kind))
+            .and_then(|reveal| Some((view.scratch.get(&element.id)?, reveal)));
         let clipped = clip.is_some() || scratch.is_some();
         if clipped {
             ctx.save();
@@ -1515,18 +1620,39 @@ fn paint_elements_faded(
             ctx.rect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
             ctx.clip();
         }
-        if let Some((bounds, progress)) = scratch {
+        if let Some((bounds, reveal)) = scratch {
             // A second clip narrows the first: inside its scene, and where it is uncovered.
             ctx.begin_path();
-            let marks = scratch_marks(
-                bounds.max_x - bounds.min_x,
-                bounds.max_y - bounds.min_y,
-                progress,
-            );
-            for mark in marks {
-                let on_screen = mark.map(|[x, y]| {
-                    crate::world_to_screen(view.camera, bounds.min_x + x, bounds.min_y + y)
-                });
+            let (width, height) = (bounds.max_x - bounds.min_x, bounds.max_y - bounds.min_y);
+            // A scribble's marker is a fat line: straight pieces, and discs where it
+            // turns (`render/reveal.rs` › `scribble`).
+            let scribbled = (reveal.kind == EnterKind::Scribble)
+                .then(|| scribble(width, height, reveal.progress));
+            let marks: Vec<Vec<[f64; 2]>> = match (&scribbled, reveal.kind) {
+                (Some(uncovered), _) => uncovered.quads.iter().map(|quad| quad.to_vec()).collect(),
+                (None, EnterKind::Wipe) => {
+                    vec![wipe_clip(width, height, reveal.from, reveal.progress)]
+                }
+                (None, _) => scratch_marks(width, height, reveal.progress)
+                    .into_iter()
+                    .map(|mark| mark.to_vec())
+                    .collect(),
+            };
+            for &[x, y, r] in scribbled.iter().flat_map(|uncovered| &uncovered.discs) {
+                let centre =
+                    crate::world_to_screen(view.camera, bounds.min_x + x, bounds.min_y + y);
+                let radius = r * view.camera.scale;
+                ctx.move_to(centre.x + radius, centre.y);
+                let _ = ctx.arc(centre.x, centre.y, radius, 0.0, std::f64::consts::TAU);
+                ctx.close_path();
+            }
+            for mark in marks.iter().filter(|mark| mark.len() >= 3) {
+                let on_screen: Vec<crate::camera::Point> = mark
+                    .iter()
+                    .map(|&[x, y]| {
+                        crate::world_to_screen(view.camera, bounds.min_x + x, bounds.min_y + y)
+                    })
+                    .collect();
                 ctx.move_to(on_screen[0].x, on_screen[0].y);
                 for corner in &on_screen[1..] {
                     ctx.line_to(corner.x, corner.y);
@@ -2517,8 +2643,10 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
     // The outline is the 100% stroke's, and the canvas scales it (`freehand_outline`).
     let unit = crate::text::layout::unit_of(element);
     // A stroke cut in two at a joint: its ink at the cut is the whole stroke's
-    // (`freehand::stroke_outline_cut`).
-    let beyond = crate::scene::rig::beyond_of(element);
+    // (`freehand::stroke_outline_cut`). And one that carries its own width is as wide as
+    // the pen pressed (`freehand::stroke_outline_of`).
+    let ink = crate::scene::rig::ink_of(element);
+    let beyond = ink.beyond;
     // A loop with a colour: the colour first, under the ink, as the oracle paints its two
     // shapes in order (`renderElement.ts@1118751f:496-520`). The fill is a drawable like
     // any shape's (`render/shape.rs`), cached and brushed in the same way.
@@ -2540,28 +2668,32 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
         if traced.len() < 2 {
             return;
         }
-        // So far: its far end is where the pen is, not where a cut was.
-        let so_far = Beyond {
-            before: beyond.before,
-            after: &[],
+        // So far: its far end is where the pen is, not where a cut was. Pressed, place
+        // for place, as the whole stroke is — the nib is as wide as the line will be.
+        let pressed = partial_pressures(points, ink.pressed.own, line);
+        let so_far = Ink {
+            points: &traced,
+            beyond: Beyond {
+                before: beyond.before,
+                after: &[],
+            },
+            pressed: Pressed {
+                own: &pressed,
+                before: ink.pressed.before,
+                after: &[],
+            },
         };
-        fill_stroke_fresh(ctx, view, element, &traced, so_far, unit, detail);
+        fill_stroke_fresh(ctx, view, element, so_far, unit, detail);
         return;
     }
     // A stroke its motion has reshaped (`Moved::deformed`): these points are this moment's
     // alone. Not cached, for the reason a traced one is not — the cache is keyed on the
     // points, and a stroke that waves would leave a path behind it at every frame.
     if FRESH.with(std::cell::Cell::get) {
-        fill_stroke_fresh(ctx, view, element, points, beyond, unit, detail);
+        fill_stroke_fresh(ctx, view, element, ink, unit, detail);
         return;
     }
-    let key = crate::render::path_data::freehand_key_cut(
-        points,
-        beyond,
-        element.stroke_width,
-        unit,
-        detail,
-    );
+    let key = crate::render::path_data::freehand_key_of(ink, element.stroke_width, unit, detail);
     with_element_transform(ctx, view, element, || {
         // Far larger than the canvas: its outline clipped here, as a shape's is.
         if let Some(deep) = Deep::of(ctx, element) {
@@ -2569,14 +2701,17 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
                 samples.iter().map(|p| [p[0] / unit, p[1] / unit]).collect()
             };
             let (before, after) = (at_100(beyond.before), at_100(beyond.after));
-            let (outline, corners) = crate::freehand::stroke_outline_cut(
-                &at_100(points),
+            let (outline, corners) = crate::freehand::stroke_outline_of(
+                Ink {
+                    points: &at_100(points),
+                    beyond: Beyond {
+                        before: &before,
+                        after: &after,
+                    },
+                    pressed: ink.pressed,
+                },
                 element.stroke_width / unit,
                 crate::freehand::THINNING,
-                Beyond {
-                    before: &before,
-                    after: &after,
-                },
             );
             if outline.len() < 3 {
                 return;
@@ -2615,7 +2750,7 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
             let mut cache = cache.borrow_mut();
             let path = cache.entry(key).or_insert_with(|| {
                 count_path_lookup(false);
-                freehand_path(points, beyond, element.stroke_width, unit, detail)
+                freehand_path(ink, element.stroke_width, unit, detail)
             });
             if let Some(path) = path {
                 if unit != 1.0 {
@@ -2627,20 +2762,19 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
     });
 }
 
-/// Fills the ink of a freehand stroke through `points`, built for this frame and kept
+/// Fills the ink of a freehand stroke made from `ink`, built for this frame and kept
 /// nowhere: a stroke so far while it is traced, or one a motion has reshaped.
 fn fill_stroke_fresh(
     ctx: &CanvasRenderingContext2d,
     view: [f64; 6],
     element: &DrawElement,
-    points: &[[f64; 2]],
-    beyond: Beyond<'_>,
+    ink: Ink<'_>,
     unit: f64,
     detail: f64,
 ) {
     with_element_transform(ctx, view, element, || {
         set_ink_fill(ctx, &element.stroke_color);
-        if let Some(path) = freehand_path(points, beyond, element.stroke_width, unit, detail) {
+        if let Some(path) = freehand_path(ink, element.stroke_width, unit, detail) {
             if unit != 1.0 {
                 let _ = ctx.scale(unit, unit);
             }
@@ -2659,15 +2793,13 @@ fn fill_stroke_fresh(
 /// The path a stroke is filled from, in the units of the stroke it stands for at 100%:
 /// the caller scales the canvas by `size_scale` (`path_data::freehand_outline`).
 fn freehand_path(
-    points: &[[f64; 2]],
-    beyond: Beyond<'_>,
+    ink: Ink<'_>,
     stroke_width: f64,
     size_scale: f64,
     detail_scale: f64,
 ) -> Option<Path2d> {
-    let data = crate::render::path_data::freehand_path_data_cut(
-        points,
-        beyond,
+    let data = crate::render::path_data::freehand_path_data_of(
+        ink,
         stroke_width,
         size_scale,
         detail_scale,
@@ -2688,6 +2820,11 @@ fn paint_text(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawElem
     let text = element.text.as_deref().unwrap_or("");
     // Still being traced as its scene is played: letter by letter.
     let text = tracing(element).map_or(text, |progress| partial_text(text, progress));
+    // Or coming in pieces: the lines that are there, each whole.
+    let text = REVEAL
+        .with(std::cell::Cell::get)
+        .filter(|reveal| reveal.kind == EnterKind::Pieces)
+        .map_or(text, |reveal| partial_lines(text, reveal.progress));
     if text.is_empty() {
         return;
     }
@@ -3299,12 +3436,10 @@ fn trace_outlines_where(
             Outline::Freehand => {
                 // The same `Path2D` the ink is filled from, so the trace hugs the stroke
                 // exactly and costs no new geometry.
-                let points = element.points.as_deref().unwrap_or(&[]);
                 let unit = crate::text::layout::unit_of(element);
-                let beyond = crate::scene::rig::beyond_of(element);
-                let key = crate::render::path_data::freehand_key_cut(
-                    points,
-                    beyond,
+                let ink = crate::scene::rig::ink_of(element);
+                let key = crate::render::path_data::freehand_key_of(
+                    ink,
                     element.stroke_width,
                     unit,
                     view.detail_scale,
@@ -3313,13 +3448,7 @@ fn trace_outlines_where(
                 FREEHAND.with(|cache| {
                     let mut cache = cache.borrow_mut();
                     let path = cache.entry(key).or_insert_with(|| {
-                        freehand_path(
-                            points,
-                            beyond,
-                            element.stroke_width,
-                            unit,
-                            view.detail_scale,
-                        )
+                        freehand_path(ink, element.stroke_width, unit, view.detail_scale)
                     });
                     if let Some(path) = path {
                         // The path is the 100% stroke's (`freehand_outline`): scaled here,

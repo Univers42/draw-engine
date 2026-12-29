@@ -621,6 +621,9 @@ impl DrawEngine {
                     element.width = (max_x - min_x).max(least);
                     element.height = (max_y - min_y).max(least);
                     element.points = Some(shifted);
+                    // The record of how hard the pen pressed is kept only if the device
+                    // showed it reads pressure at all.
+                    super::pointer::settle_pressures(&mut element);
                     let id = element.id.clone();
                     self.scene.put(element.clone());
                     // The whole gesture is one history entry: the stroke is never

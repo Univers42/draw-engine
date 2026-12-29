@@ -79,10 +79,10 @@ pub struct PaintView<'a> {
     /// when its line changes shape. What is not in it is painted as it always is. Empty
     /// unless a scene is playing, and in an export: at rest nothing moves.
     pub motion: std::collections::HashMap<String, crate::scene::motion::Moved>,
-    /// The box each thing being scratched out is uncovered over, in the world, by id
-    /// (`render/reveal.rs` › `scratch_boxes`): its own, or its group's. The painter lays
-    /// the scribble's marks across it and clips the thing to them. Empty unless a scene
-    /// with a scratch entrance under way is playing.
+    /// The box each thing being scratched out or uncovered is uncovered over, in the
+    /// world, by id (`render/reveal.rs` › `scratch_boxes`): its own, or its group's. The
+    /// painter lays the scribble's marks across it, or an Uncover's one edge, and clips
+    /// the thing to them. Empty unless a scene with such an entrance under way is playing.
     pub scratch: std::collections::HashMap<String, WorldBounds>,
     /// What is ghosted under each flipbook cel, by the cel's id: the cel before it, moved
     /// to lie where this one is (`flipbook.rs`). Empty unless the onion skin is on.

@@ -37,7 +37,7 @@ use super::motion::{
     GroupMotion, Motion, Moved, STILL,
 };
 use super::playback::unit_end;
-use crate::freehand::Beyond;
+use crate::freehand::{Beyond, Ink, Pressed};
 use crate::text::layout::unit_of;
 
 /// The most acts one element has. The contract refuses a longer list; one that reached
@@ -151,12 +151,34 @@ pub const MAX_CUT_SAMPLES: usize = 2;
 ///
 /// `before` are the samples before its first point, in the order they were drawn, and
 /// `after` the ones after its last. An end that was not cut has none.
+///
+/// A stroke that carries its own width (`DrawElement::pressures`) keeps, with each of
+/// those samples, **how hard the pen pressed there**: the line is as wide at the cut as
+/// the samples either side of it were pressed, and one of those is past the cut.
+/// `before_pressures` and `after_pressures`, one for each sample of that end, and absent
+/// for a stroke whose width is worked out.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Cut {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<Vec<[f64; 2]>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<Vec<[f64; 2]>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_pressures: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_pressures: Option<Vec<f64>>,
+}
+
+/// `pressures` when there is one for each of `samples`, and nothing when there is not.
+fn pressures_of<'a>(
+    pressures: Option<&'a Vec<f64>>,
+    samples: Option<&'a Vec<[f64; 2]>>,
+) -> &'a [f64] {
+    pressures
+        .map(Vec::as_slice)
+        .filter(|pressures| pressures.len() == places(samples).len())
+        .unwrap_or(&[])
 }
 
 /// `samples` when every one of them is a place, and nothing when one is not.
@@ -188,13 +210,36 @@ impl Cut {
         }
     }
 
+    /// How hard the pen pressed at each of [`Self::before`]: the pressures of the same
+    /// samples, the last [`MAX_CUT_SAMPLES`]. Empty unless there is one for every sample
+    /// stored before the cut — a list of another length says nothing of which is which.
+    pub fn before_pressures(&self) -> &[f64] {
+        let all = pressures_of(self.before_pressures.as_ref(), self.before.as_ref());
+        &all[all.len().saturating_sub(self.before().len())..]
+    }
+
+    /// How hard the pen pressed at each of [`Self::after`], as [`Self::before_pressures`]
+    /// is of the samples before.
+    pub fn after_pressures(&self) -> &[f64] {
+        let all = pressures_of(self.after_pressures.as_ref(), self.after.as_ref());
+        &all[..all.len().min(self.after().len())]
+    }
+
     /// This as it is stored: what is read of each end, and `None` for nothing at all,
     /// which is never written.
     #[must_use]
     pub fn normalized(&self) -> Option<Self> {
         let kept = |samples: &[[f64; 2]]| (!samples.is_empty()).then(|| samples.to_vec());
+        let pressed = |pressures: &[f64]| (!pressures.is_empty()).then(|| pressures.to_vec());
         let (before, after) = (kept(self.before()), kept(self.after()));
-        (before.is_some() || after.is_some()).then_some(Self { before, after })
+        (before.is_some() || after.is_some()).then(|| Self {
+            before_pressures: before
+                .as_ref()
+                .and_then(|_| pressed(self.before_pressures())),
+            after_pressures: after.as_ref().and_then(|_| pressed(self.after_pressures())),
+            before,
+            after,
+        })
     }
 
     /// These samples gone with a stroke whose points a motion has taken from `rest` to
@@ -236,6 +281,9 @@ impl Cut {
                 .after
                 .as_ref()
                 .map(|samples| samples.iter().copied().map(with(last, last - 1)).collect()),
+            // How hard the pen pressed is no place: it goes nowhere.
+            before_pressures: self.before_pressures.clone(),
+            after_pressures: self.after_pressures.clone(),
         }
     }
 }
@@ -248,6 +296,31 @@ pub fn beyond_of(element: &DrawElement) -> Beyond<'_> {
         .as_ref()
         .filter(|_| element.kind == DrawElementType::Freedraw)
         .map_or(Beyond::NONE, Cut::beyond)
+}
+
+/// How hard the pen pressed at each sample of `element` and of what was past its cut
+/// ends, for its ink: none for anything but a freehand stroke that carries its own width
+/// (`DrawElement::pressed`).
+pub fn pressed_of(element: &DrawElement) -> Pressed<'_> {
+    let Some(own) = element.pressed() else {
+        return Pressed::NONE;
+    };
+    let cut = element.cut.as_ref();
+    Pressed {
+        own,
+        before: cut.map_or(&[], Cut::before_pressures),
+        after: cut.map_or(&[], Cut::after_pressures),
+    }
+}
+
+/// Everything the ink of `element` is made from ([`Ink`]): its points, what was past its
+/// cut ends, and how hard the pen pressed.
+pub fn ink_of(element: &DrawElement) -> Ink<'_> {
+    Ink {
+        points: element.points.as_deref().unwrap_or(&[]),
+        beyond: beyond_of(element),
+        pressed: pressed_of(element),
+    }
 }
 
 /// What an element keeps in its own coordinates beside its points: its [`Joint`], and
@@ -313,6 +386,8 @@ impl Places {
             cut: self.cut.as_ref().map(|cut| Cut {
                 before: all(&cut.before),
                 after: all(&cut.after),
+                before_pressures: cut.before_pressures.clone(),
+                after_pressures: cut.after_pressures.clone(),
             }),
             acts: self.acts.clone(),
         }

@@ -17,7 +17,7 @@ use crate::scene::geometry::{
     distance_to_segment, drawn_path, encloses_its_interior, is_path_a_loop, is_point_based,
     is_transparent, mirror_signs, rotation_center,
 };
-use crate::scene::path_cut::PathPiece;
+use crate::scene::path_cut::{nearest_on, pressure_at, PathPiece};
 use crate::scene::rig::{carry_places, Cut};
 use crate::selection::linear::{
     from_world_points, path_fraction_at_point, path_point_at_fraction, world_points,
@@ -284,7 +284,40 @@ pub fn path_piece_of(element: &DrawElement) -> Option<PathPiece> {
     if smooth && points.len() >= 3 && pinned_count <= MAX_PIECE_POINTS {
         return Some(PathPiece::whole(pinned(&points), true, closed));
     }
-    Some(PathPiece::whole(points, smooth, closed))
+    // A stroke that carries its own width is cut with it: every piece keeps, point for
+    // point, how hard the pen pressed.
+    let whole = PathPiece::whole(points, smooth, closed);
+    Some(match element.pressed() {
+        Some(pressures) => whole.pressed(pressures),
+        None => whole,
+    })
+}
+
+/// How hard the pen pressed at each of `world`, read off `source`: a stroke that carries
+/// its own width, and places in the world that are on it or beside it. Each takes the
+/// pressure of the place on the stroke nearest to it. `None` for a source that carries
+/// none.
+///
+/// For what is left of a stroke's **area** when the eraser has carved it
+/// ([`area_elements`]): its edge is a new run of points, part of it along the stroke and
+/// part along the eraser's ring, and no point of it is one the stroke had.
+///
+/// ponytail: nearest, not "the same place along the line". Where a stroke crosses itself
+/// a point of the edge takes the pressure of whichever pass is first found, and the edge
+/// the eraser made takes the pressure of the stroke where the ring left it. A step in
+/// width there is the worst of it, on an edge that was never drawn.
+fn pressures_along(source: &DrawElement, world: &[Point]) -> Option<Vec<f64>> {
+    let pressures = source.pressed()?;
+    let path = world_points(source);
+    if path.len() != pressures.len() {
+        return None;
+    }
+    Some(
+        world
+            .iter()
+            .map(|at| pressure_at(pressures, nearest_on(&path, *at).0))
+            .collect(),
+    )
 }
 
 /// A freehand stroke through `world`: its origin at the corner of its points, as a stroke
@@ -352,6 +385,12 @@ pub fn piece_element(source: &DrawElement, piece: &PathPiece) -> DrawElement {
     } else {
         from_world_points(&base, &piece.points)
     };
+    // How hard the pen pressed goes with the points, one for one — or not at all: a
+    // piece is never left with the pressures of the stroke it was cut from.
+    let in_step = next.kind == DrawElementType::Freedraw
+        && !piece.pressures.is_empty()
+        && piece.pressures.len() == piece.points.len();
+    next.pressures = in_step.then(|| piece.pressures.clone());
     if !piece.closed && next.polygon == Some(true) {
         next.polygon = Some(false);
     }
@@ -389,6 +428,8 @@ fn settle_places(source: &DrawElement, next: &mut DrawElement, has_start: bool, 
         Cut {
             before: cut.before.filter(|_| has_start),
             after: cut.after.filter(|_| has_end),
+            before_pressures: cut.before_pressures.filter(|_| has_start),
+            after_pressures: cut.after_pressures.filter(|_| has_end),
         }
         .normalized()
     });
@@ -413,6 +454,11 @@ fn loop_through(source: &DrawElement, ring: &[Point]) -> DrawElement {
     } else {
         from_world_points(&base, &closed)
     };
+    // A new run of points: each is pressed as the stroke was nearest to it, or the
+    // stroke's pressures would be left on points they were never for.
+    next.pressures = (next.kind == DrawElementType::Freedraw)
+        .then(|| pressures_along(source, &closed))
+        .flatten();
     if next.kind == DrawElementType::Line {
         next.polygon = Some(true);
     }

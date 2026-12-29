@@ -314,6 +314,7 @@ fn an_entrance_and_a_scene_timing_survive_the_scene_document() {
         kind: Some(EnterKind::Fade),
         speed: Some(EnterSpeed::Slow),
         with: Some(true),
+        ..Entrance::default()
     };
     let mut frame = scene_frame();
     frame.scene = Some(SceneTiming {
@@ -471,7 +472,7 @@ fn an_entrance_is_set_on_the_selection_as_one_step_and_a_default_is_not_stored()
         Some(Entrance {
             kind: Some(EnterKind::Pop),
             speed: Some(EnterSpeed::Fast),
-            with: None,
+            ..Entrance::default()
         })
     );
     assert_eq!(enter(&engine, "b"), enter(&engine, "a"));

@@ -539,6 +539,14 @@ impl WasmEngine {
         self.cell.borrow_mut().engine.set_alt_held(held);
     }
 
+    /// How hard the pointer is pressing — the platform's `PointerEvent.pressure`, as it
+    /// came — for the pointer event about to be reported. A freehand stroke records it;
+    /// see `DrawEngine::set_pointer_pressure`.
+    #[wasm_bindgen(js_name = setPointerPressure)]
+    pub fn set_pointer_pressure(&self, pressure: f64) {
+        self.cell.borrow_mut().engine.set_pointer_pressure(pressure);
+    }
+
     /// Sets how wide the eraser is, a diameter in screen pixels, and returns what the
     /// engine kept after clamping. See `DrawEngine::set_eraser_size`.
     #[wasm_bindgen(js_name = setEraserSize)]

@@ -126,7 +126,7 @@ impl<T: Serialize> Serialize for Shared<T> {
 
 impl<T: PartialEq> Shared<T> {
     /// What every one of `values` is, or [`Shared::Mixed`]. `None` for no values.
-    fn of(mut values: impl Iterator<Item = T>) -> Option<Self> {
+    pub(super) fn of(mut values: impl Iterator<Item = T>) -> Option<Self> {
         let first = values.next()?;
         Some(if values.all(|value| value == first) {
             Self::All(first)
@@ -655,20 +655,31 @@ impl DrawEngine {
                 )
                 .filter(|samples: &Vec<[f64; 2]>| !samples.is_empty())
             };
+            // A stroke that carries its own width keeps, with the samples past the cut,
+            // how hard the pen pressed at each: the line is as wide at the cut as the
+            // samples either side of it were pressed.
+            let (pressed_before, pressed_after) = Self::pressures_past(stroke, &flat, position)
+                .map_or((None, None), |(before, after)| (Some(before), Some(after)));
             // The first piece ends at the cut, and the second begins there.
             let (ends, begins) = if root_is_first {
                 (&mut root, &mut far)
             } else {
                 (&mut far, &mut root)
             };
+            let had = ends.cut.take().unwrap_or_default();
             ends.cut = Cut {
-                before: ends.cut.take().and_then(|cut| cut.before),
+                before: had.before,
+                before_pressures: had.before_pressures,
                 after: own(ends, &after),
+                after_pressures: pressed_after,
             }
             .normalized();
+            let had = begins.cut.take().unwrap_or_default();
             begins.cut = Cut {
                 before: own(begins, &before),
-                after: begins.cut.take().and_then(|cut| cut.after),
+                before_pressures: pressed_before,
+                after: had.after,
+                after_pressures: had.after_pressures,
             }
             .normalized();
         }
@@ -728,6 +739,52 @@ impl DrawEngine {
         flat: &[Point],
         position: f64,
     ) -> (Vec<[f64; 2]>, Vec<[f64; 2]>) {
+        let (drawn, before, after) = Self::drawn_about(stroke, flat, position);
+        (drawn[before].to_vec(), drawn[after].to_vec())
+    }
+
+    /// How hard the pen pressed at each of [`Self::samples_past`], for a stroke that
+    /// carries its own width: the pressures of the same samples, in the same order.
+    /// `None` for a stroke whose width is worked out, which keeps none.
+    ///
+    /// A sample past an earlier cut that came with no pressure is given the one the
+    /// piece has at that end — what the ink reads it as (`freehand.rs` ›
+    /// `whole_pressures`).
+    fn pressures_past(
+        stroke: &DrawElement,
+        flat: &[Point],
+        position: f64,
+    ) -> Option<(Vec<f64>, Vec<f64>)> {
+        let pressed = crate::scene::rig::pressed_of(stroke);
+        let own = stroke.pressed().filter(|own| own.len() == flat.len())?;
+        let beyond = beyond_of(stroke);
+        let (lead, trail) = (!beyond.before.is_empty(), !beyond.after.is_empty());
+        let past = |stored: &[f64], samples: usize, at_end: f64| -> Vec<f64> {
+            if stored.len() == samples {
+                stored.to_vec()
+            } else {
+                vec![at_end; samples]
+            }
+        };
+        let mut drawn = past(pressed.before, beyond.before.len(), own[0]);
+        drawn.extend(&own[usize::from(lead)..own.len() - usize::from(trail)]);
+        drawn.extend(past(pressed.after, beyond.after.len(), own[own.len() - 1]));
+        let (_, before, after) = Self::drawn_about(stroke, flat, position);
+        Some((drawn[before].to_vec(), drawn[after].to_vec()))
+    }
+
+    /// The samples of `stroke` as it was **drawn** — those past its own cut ends in their
+    /// places, the points those cuts made left out — in the world, and which of them are
+    /// just before and just after `position`: the two runs [`Self::samples_past`] keeps.
+    fn drawn_about(
+        stroke: &DrawElement,
+        flat: &[Point],
+        position: f64,
+    ) -> (
+        Vec<[f64; 2]>,
+        std::ops::RangeInclusive<usize>,
+        std::ops::Range<usize>,
+    ) {
         let beyond = beyond_of(stroke);
         let matrix = element_matrix(stroke);
         let (lead, trail) = (!beyond.before.is_empty(), !beyond.after.is_empty());
@@ -767,10 +824,9 @@ impl DrawEngine {
             (at.floor().max(0.0) as usize).min(drawn.len() - 1),
             (at.ceil().max(0.0) as usize).min(drawn.len() - 1),
         );
-        (
-            drawn[(before + 1).saturating_sub(MAX_CUT_SAMPLES)..=before].to_vec(),
-            drawn[after..drawn.len().min(after + MAX_CUT_SAMPLES)].to_vec(),
-        )
+        let kept_before = (before + 1).saturating_sub(MAX_CUT_SAMPLES)..=before;
+        let kept_after = after..drawn.len().min(after + MAX_CUT_SAMPLES);
+        (drawn, kept_before, kept_after)
     }
 
     /// Takes the joint off the selection. What was pinned to those stays pinned.
