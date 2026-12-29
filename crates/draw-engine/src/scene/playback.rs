@@ -120,6 +120,18 @@ pub struct SceneTiming {
     /// under it while it is drawn on. Not the play order, which is the path's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
+    /// What is said over the scene: its sentence of the script (`scene/script.rs`). A note
+    /// and nothing more — it is not painted and times nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// How long the scene is meant to last, its drawing included, in milliseconds: the
+    /// estimate from its sentence's words. Read by the one length rule (`scene/length.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<u32>,
+    /// The small part of its voice (`scene/voice.rs`): which take, how long, how loud,
+    /// trimmed to where. The sound itself is the frame's `sound`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<super::voice::SceneVoice>,
 }
 
 impl SceneTiming {
@@ -128,7 +140,12 @@ impl SceneTiming {
     }
 
     pub fn is_default(&self) -> bool {
-        !self.instant() && self.after.is_none() && self.timing_is_default()
+        !self.instant()
+            && self.after.is_none()
+            && self.note.is_none()
+            && self.target.is_none()
+            && self.voice.is_none()
+            && self.timing_is_default()
     }
 
     fn timing_is_default(&self) -> bool {

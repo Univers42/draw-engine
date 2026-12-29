@@ -154,6 +154,8 @@ impl WasmEngine {
     /// Ends the show: the scene is painted as it is.
     #[wasm_bindgen(js_name = clearPlayback)]
     pub fn clear_playback(&self) {
+        // The pictures kept for the show are the cache's to drop again (`pictures.rs`).
+        super::pictures::release();
         self.cell.borrow_mut().engine.clear_playback();
         self.flush();
     }

@@ -43,7 +43,10 @@ import type {
   PngExport,
   RestoreOutcome,
   ScenePlan,
+  SceneShape,
+  SceneVoice,
   SceneTiming,
+  ScriptLine,
   SelectionStyle,
   SecondaryPanEnd,
   SecondaryPanStart,
@@ -53,6 +56,7 @@ import type {
   TextEditLayout,
   ThumbnailExport,
   VerticalAlign,
+  VoiceFacts,
   ZOrderMode,
 } from "./types";
 
@@ -1269,6 +1273,29 @@ export class DrawEngine {
   }
 
   /**
+   * Whether the scene `frameId` can be shown whole: every picture on show in it has been
+   * decoded. **A poll**, to be asked once a frame — the engine has no promise to give.
+   * Each call begins the decoding of a few more pictures, this scene's first and then
+   * those of the scene after it on the path, and keeps them decoded until `clearPlayback`
+   * or until another scene is asked for. The player and the exporter hold a scene's clock
+   * until this is true, so no picture is a faint box on its scene's first frame. True for
+   * a scene with no pictures and for a frame that is not there. Writes nothing.
+   */
+  sceneReady(frameId: string): boolean {
+    return this.inner.sceneReady(frameId);
+  }
+
+  /**
+   * Whether a picture of the whole board can be painted whole: every picture on it has
+   * been decoded. A poll like `sceneReady`, for `exportThumbnail`: asked in idle time, a
+   * few pictures are begun at each call, so a board of hundreds never stops the page to
+   * decode them all at once. They are kept until `exportThumbnail` has painted them.
+   */
+  picturesReady(): boolean {
+    return this.inner.picturesReady();
+  }
+
+  /**
    * Adds the flipbook cel after the selected frame, to its right, and selects it: empty,
    * or with a copy of what that frame holds when `copy`. One step. The frame it follows
    * becomes a cel too if nobody had timed it. Its id, or `null` when exactly one frame is
@@ -1276,6 +1303,99 @@ export class DrawEngine {
    */
   addNextFrame(copy: boolean): string | null {
     return this.inner.addNextFrame(copy) ?? null;
+  }
+
+  /**
+   * Makes one scene of `shape` for each sentence of `script`, and selects them: a frame of
+   * that shape holding the sentence as a text, with the sentence as its note
+   * (`scene.note`) and its length estimated from its words (`scene.target`,
+   * `max(2 s, words × 0.4 s)`). They are laid as a sheet under whatever the board holds
+   * and played after the scenes it already has. **One step**: one undo takes all of it
+   * away. A sentence with nothing in it makes no scene, and at most `MAX_SCRIPT_SCENES`
+   * are made. The new frames' ids, in order.
+   */
+  addScenes(shape: SceneShape, script: readonly ScriptLine[]): string[] {
+    return parseJson<string[]>(
+      this.inner.addScenesJson(JSON.stringify({ shape, scenes: script })),
+      [],
+    );
+  }
+
+  /**
+   * Sets the sentence of the scene `frameId`, and with it the length its `words` come to.
+   * An empty sentence takes both away. One step. The caption on the board is a text like
+   * any other and is not touched. Whether anything changed.
+   */
+  setSceneNote(frameId: string, note: string, words: number): boolean {
+    return this.inner.setSceneNote(frameId, note, Math.max(0, Math.round(words)));
+  }
+
+  /**
+   * How long a scene of `words` words is meant to last, in milliseconds:
+   * `max(2 s, words × 0.4 s)`, the estimate `addScenes` and `setSceneNote` write. For a
+   * host that shows a script's length before any scene is made of it.
+   */
+  targetMs(words: number): number {
+    return this.inner.targetMs(Math.max(0, Math.round(words)));
+  }
+
+  /**
+   * Lets the selected scenes' typed hold go, so each lasts what its voice or its words
+   * say again. One step.
+   */
+  clearSceneHold(): void {
+    this.inner.clearSceneHold();
+  }
+
+  /**
+   * Gives the scene `frameId` a voice: `sound` is the take as a `data:audio/…;base64,` URL
+   * and `voice` what was measured of it. Whatever voice it had is replaced. **One step.**
+   * The scene then lasts as long as the voice is heard and 0.3 s more, never less than its
+   * drawing, unless a hold is typed (`scenePlan`). Whether anything was written: nothing
+   * is for a sound that is not one, a voice with no id or no length, or a frame that is
+   * not there.
+   *
+   * The sound is big bytes, carried as an image's picture is: the host sends it and stores
+   * it once, and an edit of the frame that arrives without it keeps the one here when it
+   * names the same take.
+   */
+  setSceneVoice(frameId: string, sound: string, voice: SceneVoice): boolean {
+    return this.inner.setSceneVoice(frameId, sound, JSON.stringify(voice));
+  }
+
+  /** Takes the voice of the scene `frameId` away, sound and all. One step. Whether it had one. */
+  clearSceneVoice(frameId: string): boolean {
+    return this.inner.clearSceneVoice(frameId);
+  }
+
+  /**
+   * Trims the voice of the scene `frameId` to the part between `from` and `to`, in
+   * milliseconds of the take; `null` is the take's own start, or end. The take is not cut.
+   * One step. Whether anything changed.
+   */
+  trimSceneVoice(frameId: string, from: number | null, to: number | null): boolean {
+    const whole = (ms: number | null): number | undefined =>
+      ms === null ? undefined : Math.max(0, Math.round(ms));
+    return this.inner.trimSceneVoice(frameId, whole(from), whole(to));
+  }
+
+  /**
+   * Puts back the sound of the scene `frameId` where the frame has its voice and not its
+   * sound — an older page edited the frame and dropped it. One step. Whether it was put
+   * back.
+   */
+  restoreSceneSound(frameId: string, sound: string): boolean {
+    return this.inner.restoreSceneSound(frameId, sound);
+  }
+
+  /** Every scene's voice: the small part of each, and whether its sound is here. Never the bytes. */
+  sceneVoices(): VoiceFacts[] {
+    return parseJson<VoiceFacts[]>(this.inner.sceneVoicesJson(), []);
+  }
+
+  /** The sound of the scene `frameId` as its `data:` URL, or `null` when it has none here. */
+  sceneSound(frameId: string): string | null {
+    return this.inner.sceneSound(frameId) ?? null;
   }
 
   /**
@@ -1473,6 +1593,19 @@ export class DrawEngine {
   exportThumbnail(options: ThumbnailExport = {}): Promise<Blob | null> {
     const pending = this.inner.exportThumbnail(options.darkMode);
     return pending === undefined ? Promise.resolve(null) : pending.then(encodedBlob);
+  }
+
+  /**
+   * The thumbnail `exportThumbnail` gives, made a little at a time: each call paints for
+   * about `budgetMs` and answers `null` — not yet — until the picture is whole, when it
+   * answers the promise of its PNG. For idle time: a board of hundreds of pictures is a
+   * third of a second to paint in one call, and every picture has to be decoded first
+   * (`picturesReady`, which this asks). The thumbnail never holds a picture's faint box.
+   * An edit part-way starts it again.
+   */
+  thumbnailStep(budgetMs: number, options: ThumbnailExport = {}): Promise<Blob | null> | null {
+    const pending = this.inner.thumbnailStep(options.darkMode, budgetMs);
+    return pending === undefined ? null : pending.then(encodedBlob);
   }
 
   /**

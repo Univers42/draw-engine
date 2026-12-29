@@ -389,6 +389,11 @@ export interface DrawElement extends DrawElementStyle {
   cut?: Cut;
   /** A frame's timing as a scene; absent is the default hold and the flight. */
   scene?: SceneTiming;
+  /**
+   * A frame's voice as a scene, as a `data:audio/…;base64,` URL: the bytes of the take
+   * its `scene.voice` names. Big bytes, sent once and stored once, like a picture.
+   */
+  sound?: string;
   version: number;
   versionNonce: number;
   updated: number;
@@ -929,6 +934,12 @@ export interface DebugSnapshot {
     pathCacheMisses: number;
     pathCacheLen: number;
     /**
+     * How many times a picture's faint box was painted in place of the picture, by a frame
+     * or by an export, since the page loaded. A played scene and a picture of the board
+     * never should: read it either side of one.
+     */
+    picturePlaceholders: number;
+    /**
      * Rough geometry, the layer *behind* the path cache — consulted only when that one
      * misses. So `shapeCacheHits` is normally zero however well things are going, and
      * reading it as "the cache is broken" is exactly backwards. Use `pathCache*`.
@@ -1275,7 +1286,91 @@ export interface SceneTiming {
   instant?: boolean;
   /** The frame this one follows as a cel: whose content is ghosted under it. */
   after?: string;
+  /** What is said over the scene: its sentence of the script. Not painted. */
+  note?: string;
+  /**
+   * How long the scene is meant to last, its drawing included, in milliseconds: the
+   * estimate from its sentence's words (`targetMs`). Read by the one length rule, after a
+   * typed `hold` and a voice.
+   */
+  target?: number;
+  /**
+   * The small part of its voice: which take, how long, how loud. The sound itself is the
+   * frame's `sound`. Read by the one length rule, after a typed `hold`.
+   */
+  voice?: SceneVoice;
 }
+
+/** How much sound one value of a voice's `env` stands for, in milliseconds. */
+export const ENV_STEP_MS = 20;
+
+/**
+ * The small part of a scene's voice, as it is stored on the frame's `scene`. The bytes
+ * are apart, on the frame's `sound`: big bytes, sent once and stored once.
+ */
+export interface SceneVoice {
+  /** Which take this is: a new recording is a new id. */
+  id: string;
+  /** How long the whole take is, in milliseconds. */
+  ms: number;
+  /** How loud it is every `ENV_STEP_MS`, a byte each, in base64. */
+  env?: string;
+  /** What it is played at, in percent; absent is 100. */
+  gain?: number;
+  /** Where its start and its end are trimmed to, in milliseconds of the take. */
+  from?: number;
+  to?: number;
+}
+
+/** A scene's voice as a panel lists it: the small part, and whether the bytes are here. */
+export interface VoiceFacts extends SceneVoice {
+  frameId: string;
+  /** How long it is heard for, between its trimmed ends. */
+  playedMs: number;
+  /** Whether this scene has the sound itself; false while it is still on its way. */
+  hasSound: boolean;
+  /** How long the sound is as stored, in characters of its `data:` URL. */
+  chars: number;
+  /** What a player lays at the scene's first moment; absent while the sound is not here. */
+  plan?: VoicePlan;
+}
+
+/**
+ * What a host that plays or exports a scene lays at the scene's first moment: the part of
+ * the take between `fromMs` and `toMs`, at `gain` (a factor, 1 as recorded).
+ */
+export interface VoicePlan {
+  id: string;
+  fromMs: number;
+  toMs: number;
+  gain: number;
+}
+
+/** The shape of a video's scenes: 1920 by 1080, 1080 by 1920 or 1080 by 1080 units. */
+export const SCENE_SHAPES = ["landscape", "vertical", "square"] as const;
+export type SceneShape = (typeof SCENE_SHAPES)[number];
+
+/** The most scenes `addScenes` makes of one script: the engine's `MAX_SCRIPT_SCENES`. */
+export const MAX_SCRIPT_SCENES = 200;
+
+/**
+ * One sentence of a script, as `addScenes` takes it. The host has the browser's rules for
+ * where a sentence ends and what a word is; the engine has the arithmetic.
+ */
+export interface ScriptLine {
+  /** The sentence: the scene's note, and its caption. */
+  note: string;
+  /** How many words it has: what its length is estimated from. */
+  words: number;
+  /** What the scene is called in the list of scenes; the default name without one. */
+  name?: string;
+}
+
+/**
+ * Which line of the length rule gives a scene its length: a hold that was typed, the
+ * voice on it, the words of its sentence, or nothing said (the default hold).
+ */
+export type LengthFrom = "hold" | "voice" | "words" | "default";
 
 /** The selection's entrance, resolved: a value everything shares, or `null` for mixed. */
 export interface EnterFacts {
@@ -1317,10 +1412,22 @@ export interface EnterFacts {
 
 /** The selected scenes' timing, resolved: `null` for mixed. `hold` is in milliseconds. */
 export interface SceneFacts {
+  /** How long each stays once drawn, as it is played: typed, or what the rule comes to. */
   hold: number | null;
   transition: SceneTransition | null;
   /** Whether what they hold is there at once: a flipbook's cels. */
   instant: boolean | null;
+  /** How long each lasts, its drawing and its hold. */
+  length: number | null;
+  /** Which line of the length rule that is. */
+  from: LengthFrom | null;
+  /**
+   * What it would go by with the typed hold let go (`clearSceneHold`): its voice or its
+   * words. `null` with no hold typed, or with nothing but the default under it.
+   */
+  withoutHold: LengthFrom | null;
+  /** The one scene selected: its frame's id. `null` for several. */
+  frameId: string | null;
 }
 
 /** One scene for the host that plays them, in milliseconds. */
@@ -1328,7 +1435,15 @@ export interface ScenePlan {
   frameId: string;
   /** How long its children take to come in. */
   drawMs: number;
-  /** How long the finished scene then stays. */
+  /**
+   * How long the finished scene then stays: the hold typed, else what its voice or the
+   * words of its sentence leave after the drawing, else the default.
+   */
   holdMs: number;
   transition: SceneTransition;
+  /**
+   * What is said over it, to lay at its first moment. Absent for a scene with no voice,
+   * and for one whose sound is not here.
+   */
+  voice?: VoicePlan;
 }

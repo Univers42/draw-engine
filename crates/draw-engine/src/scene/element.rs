@@ -549,6 +549,11 @@ pub struct DrawElement {
     /// cost is scene size, and the swap is mechanical when a blob endpoint exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_url: Option<String>,
+    /// A frame's voice as a scene, as a `data:audio/…` URL: the bytes of the take its
+    /// `scene.voice` names (`scene/voice.rs`). Big bytes, carried as a picture is: sent
+    /// once and stored once, and kept by whoever has it for an edit that arrives without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<String>,
     /// The page an embed frames.
     ///
     /// The **resolved** embed URL, not the one that was pasted: a YouTube watch page in
@@ -765,6 +770,7 @@ pub fn create_element(
         acts_every: None,
         cut: None,
         data_url: None,
+        sound: None,
         embed_url: None,
         locked: None,
         base_height: None,

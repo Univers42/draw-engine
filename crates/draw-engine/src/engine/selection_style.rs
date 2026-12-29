@@ -1048,6 +1048,7 @@ impl DrawEngine {
         // A picture is not a style, and can be megabytes.
         for element in &mut copied {
             element.data_url = None;
+            element.sound = None;
         }
         self.copied_styles = Some(copied);
         true

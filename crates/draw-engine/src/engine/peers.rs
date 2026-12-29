@@ -196,6 +196,8 @@ impl DrawEngine {
             .map(|element| {
                 let mut sent = element.clone();
                 sent.data_url = None;
+                // Nor a scene's voice: a frame being moved is not its sound.
+                sent.sound = None;
                 sent
             })
             .collect()

@@ -16,9 +16,13 @@ pub(crate) mod export;
 mod flowchart_api;
 mod input;
 mod paint;
+mod pictures;
 mod playback_api;
 mod rig_api;
+mod script_api;
+mod thumbnail;
 mod vectorize_api;
+mod voice_api;
 
 use paint::CanvasPainter;
 

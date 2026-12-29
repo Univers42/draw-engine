@@ -67,6 +67,26 @@ fn a_copy_with_the_picture_fills_in_one_that_arrived_without() {
 }
 
 #[test]
+fn an_older_copy_with_the_picture_fills_in_an_image_moved_since() {
+    // The picture was too big for the live link and comes from the stored copy, after
+    // the image here was moved again: an older stamp, and still its picture.
+    let mut moved = image("photo", 5);
+    moved.data_url = None;
+    moved.x = 640.0;
+    let mut engine = engine_with_scene(vec![moved]);
+
+    assert!(engine.apply_remote_patch(&patch(&[image("photo", 3)])));
+    let photo = element(&engine, "photo");
+    assert_eq!(
+        photo.data_url.as_deref(),
+        Some(PICTURE),
+        "an older copy's picture was refused, and the image stayed an empty box"
+    );
+    assert_close(photo.x, 640.0);
+    assert_eq!(photo.version, 5, "nothing else of the older copy is taken");
+}
+
+#[test]
 fn a_deleted_image_is_not_given_its_picture_back() {
     let mut engine = engine_with_scene(vec![image("photo", 1)]);
     let mut tombstone = image("photo", 2);

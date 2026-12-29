@@ -23,10 +23,11 @@ use std::collections::HashMap;
 use serde::Serialize;
 
 use crate::engine::DrawEngine;
+use crate::scene::length::{length_says, LengthFrom, LengthSays};
 use crate::scene::motion::{scene_motion_arriving, Motion, MotionAmount, MotionKind, Moved};
 use crate::scene::playback::{
-    cues_end, resolved_hold_ms, resolved_transition, reveal_at, scene_cues, scene_order, EnterKind,
-    EnterSpeed, Entrance, Reveal, SceneTransition, MAX_HOLD_MS,
+    cues_end, resolved_transition, reveal_at, scene_cues, scene_order, EnterKind, EnterSpeed,
+    Entrance, Reveal, SceneTransition, MAX_HOLD_MS,
 };
 use crate::scene::{is_frame, DrawElement};
 
@@ -39,6 +40,10 @@ pub struct ScenePlan {
     pub draw_ms: f64,
     pub hold_ms: f64,
     pub transition: SceneTransition,
+    /// What is said over it, to lay at its first moment (`scene/voice.rs`). Absent for a
+    /// scene with no voice, and for one whose sound is not here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice: Option<crate::scene::VoicePlan>,
 }
 
 /// How the selection enters, for the panel: a value everything selected shares, or `None`
@@ -74,10 +79,23 @@ pub struct EnterFacts {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneFacts {
+    /// How long each stays once it is drawn, **as it is played**: the hold typed, or the
+    /// one the length rule comes to (`scene/length.rs`).
     pub hold: Option<u32>,
     pub transition: Option<SceneTransition>,
     /// Whether what they hold is there at once: a flipbook's cels (`flipbook.rs`).
     pub instant: Option<bool>,
+    /// How long each lasts, its drawing and its hold, in milliseconds.
+    pub length: Option<u32>,
+    /// Which line of the length rule that is: a typed hold, a voice, its words, or nothing
+    /// said.
+    pub from: Option<LengthFrom>,
+    /// What it would be worked out from with the typed hold let go
+    /// ([`DrawEngine::clear_scene_hold`]): a voice or its words. `None` when no hold is
+    /// typed, when letting it go would only give the default, and when they differ.
+    pub without_hold: Option<LengthFrom>,
+    /// The one scene selected: its frame's id. `None` for several.
+    pub frame_id: Option<String>,
 }
 
 /// The value every item shares, or `None` when they differ or there are none.
@@ -93,13 +111,25 @@ impl DrawEngine {
         self.scene
             .iter_ordered()
             .filter(|element| !element.is_deleted && is_frame(element))
-            .map(|frame| ScenePlan {
-                frame_id: frame.id.clone(),
-                draw_ms: cues_end(&scene_cues(self.scene.iter_ordered(), &frame.id)),
-                hold_ms: resolved_hold_ms(frame),
-                transition: resolved_transition(frame),
+            .map(|frame| {
+                let draw_ms = self.scene_draw_ms(&frame.id);
+                ScenePlan {
+                    frame_id: frame.id.clone(),
+                    draw_ms,
+                    // The one length rule (`scene/length.rs`): a typed hold as it is
+                    // stored, else what a voice or the scene's words leave after the
+                    // drawing, else the default.
+                    hold_ms: length_says(frame).hold_after(draw_ms),
+                    transition: resolved_transition(frame),
+                    voice: crate::scene::voice_plan(frame),
+                }
             })
             .collect()
+    }
+
+    /// How long the scene `frame_id` takes to draw: when its last child has arrived.
+    pub(super) fn scene_draw_ms(&self, frame_id: &str) -> f64 {
+        cues_end(&scene_cues(self.scene.iter_ordered(), frame_id))
     }
 
     /// Shows the scene `frame_id` as it looks `t_ms` after it began: what has not begun
@@ -515,16 +545,37 @@ impl DrawEngine {
         if selected.is_empty() || !selected.iter().all(|element| is_frame(element)) {
             return None;
         }
+        // Each scene's drawing and the hold the rule gives it after that, to the
+        // millisecond: what the rows show is what is played.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let hold = |frame: &&DrawElement| resolved_hold_ms(frame) as u32;
+        let timed: Vec<(u32, u32)> = selected
+            .iter()
+            .map(|frame| {
+                let draw_ms = self.scene_draw_ms(&frame.id);
+                let hold_ms = length_says(frame).hold_after(draw_ms);
+                (hold_ms.round() as u32, (draw_ms + hold_ms).round() as u32)
+            })
+            .collect();
         Some(SceneFacts {
-            hold: shared(selected.iter().map(hold)),
+            hold: shared(timed.iter().map(|(hold, _)| *hold)),
             transition: shared(selected.iter().map(|frame| resolved_transition(frame))),
             instant: shared(
                 selected
                     .iter()
                     .map(|frame| frame.scene.as_ref().is_some_and(|scene| scene.instant())),
             ),
+            length: shared(timed.iter().map(|(_, length)| *length)),
+            from: shared(selected.iter().map(|frame| length_says(frame).source())),
+            without_hold: shared(selected.iter().map(|frame| {
+                let says = length_says(frame);
+                let under = LengthSays { hold: None, ..says }.source();
+                (says.hold.is_some() && under != LengthFrom::Default).then_some(under)
+            }))
+            .flatten(),
+            frame_id: match selected.as_slice() {
+                [only] => Some(only.id.clone()),
+                _ => None,
+            },
         })
     }
 }

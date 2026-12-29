@@ -135,6 +135,17 @@ pub use scene::{
     ALLOWED_EMBED_HOSTS, DEFAULT_EMBED_HEIGHT, DEFAULT_EMBED_WIDTH, HOST_PANEL_HEIGHT,
     HOST_PANEL_SCHEME, HOST_PANEL_WIDTH, VIDEO_EMBED_HEIGHT, VIDEO_EMBED_WIDTH,
 };
+pub use scene::{
+    is_sound, voice_of, voice_plan, SceneVoice, VoiceFacts, VoicePlan, ENV_STEP_MS, MAX_GAIN,
+    MAX_SOUND_CHARS, MAX_VOICE_ENV_CHARS, MAX_VOICE_ID_CHARS, MAX_VOICE_MS, MIN_GAIN, UNITY_GAIN,
+};
+pub use scene::{
+    length_says, scene_hold_ms, scene_places, scenes_a_row, target_ms, within_units, LengthFrom,
+    LengthSays, SceneShape, ScriptLine, CAPTION_FONT_SIZE, CAPTION_FOOT, CAPTION_WIDTH,
+    MAX_NOTE_UNITS, MAX_SCENE_NAME_CHARS, MAX_SCRIPT_SCENES, MIN_TARGET_MS, SCENE_GAP,
+    TARGET_MS_PER_WORD, VOICE_TAIL_MS,
+};
+pub use scene::{pictures_to_start, PictureState, PICTURES_AT_ONCE, SCENE_SURROUND};
 pub use scene::{speed_factor, BUILD_MS, DROP_MS, GROUP_BUILD_MS, GROW_MS, SCRATCH_MS, SLIDE_MS};
 pub use selection::{
     elements_in_lasso, elements_in_marquee, elements_in_marquee_among, handle_local_point,

@@ -83,9 +83,14 @@ fn decoded_image(element: &DrawElement) -> Option<web_sys::HtmlImageElement> {
         let Ok(image) = web_sys::HtmlImageElement::new() else {
             return None;
         };
+        // Only a picture whose faint box somebody has seen changes what is on screen by
+        // arriving: one got ready ahead of its scene (`pictures.rs`) repaints nothing.
+        let id = element.id.clone();
         let on_load = wasm_bindgen::closure::Closure::once_into_js(move || {
-            invalidate_layer();
-            super::request_repaint();
+            if super::pictures::arrived(&id) {
+                invalidate_layer();
+                super::request_repaint();
+            }
         });
         image.set_onload(Some(on_load.unchecked_ref()));
         image.set_src(data_url);
@@ -93,6 +98,28 @@ fn decoded_image(element: &DrawElement) -> Option<web_sys::HtmlImageElement> {
         cache.insert(element.id.clone(), (data_url.len(), image.clone()));
         ready.then_some(image)
     })
+}
+
+/// Where an element's picture is on its way to being painted. Begins nothing.
+pub(super) fn picture_state(element: &DrawElement) -> crate::scene::ready::PictureState {
+    use crate::scene::ready::PictureState;
+    IMAGES.with(
+        |cache| match (cache.borrow().get(&element.id), element.data_url.as_deref()) {
+            (Some((len, image)), Some(url)) if *len == url.len() => {
+                if image.complete() {
+                    PictureState::Ready
+                } else {
+                    PictureState::Loading
+                }
+            }
+            _ => PictureState::Missing,
+        },
+    )
+}
+
+/// Hands an element's picture to the browser to decode, if it has not been.
+pub(super) fn begin_picture(element: &DrawElement) {
+    let _ = decoded_image(element);
 }
 
 /// How many decoded images to keep before dropping the ones that are off screen.
@@ -113,7 +140,8 @@ fn evict_images(live: &[&DrawElement]) {
         }
         let visible: std::collections::HashSet<&str> =
             live.iter().map(|element| element.id.as_str()).collect();
-        cache.retain(|id, _| visible.contains(id.as_str()));
+        // And what a scene about to be shown, or a picture of the board, is waiting for.
+        cache.retain(|id, _| visible.contains(id.as_str()) || super::pictures::is_kept(id));
     });
 }
 
@@ -139,6 +167,7 @@ fn paint_image(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawEle
             let _ = ctx.draw_image_with_html_image_element_and_dw_and_dh(&image, 0.0, 0.0, w, h);
         }
         None => {
+            super::pictures::placeholder_painted(&element.id);
             ctx.save();
             set_stroke(ctx, "#bbbbbb");
             ctx.set_line_width(1.0);

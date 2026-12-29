@@ -68,7 +68,7 @@ fn the_next_frame_is_a_cel_beside_the_one_it_follows_and_makes_that_one_a_cel_to
         hold: Some(CEL_HOLD_MS),
         transition: Some(SceneTransition::Cut),
         instant: Some(true),
-        after: None,
+        ..SceneTiming::default()
     };
     assert_eq!(
         one.scene,
