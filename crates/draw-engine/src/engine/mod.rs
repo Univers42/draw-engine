@@ -61,8 +61,8 @@ pub use frame::{NoopPainter, PaintView, Painter, PeerMark};
 pub use hover::HoverCursor;
 pub use playback::{EnterFacts, SceneFacts, ScenePlan};
 pub use rig::{
-    ActPatch, JointFacts, JointMark, JointPlaced, RigFacts, Shared, ACT_GAP_MS, JOINT_SNAP_PX,
-    PIN_NEAR_SNAPS,
+    ActPatch, JointFacts, JointMark, JointPlaced, PosedSelection, RigFacts, Shared, ACT_GAP_MS,
+    JOINT_SNAP_PX, PIN_NEAR_SNAPS,
 };
 pub use selection_style::{ArrowType, ColorDomain, Edges, SelectionStyle};
 pub use text_session::{TextEditLayout, TextEditSession};

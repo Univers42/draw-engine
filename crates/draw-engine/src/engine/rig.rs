@@ -17,21 +17,22 @@ use serde::{Serialize, Serializer};
 use crate::camera::Point;
 use crate::engine::DrawEngine;
 use crate::freehand::share_along;
+use crate::render::bounds::intersects_viewport_shown;
 use crate::scene::geometry::{
-    element_outline_bounds, encloses_its_interior, is_path_a_loop_within,
+    element_bounds, element_outline_bounds, encloses_its_interior, is_path_a_loop_within,
     polygon_includes_point_non_zero, LINE_CONFIRM_THRESHOLD,
 };
 use crate::scene::motion::{
-    apply, element_matrix, in_own_coordinates, invert, joint_in_world, tip_in_world, Body, Motion,
-    MotionAmount, MotionKind, Moved, MAX_MOTIONS,
+    apply, bending, element_matrix, in_own_coordinates, invert, joint_in_world, tip_in_world, Body,
+    Motion, MotionAmount, MotionKind, Moved, MAX_MOTIONS,
 };
 use crate::scene::outline_distance::signed_outline_distance;
 use crate::scene::path_cut::{nearest_on, point_at, split_ranges};
 use crate::scene::playback::{scene_cues, scene_order, EnterSpeed};
 use crate::scene::rig::{
-    acting_pivot, aim_turn, beyond_of, in_order, nearest_turn, pose_lead, reach_turns, scene_pose,
-    stored_acts, stored_every, Act, ActEase, Cut, Joint, MAX_ACTS, MAX_ACT_AT_MS, MAX_CHAIN,
-    MAX_CUT_SAMPLES,
+    acting_frame, acting_pivot, aim_turn, beyond_of, going_nowhere, in_order, nearest_turn,
+    pose_lead, reach_turns, scene_pose, shown_as, stored_acts, stored_every, Act, ActEase, Cut,
+    Joint, MAX_ACTS, MAX_ACT_AT_MS, MAX_CHAIN, MAX_CUT_SAMPLES,
 };
 use crate::scene::shape_path::{path_piece_of, piece_element};
 use crate::scene::{is_frame, is_point_based, DrawElement, DrawElementType};
@@ -55,6 +56,23 @@ pub const PIN_NEAR_SNAPS: f64 = 2.0;
 pub struct JointMark {
     pub at: Point,
     pub to: Option<Point>,
+}
+
+/// The selection's frame **where a pose shows it**, while an act is looked at and moves
+/// any of what is selected ([`DrawEngine::posed_selection`]). In its place the painter
+/// draws no frame at rest and **no handle at all**: none can be taken in a pose
+/// ([`DrawEngine::selection_posed`]), and one that is drawn is one that can be.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PosedSelection {
+    /// The frame, as four corners in the world, in order round it: one thing's own
+    /// box, padded and turned as it is shown; several things' the box round all of
+    /// them as shown. `None` when there is none to draw — the pose hides it, or it is
+    /// a line edited by its points, which has no frame.
+    pub frame: Option<[Point; 4]>,
+    /// Several things are selected: each is traced where it is shown and the frame is
+    /// the dotted box round them, as at rest. One thing: its frame, and when it has
+    /// none its trace.
+    pub several: bool,
 }
 
 /// What [`DrawEngine::set_joint_at`] did.
@@ -144,6 +162,15 @@ pub struct RigFacts {
     pub acts_every: Shared<Option<f64>>,
     /// Every motion of the selection, not only the first.
     pub motions: Shared<Vec<Motion>>,
+    /// For each place a motion has in the selection — `bends[i]` is of motion `i` —
+    /// what that motion does to the lines it **can bend**: a swing or a flap of a
+    /// thing's own on a stroke, a line or an arrow of three points or more
+    /// (`scene/motion.rs` › `bending`). `true`: it bends them along their length.
+    /// `false`: it was told to be stiff, and turns each as one piece. Mixed when they
+    /// differ. `None` — `null` to the host — when it can bend nothing selected, and
+    /// the panel has no "Bends" row to offer. As long as the longest list of motions
+    /// selected, whether or not the lists are alike.
+    pub bends: Vec<Option<Shared<bool>>>,
     /// The scene it is in: the id of the live frame that holds all of it, `None` when
     /// none of it is in a frame, and mixed when it is in more than one or only partly in
     /// one. What the panel plays ("Play this scene"), and how it knows to say that a
@@ -153,6 +180,12 @@ pub struct RigFacts {
     /// exactly one open stroke or line ([`DrawEngine::set_joint_at`], step 3). What the
     /// panel offers "Add a joint along it…" by, and says a cut of.
     pub can_cut: bool,
+    /// Whether something selected has a motion that goes only while it is going
+    /// somewhere, and nothing ever takes it anywhere — no act of its own, of what it is
+    /// pinned to or of its group moves it (`scene/rig.rs` › `going_nowhere`). It will
+    /// stand still however long its scene is played, and the panel says why: a leg told
+    /// to walk on a body that goes nowhere, or pinned to nothing.
+    pub going_nowhere: bool,
 }
 
 /// What `set_act` changes: each `Some` is one thing to set, each `None` one to leave.
@@ -974,17 +1007,64 @@ impl DrawEngine {
         }
     }
 
-    /// The first selected element with an act at `index`, that act, and every selected
-    /// element that has one there.
+    /// The selected thing act `index` is **looked at, pointed and moved by**, that act
+    /// of it, and every selected element that has an act there.
+    ///
+    /// It is the first, in the order of the scene, that **nothing else of them
+    /// carries** — that is pinned, however far up, to none of the others. A thigh
+    /// selected with its shin is the one that is placed and pointed, wherever the shin
+    /// lies in the stack, and the moment looked at is the end of **its** act. One
+    /// answer for all of them — the pose shown, a click that points, a click that
+    /// moves — so that what a click solved is what is shown straight after: taken each
+    /// its own way, a shin drawn under its thigh was shown at the end of the shin's
+    /// act and solved at the end of the thigh's.
     fn acting(&self, index: usize) -> Option<(DrawElement, Act, Vec<DrawElement>)> {
         let with: Vec<DrawElement> = self
             .rigged()
             .into_iter()
             .filter(|element| index < acts_of(element).len())
             .collect();
-        let reference = with.first()?.clone();
+        let among: HashSet<String> = with.iter().map(|member| member.id.clone()).collect();
+        let reference = with
+            .iter()
+            .find(|member| !self.pinned_up_to(member, &among))
+            .or(with.first())?
+            .clone();
         let act = acts_of(&reference)[index];
         Some((reference, act, with))
+    }
+
+    /// The scene **as a click on act `index` will leave it**, as far as who acts with
+    /// whom goes: the selected things that have an act there — `with` — each with that
+    /// act told apart from what it was.
+    ///
+    /// A click writes the act of what is selected and of nothing else. So when that is
+    /// part of a group that acts as one — one member of it, a double click in — the
+    /// click itself ends that: the acts differ from then on, and each thing does its
+    /// own, about its own place, from its own arrival (`scene/rig.rs` ›
+    /// `acts_as_one`). What the click works out has to be worked out for that, and not
+    /// for the group there was. With the whole group selected every member is told
+    /// apart alike, and it is one body still.
+    fn as_written(&self, with: &[DrawElement], index: usize) -> HashMap<String, DrawElement> {
+        with.iter()
+            .cloned()
+            .map(|mut member| {
+                let (acts, _) = with_act(&acts_of(&member), index, |mut act| {
+                    // A whole turn off what it was: another act to compare, and the
+                    // very same pose to look at — whatever is pinned to it is led
+                    // exactly as it was.
+                    let turn = act.turn();
+                    act.turn = Some(if turn > 0.0 {
+                        turn - 360.0
+                    } else {
+                        turn + 360.0
+                    });
+                    act
+                });
+                member.acts = Some(acts);
+                (member.id.clone(), member)
+            })
+            .collect()
     }
 
     /// The turn act `index` of `element` is stored with, for a pose made by pointing:
@@ -1019,11 +1099,19 @@ impl DrawEngine {
         let at = self.screen_to_world(sx, sy);
         // What it turns about: its own joint or middle — or, when its acts are its
         // group's, the one place the whole group turns about.
-        let (pivot, unit) =
-            acting_pivot(self.scene.iter_ordered(), &reference.id).unwrap_or_else(|| {
-                let body = Body::of(&reference);
-                (body.pivot_or(body.centre()), unit_of(&reference))
-            });
+        // As the click will leave it: part of a group that acted as one turns about
+        // its own place once its act is another's no longer (`Self::as_written`).
+        let written = self.as_written(&with, index);
+        let (pivot, unit) = acting_pivot(
+            self.scene
+                .iter_ordered()
+                .map(|element| written.get(&element.id).unwrap_or(element)),
+            &reference.id,
+        )
+        .unwrap_or_else(|| {
+            let body = Body::of(&reference);
+            (body.pivot_or(body.centre()), unit_of(&reference))
+        });
         // As drawn: before what it is pinned to carried it, and before its own shift.
         let target = apply(back, [at.x, at.y]);
         let target = [target[0] - act.dx() * unit, target[1] - act.dy() * unit];
@@ -1043,6 +1131,84 @@ impl DrawEngine {
             (index < acts.len()).then(|| {
                 with_act(&acts, index, |mut act| {
                     act.turn = Some(turn);
+                    act.normalized()
+                })
+                .0
+            })
+        })
+    }
+
+    /// Sets the `dx` and `dy` of act `index` so that the selection's **place**, as it is
+    /// when that act is done, is on a screen point: a person points where it goes.
+    ///
+    /// Its place is what its act turns it about — its joint, or its middle; for a group
+    /// that acts as one, the group's one joint or the middle of the box round all of it
+    /// (`scene/rig.rs` › `ActFrame::pivot`). A turn and a change of size leave that
+    /// point where it is, so `dx`, `dy` are the whole of where it lands:
+    /// `(lead⁻¹·w − place) / unit`, in the convention they always had — units from as
+    /// drawn, times the thing's unit at depth, **before** what it is pinned to carries
+    /// it. So a thing pinned to a turned thing is shifted along that thing's turn, and
+    /// lands on the point all the same: everything it is pinned to is where its own acts
+    /// have it when this one is done, as for [`Self::aim_act_at`].
+    ///
+    /// With several things selected the one that is placed is the first, in the order
+    /// of the scene, that is pinned to none of the others ([`Self::acting`]); the same
+    /// shift is written on
+    /// every one that nothing else selected carries, so they keep their places among
+    /// themselves, and on **none** that another carries — it goes with what it is pinned
+    /// to, and shifted as well it would go twice. A group that acts as one is one body:
+    /// every member is written alike, which is what keeps its acts the group's. **Part**
+    /// of such a group is not: written, its act is its own, and it is placed by its own
+    /// joint or middle ([`Self::as_written`]).
+    ///
+    /// One step of undo. `false`, with nothing changed, for a point that is not one,
+    /// while a scene is played, and when nothing selected has an act there.
+    pub fn move_act_to_at(&mut self, index: usize, sx: f64, sy: f64) -> bool {
+        if self.playing || !Self::is_a_point(sx, sy) {
+            return false;
+        }
+        let Some((reference, act, with)) = self.acting(index) else {
+            return false;
+        };
+        let among: HashSet<String> = with.iter().map(|member| member.id.clone()).collect();
+        let carried = |member: &DrawElement| self.pinned_up_to(member, &among);
+        let since = self.pose_since(&reference, &with, act.end());
+        // Where the act puts it **once this click is written**: part of a group that
+        // acted as one acts by itself from then on, about its own place
+        // (`Self::as_written`) — solved about the group's, it missed the click by how
+        // far the two are apart.
+        let written = self.as_written(&with, index);
+        let Some(frame) = acting_frame(
+            self.scene
+                .iter_ordered()
+                .map(|element| written.get(&element.id).unwrap_or(element)),
+            since,
+            &reference.id,
+        ) else {
+            return false;
+        };
+        let Some(back) = invert(frame.lead) else {
+            return false;
+        };
+        if !frame.unit.is_finite() || frame.unit <= 0.0 {
+            return false;
+        }
+        let at = self.screen_to_world(sx, sy);
+        let target = apply(back, [at.x, at.y]);
+        let (dx, dy) = (
+            (target[0] - frame.pivot[0]) / frame.unit,
+            (target[1] - frame.pivot[1]) / frame.unit,
+        );
+        let left: HashSet<String> = with
+            .iter()
+            .filter(|member| !frame.as_one && carried(member))
+            .map(|member| member.id.clone())
+            .collect();
+        self.change_acts(|element, acts| {
+            (index < acts.len() && !left.contains(&element.id)).then(|| {
+                with_act(&acts, index, |mut act| {
+                    act.dx = Some(dx);
+                    act.dy = Some(dy);
                     act.normalized()
                 })
                 .0
@@ -1215,10 +1381,141 @@ impl DrawEngine {
         )
     }
 
+    /// Whether a pose is on that shows any of the selection somewhere other than where
+    /// it rests — moved, turned, sized or hidden by the act being looked at.
+    ///
+    /// Then **nothing of the selection can be taken by a handle**: not a corner, not
+    /// the rotation handle, not a point of a line, not a corner's radius, not an
+    /// arrow's label. A press on the board lets the pose go
+    /// (`pointer.rs` › `begin_pointer`), so the thing is back where it rests before the
+    /// first move of the drag — a handle taken where the thing is shown would be
+    /// dragging a thing that is no longer under it, and one taken where it rests would
+    /// be a handle nobody can see. So neither is offered, to the cursor or to a press,
+    /// and none is drawn ([`Self::posed_selection`]). The selection is still picked up
+    /// and moved by a press on it, or inside its frame, where it is shown.
+    ///
+    /// A pose that leaves all of the selection as it is drawn — an act with nothing
+    /// set — changes none of this: the handles are where the thing is.
+    pub(super) fn selection_posed(&self) -> bool {
+        if self.playing || self.act_preview.is_none() {
+            return false;
+        }
+        let posed = self.posed_now();
+        self.selected_ids.iter().any(|id| posed.contains_key(id))
+    }
+
+    /// Whether the pose being looked at shows the selection **outside its scene**:
+    /// every selected thing that the pose does not hide is in a scene and is shown
+    /// wholly outside that scene's frame — where a frame cuts off what it holds, so
+    /// nothing of it is painted. Its frame is still drawn where it is shown
+    /// ([`Self::posed_selection`]), round nothing, and a person is owed the reason: what
+    /// the host says after a "Move it to…" that landed there. An act may well send a
+    /// thing off its scene — that is how it leaves — so it is said, not refused.
+    ///
+    /// `false` with no pose on, while a scene is played, and when anything selected is
+    /// in no scene or still shows inside its own.
+    pub fn posed_out_of_scene(&self) -> bool {
+        if self.playing || self.act_preview.is_none() {
+            return false;
+        }
+        let posed = self.posed_now();
+        let mut out = false;
+        for element in self.rigged() {
+            let moved = posed.get(&element.id);
+            if moved.is_some_and(|moved| moved.hidden) {
+                continue;
+            }
+            let Some(frame) = element
+                .frame_id
+                .as_deref()
+                .and_then(|frame| self.scene.get(frame))
+                .filter(|frame| is_frame(frame) && !frame.is_deleted)
+            else {
+                return false;
+            };
+            if intersects_viewport_shown(&element, moved, &element_bounds(frame)) {
+                return false;
+            }
+            out = true;
+        }
+        out
+    }
+
+    /// `ids` of the scene **as `posed` shows them** — the map of a pose
+    /// ([`Self::posed_now`]) — each as an element where it is shown
+    /// (`scene/rig.rs` › `shown_as`), in the order of the scene. What the pose hides
+    /// is left out: it is not there to be framed or pressed.
+    pub(super) fn shown_in_pose(
+        &self,
+        ids: &HashSet<String>,
+        posed: &HashMap<String, Moved>,
+    ) -> Vec<DrawElement> {
+        self.scene
+            .iter_ordered()
+            .filter(|element| !element.is_deleted && ids.contains(&element.id))
+            .filter_map(|element| match posed.get(&element.id) {
+                None => Some(element.clone()),
+                Some(moved) if moved.hidden => None,
+                Some(moved) => Some(shown_as(element, moved.matrix)),
+            })
+            .collect()
+    }
+
+    /// The selection's frame **where a pose shows it**, for the painter
+    /// ([`PosedSelection`]): `None` at rest, while a scene is played, and when the pose
+    /// leaves all of the selection where it rests ([`Self::selection_posed`]). `posed`
+    /// is the map of the moment (`motions_now()`), which the painter is handed too.
+    pub(super) fn posed_selection(&self, posed: &HashMap<String, Moved>) -> Option<PosedSelection> {
+        if self.playing || self.act_preview.is_none() {
+            return None;
+        }
+        if !self.selected_ids.iter().any(|id| posed.contains_key(id)) {
+            return None;
+        }
+        let pad = self.handle_layout().frame_pad;
+        let carried = self.carried_selection();
+        if carried.len() > 1 {
+            let shown = self.shown_in_pose(&carried, posed);
+            let frame = crate::scene_outline_bounds(shown.iter()).map(|bounds| {
+                let (left, top) = (bounds.min_x - pad, bounds.min_y - pad);
+                let (right, bottom) = (bounds.max_x + pad, bounds.max_y + pad);
+                [
+                    Point { x: left, y: top },
+                    Point { x: right, y: top },
+                    Point {
+                        x: right,
+                        y: bottom,
+                    },
+                    Point { x: left, y: bottom },
+                ]
+            });
+            return Some(PosedSelection {
+                frame,
+                several: true,
+            });
+        }
+        let several = self.selected_ids.len() > 1;
+        let shown = self.shown_in_pose(&self.selected_ids, posed);
+        let frame = match shown.as_slice() {
+            // A line edited by its points has no frame at rest, and none here.
+            [single] if !several && !self.shows_point_handles(single) => {
+                Some(crate::selection::selection_corners_padded(single, pad))
+            }
+            _ => None,
+        };
+        Some(PosedSelection { frame, several })
+    }
+
     /// Sets motion `index` of the selection, 0 to 2: `index` equal to how many it has
     /// adds one, and a `None` kind takes that one away. Each of the rest is one thing to
-    /// set when `Some` and is left as it was when `None`; an `offset` of 0 takes it off.
+    /// set when `Some` and is left as it was when `None`; an `offset` of 0 takes it off,
+    /// and so does a `stiff` or a `going` of `false`.
     /// One step of undo. [`Self::set_motion`] stays as it is: it replaces the list.
+    ///
+    /// `stiff`: a swing or a flap turns a line as one piece and does not bend it.
+    /// `going`: it moves only while the thing is going somewhere
+    /// (`scene/motion.rs` › `Motion::stiff`, `Motion::going`).
+    #[allow(clippy::too_many_arguments)]
     pub fn set_motion_at(
         &mut self,
         index: usize,
@@ -1227,6 +1524,8 @@ impl DrawEngine {
         amount: Option<MotionAmount>,
         together: Option<bool>,
         offset: Option<f64>,
+        stiff: Option<bool>,
+        going: Option<bool>,
     ) {
         if self.playing {
             return;
@@ -1248,6 +1547,8 @@ impl DrawEngine {
                             amount: amount.or(was.amount),
                             together: together.or(was.together),
                             offset: offset.or(was.offset),
+                            stiff: stiff.or(was.stiff),
+                            going: going.or(was.going),
                         }
                         .normalized();
                     }
@@ -1259,6 +1560,8 @@ impl DrawEngine {
                                 amount,
                                 together,
                                 offset,
+                                stiff,
+                                going,
                             }
                             .normalized(),
                         );
@@ -1438,9 +1741,38 @@ impl DrawEngine {
                     .filter(|_| element.acts.is_some())
                     .and_then(|every| stored_every(Some(every)))
             }))?,
-            motions: Shared::of(entering.iter().map(|element| motions_of(element)))?,
+            // Each as it is stored (`Motion::normalized`): a document written by
+            // something else may say a "no" out loud — `stiff: false` — and that is
+            // the same motion as one that says nothing, not a selection that differs.
+            motions: Shared::of(entering.iter().map(|element| {
+                motions_of(element)
+                    .into_iter()
+                    .map(Motion::normalized)
+                    .collect::<Vec<Motion>>()
+            }))?,
+            bends: (0..MAX_MOTIONS)
+                .take_while(|place| {
+                    entering
+                        .iter()
+                        .any(|element| *place < motions_of(element).len())
+                })
+                .map(|place| {
+                    Shared::of(
+                        entering.iter().filter_map(|element| {
+                            bending(motions_of(element).get(place)?, element)
+                        }),
+                    )
+                })
+                .collect(),
             scene: Shared::of(entering.iter().map(|element| self.scene_of(element)))?,
             can_cut: matches!(entering, [only] if self.can_be_cut(only)),
+            going_nowhere: {
+                let ids: HashSet<&str> =
+                    entering.iter().map(|element| element.id.as_str()).collect();
+                going_nowhere(self.scene.iter_ordered(), |element| {
+                    ids.contains(element.id.as_str())
+                })
+            },
         })
     }
 

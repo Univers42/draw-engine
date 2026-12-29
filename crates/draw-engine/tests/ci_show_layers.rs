@@ -416,3 +416,143 @@ fn what_has_not_begun_is_told_by_which_things_and_not_by_how_many() {
     assert_eq!(waiting(&engine), [FIRST, SECOND, "still"]);
     assert_ne!(engine.paint_view().waiting_revision, before);
 }
+
+#[test]
+fn a_thing_that_moves_only_while_going_is_live_before_it_sets_off() {
+    // A box that bobs only while it is going somewhere, and goes a second after it has
+    // arrived. Until then it is exactly where it was drawn — and it must be live all
+    // the same: were it in a kept picture while it stands, the picture would still show
+    // it standing there once it had set off.
+    let mut walker = child("walker", FIRST, 120.0, false);
+    walker.motion = Some(vec![Motion {
+        going: Some(true),
+        ..Motion::new(MotionKind::Bob)
+    }]);
+    walker.acts = Some(vec![Act {
+        over: Some(1000.0),
+        dx: Some(100.0),
+        ..Act::new(1000.0)
+    }]);
+    // And a leg pinned to it, that does nothing but swing while the walker goes.
+    let mut leg = child("leg", FIRST, 130.0, false);
+    leg.joint = Some(Joint {
+        to: Some("walker".into()),
+        ..Joint::at(30.0, 0.0)
+    });
+    leg.motion = Some(vec![Motion {
+        going: Some(true),
+        ..Motion::new(MotionKind::Swing)
+    }]);
+    let mut engine = engine_with_scene(vec![
+        scene_frame(FIRST, 0.0, 0),
+        child("still", FIRST, 20.0, false),
+        walker,
+        leg,
+    ]);
+    engine.set_playback(FIRST, 500.0);
+    for id in ["walker", "leg"] {
+        assert!(
+            engine.motions_now()[id].is_still(),
+            "{id} stands: its motion has no reach yet"
+        );
+    }
+    assert_eq!(live(&engine), ["leg", "walker"], "and live already");
+    let kept = engine.debug_static_revision();
+    // It sets off: another picture, of the same live thing over the same kept ones.
+    engine.set_playback(FIRST, 1500.0);
+    assert!(!engine.motions_now()["walker"].is_still(), "under way");
+    assert!(engine.take_dirty(), "a new picture");
+    assert_eq!(live(&engine), ["leg", "walker"]);
+    assert_eq!(
+        engine.debug_static_revision(),
+        kept,
+        "nothing that stands still was painted again: it was never in their picture"
+    );
+    // And there, standing again where the act left it.
+    engine.set_playback(FIRST, 2600.0);
+    assert_eq!(live(&engine), ["leg", "walker"]);
+    assert_eq!(engine.debug_static_revision(), kept);
+}
+
+/// What the painter is handed, frames apart: what is on screen at this moment.
+fn handed(engine: &DrawEngine) -> Vec<String> {
+    engine
+        .paint_view()
+        .elements
+        .iter()
+        .filter(|element| element.kind != DrawElementType::Frame)
+        .map(|element| element.id.clone())
+        .collect()
+}
+
+/// A box of the first scene that an act takes `dx` across, over its first second.
+fn carried(id: &str, x: f64, dx: f64) -> DrawElement {
+    let mut element = child(id, FIRST, x, false);
+    element.acts = Some(vec![Act {
+        over: Some(1000.0),
+        dx: Some(dx),
+        ..Act::new(0.0)
+    }]);
+    element
+}
+
+#[test]
+fn what_a_show_carries_into_sight_is_painted_and_what_it_carries_out_is_not() {
+    // A window 300 wide. One box rests out of sight to the right, and an act brings it
+    // to the middle — with a leg pinned to it, which is told nothing. Another rests in
+    // the middle, and an act takes it out of sight. What is on screen is asked of where
+    // a thing is **shown**: by its box at rest the one that walks in was never painted,
+    // and a figure crossing a scene somebody had zoomed in on arrived without its legs.
+    let mut leg = child("leg", FIRST, 610.0, false);
+    leg.joint = Some(Joint {
+        to: Some("comes".into()),
+        ..Joint::at(30.0, 0.0)
+    });
+    let mut engine = engine_with_scene(vec![
+        scene_frame(FIRST, 0.0, 0),
+        child("still", FIRST, 20.0, false),
+        carried("comes", 600.0, -500.0),
+        leg,
+        carried("goes", 100.0, 600.0),
+    ]);
+    engine.set_viewport(300.0, 300.0, 1.0);
+    assert_eq!(
+        handed(&engine),
+        ["still", "goes"],
+        "at rest: where each is drawn"
+    );
+    engine.set_playback(FIRST, 0.0);
+    assert_eq!(
+        handed(&engine),
+        ["still", "goes"],
+        "before either has set off"
+    );
+    engine.set_playback(FIRST, 2000.0);
+    assert_eq!(
+        handed(&engine),
+        ["still", "comes", "leg"],
+        "played: the one that came, what is pinned to it, and not the one that left"
+    );
+    engine.clear_playback();
+    assert_eq!(handed(&engine), ["still", "goes"], "and at rest again");
+}
+
+#[test]
+fn a_moment_that_brings_a_thing_into_sight_is_a_new_picture() {
+    // Nothing on screen moves until the box comes into sight: the moment it does is a
+    // picture nobody has painted, though everything that rests on screen stands still.
+    let mut engine = engine_with_scene(vec![
+        scene_frame(FIRST, 0.0, 0),
+        child("still", FIRST, 20.0, false),
+        carried("comes", 600.0, -500.0),
+    ]);
+    engine.set_viewport(300.0, 300.0, 1.0);
+    engine.set_playback(FIRST, 0.0);
+    engine.take_dirty();
+    engine.set_playback(FIRST, 0.0);
+    assert!(!engine.take_dirty(), "the same moment is the same picture");
+    engine.set_playback(FIRST, 1000.0);
+    assert!(engine.take_dirty(), "it has come into sight: a new picture");
+    engine.set_playback(FIRST, 1500.0);
+    assert!(!engine.take_dirty(), "and stands there: the same one");
+}

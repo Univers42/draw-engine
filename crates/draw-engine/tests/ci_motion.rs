@@ -1711,6 +1711,8 @@ fn a_motion_is_written_as_the_contract_says_and_never_for_a_still_element() {
         amount: Some(MotionAmount::Big),
         together: Some(true),
         offset: None,
+        stiff: None,
+        going: None,
     };
     let scene = vec![
         scene_frame(),
@@ -1813,6 +1815,8 @@ fn a_motion_is_set_on_the_selection_as_one_step_and_a_default_is_not_stored() {
         amount: Some(MotionAmount::Big),
         together: None,
         offset: None,
+        stiff: None,
+        going: None,
     };
     assert_eq!(motion_of(&engine, "a"), Some(vec![slow_big_sway]));
     assert_eq!(motion_of(&engine, "b"), Some(vec![slow_big_sway]));
@@ -1844,6 +1848,8 @@ fn a_motion_is_set_on_the_selection_as_one_step_and_a_default_is_not_stored() {
             amount: Some(MotionAmount::Big),
             together: Some(true),
             offset: None,
+            stiff: None,
+            going: None,
         }])
     );
     assert_eq!(
@@ -2601,4 +2607,518 @@ fn the_shows_clock_neither_draws_a_thing_nor_takes_its_motion_up() {
         "taken up",
     );
     assert_eq!(engine.motions_now()["a"], moved(&bobbing, None, show));
+}
+
+// ---------------------------------------------------------------------------------------
+// Stiff: a limb that does not bend
+// ---------------------------------------------------------------------------------------
+
+/// A thigh drawn by hand: five points down and a little forward from its hip at
+/// (300, 200), not in a line — so a rigid turn of it is told apart from anything else.
+fn thigh() -> DrawElement {
+    inside(
+        stroke(
+            300.0,
+            200.0,
+            &[
+                [0.0, 0.0],
+                [6.0, 25.0],
+                [9.0, 50.0],
+                [7.0, 75.0],
+                [2.0, 100.0],
+            ],
+        ),
+        "thigh",
+    )
+}
+
+fn stiffly(kind: MotionKind) -> Motion {
+    Motion {
+        stiff: Some(true),
+        ..Motion::new(kind)
+    }
+}
+
+/// `point` of the world turned `degrees` clockwise about `pivot`, written out.
+fn turned_point(pivot: [f64; 2], degrees: f64, point: [f64; 2]) -> [f64; 2] {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let (dx, dy) = (point[0] - pivot[0], point[1] - pivot[1]);
+    [
+        pivot[0] + dx * cos - dy * sin,
+        pivot[1] + dx * sin + dy * cos,
+    ]
+}
+
+#[test]
+fn a_stiff_swing_turns_the_whole_line_as_one_piece_and_does_not_bend_it() {
+    let bending = moving(thigh(), &[Motion::new(MotionKind::Swing)]);
+    let stiff = moving(thigh(), &[stiffly(MotionKind::Swing)]);
+    let rest: Vec<[f64; 2]> = thigh()
+        .points
+        .expect("points")
+        .iter()
+        .map(|p| [300.0 + p[0], 200.0 + p[1]])
+        .collect();
+    let hip = rest[0];
+
+    // The same stroke without it bends, as it always did: its points move, and the far
+    // end is not where a rigid turn would put it.
+    let quarter = SWING_MS / 4.0;
+    let bent = moved(&bending, None, quarter);
+    assert!(bent.points.is_some(), "a swing bends a line of five points");
+    assert_matrix(bent.matrix, shifted(0.0, 0.0), "and has no matrix");
+
+    // Stiff: at every sampled moment of two cycles its points stand, and the one matrix
+    // is a turn about the hip — the end the bend hangs from — by the reach a stiff body
+    // gets: 20 degrees times the sine of the cycle.
+    for step in 0..=72 {
+        let t = SWING_MS * 2.0 * f64::from(step) / 72.0;
+        let now = moved(&stiff, None, t);
+        assert_eq!(now.points, None, "at {t}: it is not bent");
+        let degrees = SWING_DEG[1] * (std::f64::consts::TAU * t / SWING_MS).sin();
+        assert_matrix(
+            now.matrix,
+            turned_about(hip, degrees),
+            format!("at {t}: a turn about the hip"),
+        );
+        // And so every point of it, the far end too, is a rigid turn of where it was
+        // drawn: as far from the hip, and as far from each other, as at rest.
+        for point in &rest {
+            let got = [
+                now.matrix[0] * point[0] + now.matrix[2] * point[1] + now.matrix[4],
+                now.matrix[1] * point[0] + now.matrix[3] * point[1] + now.matrix[5],
+            ];
+            assert_at(got, turned_point(hip, degrees, *point), format!("at {t}"));
+        }
+    }
+    // The far end really goes somewhere: 20 degrees at the quarter.
+    let foot = rest[4];
+    let now = moved(&stiff, None, quarter);
+    let got = [
+        now.matrix[0] * foot[0] + now.matrix[2] * foot[1] + now.matrix[4],
+        now.matrix[1] * foot[0] + now.matrix[3] * foot[1] + now.matrix[5],
+    ];
+    assert!(
+        (got[0] - foot[0]).hypot(got[1] - foot[1]) > 30.0,
+        "the foot swings: {got:?}"
+    );
+
+    // About its joint when it was given one: here its middle point, (309, 250).
+    let mut jointed = stiff.clone();
+    jointed.joint = Some(Joint::at(9.0, 50.0));
+    assert_matrix(
+        moved(&jointed, None, quarter).matrix,
+        turned_about([309.0, 250.0], SWING_DEG[1]),
+        "about the joint it was given",
+    );
+
+    // A flap too, by a flap's reach and beat: at the top of its beat when the clock
+    // starts, 28 degrees up. This thigh reaches to the right of its hip, so up is
+    // anticlockwise.
+    let flapping = moving(thigh(), &[stiffly(MotionKind::Flap)]);
+    let top = moved(&flapping, None, 0.0);
+    assert_eq!(top.points, None);
+    assert_matrix(
+        top.matrix,
+        turned_about(hip, -FLAP_DEG[1]),
+        "a stiff flap at the top of its beat",
+    );
+
+    // The points it would move are not moved, asked for directly.
+    let points = thigh().points.expect("points");
+    assert!(displaced_points(
+        &Motion::new(MotionKind::Swing),
+        &points,
+        1,
+        1.0,
+        1.0,
+        quarter
+    )
+    .is_some());
+    assert_eq!(
+        displaced_points(&stiffly(MotionKind::Swing), &points, 1, 1.0, 1.0, quarter),
+        None
+    );
+
+    // On anything else it changes nothing: a stiff wave still waves, a stiff bob bobs,
+    // and a box that swings swings as it did.
+    let waving = moved(&moving(thigh(), &[stiffly(MotionKind::Wave)]), None, 300.0);
+    assert_eq!(
+        waving,
+        moved(
+            &moving(thigh(), &[Motion::new(MotionKind::Wave)]),
+            None,
+            300.0
+        )
+    );
+    assert_eq!(
+        matrix_of(&crate_box(), stiffly(MotionKind::Swing), quarter),
+        matrix_of(&crate_box(), Motion::new(MotionKind::Swing), quarter)
+    );
+}
+
+#[test]
+fn the_engine_says_whether_a_motion_bends_a_thing() {
+    let swing = Motion::new(MotionKind::Swing);
+    // A line of three points or more: it bends, unless told to be stiff.
+    assert_eq!(bending(&swing, &thigh()), Some(true));
+    assert_eq!(bending(&stiffly(MotionKind::Swing), &thigh()), Some(false));
+    assert_eq!(
+        bending(&Motion::new(MotionKind::Flap), &thigh()),
+        Some(true)
+    );
+    // Nothing to bend: two points are a stick, a box has no line, and no other kind
+    // bends anything — stiff or not.
+    assert_eq!(bending(&swing, &limb(0.0, 0.0, 100.0, 2)), None);
+    assert_eq!(bending(&swing, &crate_box()), None);
+    assert_eq!(bending(&stiffly(MotionKind::Swing), &crate_box()), None);
+    for kind in MOTION_KINDS {
+        if !matches!(kind, MotionKind::Swing | MotionKind::Flap) {
+            assert_eq!(bending(&Motion::new(kind), &thigh()), None, "{kind:?}");
+        }
+    }
+    // A group's motion moves it as part of one stiff body: it bends nothing.
+    assert_eq!(bending(&as_one(MotionKind::Swing), &thigh()), None);
+}
+
+#[test]
+fn stiff_and_going_are_stored_only_when_true() {
+    let said = Motion {
+        stiff: Some(true),
+        going: Some(true),
+        ..Motion::new(MotionKind::Swing)
+    };
+    assert_eq!(said.normalized(), said);
+    assert_eq!(
+        serde_json::to_value(said).expect("json"),
+        serde_json::json!({ "kind": "swing", "stiff": true, "going": true })
+    );
+    let unsaid = Motion {
+        stiff: Some(false),
+        going: Some(false),
+        ..Motion::new(MotionKind::Swing)
+    };
+    assert_eq!(unsaid.normalized(), Motion::new(MotionKind::Swing));
+    assert_eq!(
+        serde_json::to_value(unsaid.normalized()).expect("json"),
+        serde_json::json!({ "kind": "swing" })
+    );
+    // And read back; a board saved before either existed reads as neither.
+    let read: Motion =
+        serde_json::from_value(serde_json::json!({ "kind": "flap", "stiff": true })).expect("it");
+    assert!(read.stiff() && !read.going());
+    let old: Motion = serde_json::from_value(serde_json::json!({ "kind": "flap" })).expect("it");
+    assert!(!old.stiff() && !old.going());
+}
+
+// ---------------------------------------------------------------------------------------
+// Going: a motion only while the thing is going somewhere
+// ---------------------------------------------------------------------------------------
+
+/// An act that puts a thing `dx` to the right from `at`, over `over`.
+fn travel(at: f64, over: f64, dx: f64) -> Act {
+    Act {
+        over: Some(over),
+        dx: Some(dx),
+        ..Act::new(at)
+    }
+}
+
+#[test]
+fn going_is_nothing_before_all_of_it_in_the_middle_and_nothing_after() {
+    // Across the scene from 1,000 to 3,000 ms after it arrived.
+    let walk = [travel(1000.0, 2000.0, 300.0)];
+    let going = |since: f64| going_at(&walk, None, since);
+    for before in [0.0, 500.0, 999.0, 1000.0] {
+        assert_eq!(going(before), 0.0, "before it sets off, at {before}");
+    }
+    for middle in [1200.0, 1500.0, 2000.0, 2800.0] {
+        assert_eq!(going(middle), 1.0, "under way, at {middle}");
+    }
+    for after in [3000.0, 3001.0, 10_000.0] {
+        assert_eq!(going(after), 0.0, "once it is there, at {after}");
+    }
+    // Up over the first 200 ms and down over the last 200, along a smooth step — inside
+    // the travel, so the legs are at rest the moment it ends.
+    assert_eq!(GOING_SETTLE_MS, 200.0);
+    assert_close(going(1100.0), 0.5);
+    assert_close(going(1050.0), 0.15625);
+    assert_close(going(2900.0), 0.5);
+    assert_close(going(2950.0), 0.15625);
+
+    // Continuous, and never by more than the smooth step's steepest — 1.5 / 200 — a
+    // millisecond: no leg jumps.
+    let steepest = 1.5 / GOING_SETTLE_MS + 1e-12;
+    let mut most: f64 = 0.0;
+    for ms in 0..4000 {
+        let step = (going(f64::from(ms + 1)) - going(f64::from(ms))).abs();
+        assert!(step <= steepest, "at {ms}: a jump of {step}");
+        most = most.max(step);
+    }
+    assert!(most > 0.007, "and it does change: {most}");
+
+    // A travel shorter than twice the settle never reaches 1: 300 ms peaks at the smooth
+    // step of 150 / 200.
+    let hop = [travel(0.0, 300.0, 40.0)];
+    assert_close(going_at(&hop, None, 150.0), 0.84375);
+    assert!((0..=300).all(|ms| going_at(&hop, None, f64::from(ms)) <= 0.84375 + 1e-12));
+    // And one that takes no time is no travel at all.
+    assert_eq!(going_at(&[travel(0.0, 0.0, 40.0)], None, 0.0), 0.0);
+}
+
+#[test]
+fn only_an_act_that_changes_where_a_thing_is_is_going_somewhere() {
+    // A turn, a change of size and hiding are no travel.
+    let stay = [Act {
+        over: Some(1000.0),
+        turn: Some(90.0),
+        scale: Some(2.0),
+        ..Act::new(0.0)
+    }];
+    assert!((0..=1000).all(|ms| going_at(&stay, None, f64::from(ms)) == 0.0));
+
+    // It goes right, stays there through an act that only turns it — its `dx` is the
+    // same as the act before, since an act's values are from as drawn — and comes back.
+    let there_and_back = [
+        travel(0.0, 1000.0, 200.0),
+        Act {
+            turn: Some(45.0),
+            ..travel(2000.0, 1000.0, 200.0)
+        },
+        travel(4000.0, 1000.0, 0.0),
+    ];
+    let going = |since: f64| going_at(&there_and_back, None, since);
+    assert_eq!(going(500.0), 1.0, "going there");
+    assert_eq!(going(2500.0), 0.0, "turning where it stands");
+    assert_eq!(going(4500.0), 1.0, "going back: 0 differs from 200");
+    assert_eq!(going(6000.0), 0.0);
+    // Up and down count as well as across.
+    let up = [Act {
+        over: Some(1000.0),
+        dy: Some(-50.0),
+        ..Act::new(0.0)
+    }];
+    assert_eq!(going_at(&up, None, 500.0), 1.0);
+
+    // Again and again: each cycle the same, and being eased back to rest at the end of
+    // one is going back — the last 400 ms of a cycle of 3,000.
+    let walk = [travel(0.0, 1000.0, 200.0)];
+    for cycle in [0.0, 3000.0, 9000.0] {
+        let going = |into: f64| going_at(&walk, Some(3000.0), cycle + into);
+        assert_eq!(going(500.0), 1.0, "cycle at {cycle}: going");
+        assert_eq!(going(1500.0), 0.0, "there");
+        assert_close(going(2800.0), 1.0);
+        assert_close(going(2700.0), 0.5);
+        assert_eq!(going(0.0), 0.0, "a cycle begins at rest");
+    }
+    // Nothing to come back from: no travel at the end of the cycle.
+    assert_eq!(going_at(&stay, Some(3000.0), 2800.0), 0.0);
+
+    // A thing of a scene told earlier has been there for ever, and is going nowhere; so
+    // is one with no acts.
+    assert_eq!(going_at(&walk, None, f64::INFINITY), 0.0);
+    assert_eq!(going_at(&walk, Some(3000.0), f64::INFINITY), 0.0);
+    assert_eq!(going_at(&[], None, 500.0), 0.0);
+}
+
+#[test]
+fn going_multiplies_how_far_a_motion_reaches_and_never_its_time() {
+    // A box that bobs only while it is going somewhere, and goes from 1,000 to 3,000.
+    let only_going = Motion {
+        going: Some(true),
+        ..Motion::new(MotionKind::Bob)
+    };
+    let mut walker = moving(inside(crate_box(), "walker"), &[only_going]);
+    walker.acts = Some(vec![travel(1000.0, 2000.0, 300.0)]);
+    let mut bobber = moving(
+        inside(crate_box(), "bobber"),
+        &[Motion::new(MotionKind::Bob)],
+    );
+    bobber.acts = walker.acts.clone();
+    // What each does at a moment of the show, having arrived when the clock began.
+    let at = |element: &DrawElement, t: f64| moved_since(element, None, t, t, t).matrix;
+    // The act's own shift at that moment, written out: a smooth step of 300.
+    let across = |t: f64| {
+        let u: f64 = ((t - 1000.0) / 2000.0).clamp(0.0, 1.0);
+        300.0 * u * u * (3.0 - 2.0 * u)
+    };
+
+    // Before it sets off and once it is there: where its act has it, and still.
+    for t in [0.0, 600.0, 1000.0, 3000.0, 3500.0, 9000.0] {
+        assert_matrix(
+            at(&walker, t),
+            shifted(across(t), 0.0),
+            format!("at {t}: it stands"),
+        );
+    }
+    // Under way: exactly the bob a thing that always bobs has at that moment.
+    for t in [1200.0, 1700.0, 2345.0, 2800.0] {
+        assert_matrix(at(&walker, t), at(&bobber, t), format!("at {t}: in full"));
+    }
+    // And on the way up, that same bob at that same moment, times how far it is going:
+    // the phase is the clock's, only the reach is less.
+    for (t, share) in [(1050.0, 0.15625), (1100.0, 0.5), (2900.0, 0.5)] {
+        let full = at(&bobber, t)[5];
+        assert!(full.abs() > 0.5, "at {t} the bob is somewhere: {full}");
+        assert_matrix(
+            at(&walker, t),
+            shifted(across(t), full * share),
+            format!("at {t}: {share} of the bob"),
+        );
+    }
+
+    // Two legs on opposite beats stay opposite all the way through, ramp included.
+    let leg = |offset: Option<f64>| Motion {
+        going: Some(true),
+        offset,
+        ..stiffly(MotionKind::Swing)
+    };
+    let mut near = moving(thigh(), &[leg(None)]);
+    let mut far = moving(thigh(), &[leg(Some(0.5))]);
+    near.acts = walker.acts.clone();
+    far.acts = walker.acts.clone();
+    let degrees = |element: &DrawElement, t: f64| {
+        let matrix = at(element, t);
+        matrix[1].atan2(matrix[0]).to_degrees()
+    };
+    let mut widest: f64 = 0.0;
+    for ms in (900..=3100).step_by(7) {
+        let t = f64::from(ms);
+        let (a, b) = (degrees(&near, t), degrees(&far, t));
+        assert!((a + b).abs() < 1e-9, "at {t}: {a} and {b} are opposite");
+        widest = widest.max(a.abs());
+    }
+    assert_close(widest.round(), SWING_DEG[1]);
+    assert_close(degrees(&near, 3000.0), 0.0);
+    assert_close(degrees(&near, 1000.0), 0.0);
+}
+
+#[test]
+fn an_act_cut_short_by_the_next_is_not_going_where_it_was_going() {
+    // Sent 100 across over two seconds — and, half a second in, sent on to 300 in 400 ms.
+    // The second act begins from wherever the first has got it to, and the first is
+    // abandoned: the thing is there at 900 and stands.
+    let hurried = [travel(0.0, 2000.0, 100.0), travel(500.0, 400.0, 300.0)];
+    assert_eq!(pose_at(&hurried, None, 900.0).dx, 300.0, "it is there");
+    assert_eq!(pose_at(&hurried, None, 1500.0).dx, 300.0, "and stays");
+    let going = |since: f64| going_at(&hurried, None, since);
+    for after in [900.0, 1000.0, 1500.0, 1900.0, 2000.0] {
+        assert_eq!(going(after), 0.0, "at {after} it stands: nothing steps");
+    }
+    // The first act's stretch ends where the second begins, eased down inside it; the
+    // second's is its own 400 ms.
+    assert_eq!(going(250.0), 1.0, "the first act, under way");
+    assert_close(going(400.0), 0.5);
+    assert_eq!(going(500.0), 0.0, "one ends where the next begins");
+    assert_close(going(600.0), 0.5);
+    assert_eq!(going(700.0), 1.0, "the second act, under way");
+    assert_close(going(800.0), 0.5);
+    let steepest = 1.5 / GOING_SETTLE_MS + 1e-12;
+    for ms in 0..2100 {
+        let step = (going(f64::from(ms + 1)) - going(f64::from(ms))).abs();
+        assert!(step <= steepest, "at {ms}: a jump of {step}");
+    }
+
+    // An act that says the place of the one it cut short still has the thing to take
+    // there: it is going. What counts is where the thing **is** as the act begins.
+    let finishing = [travel(0.0, 2000.0, 100.0), travel(500.0, 400.0, 100.0)];
+    assert!(
+        pose_at(&finishing, None, 500.0).dx < 20.0,
+        "nowhere near yet"
+    );
+    assert_eq!(going_at(&finishing, None, 700.0), 1.0, "still on its way");
+    assert_eq!(going_at(&finishing, None, 900.0), 0.0, "there");
+    // And one that begins once the first is done, saying the same place, is no travel.
+    let staying = [travel(0.0, 400.0, 100.0), travel(1000.0, 400.0, 100.0)];
+    assert_eq!(going_at(&staying, None, 1200.0), 0.0);
+    // Two acts at one moment: the first takes no time at all, and is no travel.
+    let at_once = [travel(0.0, 1000.0, 100.0), travel(0.0, 1000.0, 300.0)];
+    assert_eq!(going_at(&at_once, None, 500.0), 1.0);
+    assert_eq!(going_at(&at_once, None, 1000.0), 0.0);
+}
+
+#[test]
+fn how_long_a_thing_has_been_going_is_its_going_added_up() {
+    // Across the scene from 1,000 to 3,000: 200 ms up, 1,600 in full, 200 down — each
+    // ramp is worth half of itself.
+    let walk = [travel(1000.0, 2000.0, 300.0)];
+    let gone = |since: f64| gone_at(&walk, None, since);
+    for before in [-50.0, 0.0, 999.0, 1000.0, f64::NAN] {
+        assert_eq!(gone(before), 0.0, "nothing before it sets off, at {before}");
+    }
+    assert_close(gone(1100.0), 18.75);
+    assert_close(gone(1200.0), 100.0);
+    assert_close(gone(2000.0), 900.0);
+    assert_close(gone(2800.0), 1700.0);
+    assert_close(gone(2900.0), 1781.25);
+    for after in [3000.0, 3001.0, 60_000.0, f64::INFINITY] {
+        assert_close(gone(after), 1800.0);
+    }
+    // It is `going_at` added up: from one millisecond to the next it grows by how far
+    // the thing is going between them, never shrinks, and never by more than the
+    // millisecond.
+    for ms in 0..3200 {
+        let t = f64::from(ms);
+        let grown = gone(t + 1.0) - gone(t);
+        assert!((0.0..=1.0 + 1e-9).contains(&grown), "at {ms}: {grown}");
+        let going = going_at(&walk, None, t + 0.5);
+        assert!((grown - going).abs() < 1e-4, "at {ms}: {grown} for {going}");
+    }
+    // A hop of 300 ms never reaches 1, and is worth what it reaches.
+    let hop = [travel(0.0, 300.0, 40.0)];
+    assert_close(gone_at(&hop, None, 150.0), 52.734_375);
+    assert_close(gone_at(&hop, None, 300.0), 105.468_75);
+    // A stretch cut short by the next act is worth what there was of it.
+    let hurried = [travel(0.0, 2000.0, 100.0), travel(500.0, 400.0, 300.0)];
+    assert_close(gone_at(&hurried, None, 500.0), 300.0);
+    assert_close(gone_at(&hurried, None, 5000.0), 300.0 + 200.0);
+    // Again and again: 800 going there and 200 coming back, every cycle of 3,000.
+    let there = [travel(0.0, 1000.0, 200.0)];
+    assert_close(gone_at(&there, Some(3000.0), 3000.0), 1000.0);
+    assert_close(gone_at(&there, Some(3000.0), 6500.0), 2000.0 + 400.0);
+    // Where a cycle begins, for a thing that has been there for ever.
+    assert_eq!(gone_at(&there, Some(3000.0), f64::INFINITY), 0.0);
+    assert_eq!(gone_at(&[], None, 500.0), 0.0);
+}
+
+#[test]
+fn a_spin_is_taken_up_without_a_jump() {
+    // A box that spins, a turn in 8,000 ms, arriving 3,800 ms into the show: the clock
+    // has it at 171 degrees then and passes half a turn 200 ms later, part taken up.
+    let spinner = moving(
+        inside(crate_box(), "spinner"),
+        &[Motion::new(MotionKind::Spin)],
+    );
+    let degrees = |t: f64| {
+        let matrix = moved_since(&spinner, None, t, t - 3800.0, t - 3800.0).matrix;
+        matrix[1].atan2(matrix[0]).to_degrees()
+    };
+    assert_close(degrees(3800.0), 0.0);
+    let mut last = degrees(3800.0);
+    for ms in 3801..=4400 {
+        let here = degrees(f64::from(ms));
+        let step = (here - last + 180.0).rem_euclid(360.0) - 180.0;
+        assert!(
+            step.abs() < 1.0,
+            "at {ms}: it turned {step} in a millisecond"
+        );
+        last = here;
+    }
+    // Taken up, it is where the clock has it, as a thing that was always there is.
+    for t in [4200.0_f64, 4300.0, 5000.0, 7999.0] {
+        let clock = (360.0 * t / 8000.0 + 180.0).rem_euclid(360.0) - 180.0;
+        assert_close(degrees(t), clock);
+    }
+    // Arriving as the clock is the other side of half a turn, it goes the other way
+    // round: the shorter, as it was that moment.
+    let other = |t: f64| {
+        let matrix = moved_since(&spinner, None, t, t - 4400.0, t - 4400.0).matrix;
+        matrix[1].atan2(matrix[0]).to_degrees()
+    };
+    assert!(
+        other(4600.0) < 0.0 && other(4600.0) > -90.0,
+        "{}",
+        other(4600.0)
+    );
+    assert_close(other(4800.0), 360.0 * 4800.0 / 8000.0 - 360.0);
 }

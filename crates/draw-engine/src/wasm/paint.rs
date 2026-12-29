@@ -1240,9 +1240,13 @@ pub(crate) fn make_layer(
     Some((canvas, ctx))
 }
 
-/// The box an element can paint into, in device pixels.
+/// The box an element can paint into, in device pixels: where the show has it at this
+/// moment, when one moves it (`render/bounds.rs` › `shown_bounds`).
 fn device_bounds(view: &PaintView, element: &DrawElement) -> crate::scene::geometry::Rect {
-    let world = crate::render::bounds::render_bounds(element);
+    let world = match view.motion.get(element.id.as_str()) {
+        Some(moved) if !moved.is_still() => crate::render::bounds::shown_bounds(element, moved),
+        _ => crate::render::bounds::render_bounds(element),
+    };
     let top_left = crate::world_to_screen(view.camera, world.min_x, world.min_y);
     let bottom_right = crate::world_to_screen(view.camera, world.max_x, world.max_y);
     crate::scene::geometry::Rect {
@@ -1687,12 +1691,21 @@ pub(crate) fn paint_static(
             })
             .copied()
             .collect(),
-        // Moving, the frame holds what is around the screen too (`motion_cull`).
+        // Moving, the frame holds what is around the screen too (`motion_cull`). On
+        // screen where the show has a thing, as the frame was culled (`paint_view`): by
+        // its box at rest, what an act had carried into sight went out of the picture
+        // for as long as the camera moved.
         None if view.in_motion => {
             let screen = crate::camera::visible_world_rect(view.camera, view.width, view.height);
             view.elements
                 .iter()
-                .filter(|element| crate::render::bounds::intersects_viewport(element, &screen))
+                .filter(|element| {
+                    crate::render::bounds::intersects_viewport_shown(
+                        element,
+                        view.motion.get(element.id.as_str()),
+                        &screen,
+                    )
+                })
                 .copied()
                 .collect()
         }
@@ -2805,6 +2818,13 @@ fn paint_overlay(ctx: &CanvasRenderingContext2d, view: &PaintView) {
     paint_lasso(ctx, view);
     paint_binding_highlight(ctx, view);
 
+    // A pose that moves what is selected: its frame where it is shown, and no handle.
+    if let Some(posed) = view.posed {
+        paint_posed_selection(ctx, view, posed);
+        paint_joint_marks(ctx, view);
+        return;
+    }
+
     // A line of two points, or one open in the editor, is edited by its points and gets
     // no frame. A longer one keeps its frame, drawn over its points as the oracle draws
     // it (`interactiveScene.ts@1118751f:1805-1830`).
@@ -2825,6 +2845,41 @@ fn paint_overlay(ctx: &CanvasRenderingContext2d, view: &PaintView) {
     }
     // Last, over the frame and its handles: a joint on a corner is still seen.
     paint_joint_marks(ctx, view);
+}
+
+/// The selection **where a pose shows it** (`engine/rig.rs` › `posed_selection`), in
+/// place of its frame at rest: several things each traced along their own shape as
+/// shown, with the dotted box round all of them; one thing its own frame, turned and
+/// sized as it is shown — or its trace, when it is a line that has no frame.
+///
+/// **No handle**: none can be taken while the pose is on, and what is drawn here is
+/// only what can be. The corners are the engine's, in the world; this converts them
+/// and strokes.
+fn paint_posed_selection(
+    ctx: &CanvasRenderingContext2d,
+    view: &PaintView,
+    posed: crate::engine::PosedSelection,
+) {
+    if posed.several || posed.frame.is_none() {
+        trace_outlines_where(ctx, view, &view.selected, MEMBER_OUTLINE_PX, true);
+    }
+    let Some(corners) = posed.frame else {
+        return;
+    };
+    // Dotted round several, as the box round a multi-selection is at rest.
+    set_dash_cached(ctx, posed.several.then_some([2.0, 2.0]));
+    ctx.begin_path();
+    for (index, corner) in corners.iter().enumerate() {
+        let at = crate::world_to_screen(view.camera, corner.x, corner.y);
+        if index == 0 {
+            ctx.move_to(at.x, at.y);
+        } else {
+            ctx.line_to(at.x, at.y);
+        }
+    }
+    ctx.close_path();
+    ctx.stroke();
+    set_dash_cached(ctx, None);
 }
 
 /// The radius of the ring a joint is shown as, in screen pixels: wider than a point
@@ -3205,11 +3260,12 @@ fn trace_outlines_where(
         let Some(outline) = element_outline(element) else {
             continue;
         };
-        let own = view
-            .motion
-            .get(&element.id)
-            .filter(|_| posed)
-            .map_or_else(|| element_matrix(element), |moved| moved.transform(element));
+        let moved = view.motion.get(&element.id).filter(|_| posed);
+        // What the pose hides is not there to be traced.
+        if moved.is_some_and(|moved| moved.hidden) {
+            continue;
+        }
+        let own = moved.map_or_else(|| element_matrix(element), |moved| moved.transform(element));
         let m = mul(view_transform, own);
         let _ = ctx.set_transform(m[0], m[1], m[2], m[3], m[4], m[5]);
         match outline {

@@ -1091,8 +1091,13 @@ export class DrawEngine {
   /**
    * Sets one of the selection's motions, 0 to 2: an `index` equal to how many it has adds
    * one, and a `null` kind takes that one away. Each of the rest is one thing to set, and
-   * `null` leaves it as it is; an `offset` of 0 takes the offset off. One step.
+   * `null` leaves it as it is; an `offset` of 0 takes the offset off, and a `stiff` or a
+   * `going` of `false` takes that off. One step.
    * `setMotion` stays as it is: it replaces the whole list with one.
+   *
+   * `stiff`: a swing or a flap turns a line as one piece and does not bend it — what
+   * `selectionStyle().enter.bends[index]` then reads `false` for. `going`: it moves only
+   * while the thing is going somewhere (`Motion.going`).
    */
   setMotionAt(
     index: number,
@@ -1101,8 +1106,12 @@ export class DrawEngine {
     amount: MotionAmount | null = null,
     together: boolean | null = null,
     offset: number | null = null,
+    stiff: boolean | null = null,
+    going: boolean | null = null,
   ): void {
-    this.inner.setMotionAt(JSON.stringify({ index, kind, speed, amount, together, offset }));
+    this.inner.setMotionAt(
+      JSON.stringify({ index, kind, speed, amount, together, offset, stiff, going }),
+    );
   }
 
   /**
@@ -1210,6 +1219,34 @@ export class DrawEngine {
    */
   aimActAt(index: number, sx: number, sy: number): boolean {
     return this.inner.aimActAt(index, sx, sy);
+  }
+
+  /**
+   * Sets the `dx` and `dy` of act `index` so that the selection's place, as it is when
+   * that act is done, is on the pointer: a person points where it goes. Its place is what
+   * its act turns it about — its joint, or its middle; a whole group that acts as one has
+   * one place. The shift is in the convention `dx`, `dy` always had (units from as drawn,
+   * before what it is pinned to carries it), so a thing pinned to a turned thing lands on
+   * the point all the same. Of several things selected, the ones another of them carries
+   * are left alone: they go with it. `false`, with nothing changed, for a point that is
+   * not one, while a scene is played, and when nothing selected has an act there.
+   * One step. The engine: `move_act_to_at`.
+   */
+  moveActTo(index: number, sx: number, sy: number): boolean {
+    return this.inner.moveActToAt(index, sx, sy);
+  }
+
+  /**
+   * Whether the pose being looked at (`previewAct`) shows the selection **outside its
+   * scene**: every selected thing the pose does not hide is in a scene and is shown wholly
+   * outside that scene's frame — which cuts off what it holds, so nothing of it is
+   * painted, and its frame is drawn round nothing. An act may well send a thing off its
+   * scene, so `moveActTo` does not refuse it: the host asks this after the click and
+   * says so. `false` with no pose on, while a scene is played, and when anything
+   * selected is in no scene or still shows inside its own.
+   */
+  posedOutOfScene(): boolean {
+    return this.inner.posedOutOfScene();
   }
 
   /**

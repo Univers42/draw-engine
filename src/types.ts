@@ -1163,6 +1163,22 @@ export interface Motion {
    * 0 to 1. Two legs with the same swing, one of them at 0.5, step. Absent is 0.
    */
   offset?: number;
+  /**
+   * A swing or a flap turns a stroke, a line or an arrow as one stiff piece about its
+   * hinge — its joint, or its first point — and does not bend it along its length: a
+   * thigh, where a bend is a tail. What is pinned to it then goes through its matrix. It
+   * changes nothing of any other motion, or on a thing with no line to bend. Stored only
+   * when `true`; whether a motion bends the selection is `EnterFacts.bends`.
+   */
+  stiff?: boolean;
+  /**
+   * It moves only while the thing is going somewhere: while it, anything it is pinned
+   * to, or its group acting as one is in an act that changes where it is (its `dx` or
+   * `dy` differs from the act before). Its reach comes up over the first 200 ms of that
+   * and dies away over the last 200; its time is the show's clock all the while, so two
+   * legs on opposite beats stay opposite. Stored only when `true`.
+   */
+  going?: boolean;
 }
 
 /**
@@ -1293,6 +1309,11 @@ export interface EnterFacts {
   motionAmount: MotionAmount | null;
   /** Whether the whole group moves as one; `false` for what is still. */
   motionTogether: boolean | null;
+  /**
+   * Whether that first motion moves only while the thing is going somewhere
+   * (`Motion.going`); `false` for what is still, `null` when the selection differs.
+   */
+  motionGoing: boolean | null;
   /** The selection moves in more than one way, a still thing among moving ones included. */
   motionMixed: boolean;
   /** Its joint: `null` for none, `"mixed"` when the selection differs. */
@@ -1304,6 +1325,16 @@ export interface EnterFacts {
   /** Every one of its motions, not only the first. */
   motions: Motion[] | "mixed";
   /**
+   * For each place a motion has in the selection — `bends[i]` is of motion `i` — what
+   * that motion does to the lines it can bend: a swing or a flap of a thing's own (not
+   * its group's) on a stroke, a line or an arrow of three points or more. `true`: it
+   * bends them along their length. `false`: it was told to be stiff, and turns each as
+   * one piece. `"mixed"`: they differ. `null`: it can bend nothing selected — offer no
+   * "Bends" row. As long as the longest list of motions selected, alike or not. The
+   * engine's answer: the host counts no points.
+   */
+  bends: (boolean | "mixed" | null)[];
+  /**
    * The scene it is in: the id of the frame that holds all of it, `null` when none of it
    * is in a frame, `"mixed"` when it is in more than one or only partly in one.
    */
@@ -1313,6 +1344,13 @@ export interface EnterFacts {
    * open stroke or line.
    */
   canCut: boolean;
+  /**
+   * Whether something selected has a motion that goes only while it is going somewhere
+   * (`Motion.going`) and nothing ever takes it anywhere: no act of its own, of what it is
+   * pinned to or of its group changes where it is. It will stand still however long its
+   * scene is played, and the panel says why under the box.
+   */
+  goingNowhere: boolean;
 }
 
 /** The selected scenes' timing, resolved: `null` for mixed. `hold` is in milliseconds. */
@@ -1328,7 +1366,11 @@ export interface ScenePlan {
   frameId: string;
   /** How long its children take to come in. */
   drawMs: number;
-  /** How long the finished scene then stays. */
+  /**
+   * How long the finished scene then stays: what its frame says, and never so short that
+   * something that happens once in it is cut off — it lasts until the last act of any of
+   * its things is done, and a moment more.
+   */
   holdMs: number;
   transition: SceneTransition;
 }

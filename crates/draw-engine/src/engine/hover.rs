@@ -182,7 +182,13 @@ impl DrawEngine {
 
         let world = self.screen_to_world(sx, sy);
 
-        if let Some(single) = self.single_selected().filter(|_| self.selection_framed()) {
+        // No handle is offered on a thing a pose shows somewhere else, as none is taken
+        // by a press (`rig.rs` › `selection_posed`).
+        let posed = self.selection_posed();
+        if let Some(single) = self
+            .single_selected()
+            .filter(|_| self.selection_framed() && !posed)
+        {
             if !single.locked() {
                 // Same order as `begin_select`, so what the cursor promises is what a
                 // press does.
@@ -206,7 +212,7 @@ impl DrawEngine {
                     return HoverCursor::Grab;
                 }
             }
-        } else if self.selected_ids.len() > 1 {
+        } else if self.selected_ids.len() > 1 && !posed {
             if let Some(kind) = self.group_handle_at(world) {
                 // A group's frame is axis-aligned however its members are turned, so the
                 // cursor is too.
@@ -215,17 +221,28 @@ impl DrawEngine {
         }
 
         // Inside the selection's box a press picks the selection up, hit or hole, so it
-        // reads as movable there too (`App.tsx@1118751f:8288-8294`).
+        // reads as movable there too (`App.tsx@1118751f:8288-8294`). Not where a pose
+        // shows it: nothing is picked up from where it is not (`pointer.rs` ›
+        // `begin_press`), and the cursor promises what a press does.
         if self.pointer_is_inside_selection(world) {
-            return HoverCursor::Move;
+            return if posed {
+                HoverCursor::Default
+            } else {
+                HoverCursor::Move
+            };
         }
 
         // Anything a press would pick up reads as movable, a label standing for its shape
         // ([`Self::pressed_at`]). Locked elements deliberately do not: they are not
         // draggable, so promising otherwise is worse than saying nothing — and neither
         // does the label of one, nor what a locked one lies over.
-        if self.pressed_at(sx, sy).is_some() {
-            return HoverCursor::Move;
+        if let Some(hit) = self.pressed_at(sx, sy) {
+            // What a pose shows somewhere else is clicked there, and not carried off.
+            return if self.posed_now().contains_key(&hit.id) {
+                HoverCursor::Default
+            } else {
+                HoverCursor::Move
+            };
         }
 
         HoverCursor::Default
@@ -239,6 +256,9 @@ impl DrawEngine {
             // pointer (`App.pan.ts:130-132` sets it only for a session that is not
             // secondary, and `:145` for one that has engaged).
             Interaction::SecondaryPan => HoverCursor::Default,
+            // A press that picked nothing up (`pointer.rs` › `begin_press`) carries
+            // nothing.
+            Interaction::Move { ids, .. } if ids.is_empty() => HoverCursor::Default,
             Interaction::Move { .. } => HoverCursor::Grabbing,
             Interaction::Rotate { .. } | Interaction::RotateGroup { .. } => HoverCursor::Grabbing,
             Interaction::LinearPoint { .. } | Interaction::CornerRadius { .. } => {

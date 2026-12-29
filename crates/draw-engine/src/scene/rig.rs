@@ -23,15 +23,18 @@
 //! [`reach_turns`]) and positive is clockwise on the page, where y goes down — the way
 //! `atan2(y, x)` turns there.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::{PI, TAU};
 
 use serde::{Deserialize, Serialize};
 
 use super::element::{DrawElement, DrawElementType};
+use super::geometry::rotation_center;
 use super::motion::{
-    about, apply, as_one, deforms, element_matrix, fastened, group_motion, invert, joint_in_world,
-    motions_of, moves, mul, own, shift, turn, Body, GroupMotion, Moved, STILL,
+    about, any_going, apply, as_one, deforms, element_matrix, fastened, group_motion, invert,
+    joint_in_world, motions_of, moves, mul, own, shift, turn, turns_going, Body, Going,
+    GroupMotion, Motion, Moved, STILL,
 };
 use super::playback::unit_end;
 use crate::freehand::Beyond;
@@ -65,6 +68,10 @@ pub const MAX_CHAIN: usize = 16;
 /// How many times over a loose thing looks back at what it is pinned to: a loose thing
 /// on a loose thing on a loose thing. Past it, the lag is read as none.
 pub const MAX_LOOK_BACK: u8 = 4;
+/// How long a motion that moves only while its thing is going somewhere takes to come
+/// up to its full reach once the thing sets off, and to die away before it stops, in
+/// milliseconds ([`going_at`]).
+pub const GOING_SETTLE_MS: f64 = 200.0;
 /// The spring an act bounces along: `1 − e^(−6u)·cos(11u)`.
 pub const BOUNCE_DECAY: f64 = 6.0;
 pub const BOUNCE_RATE: f64 = 11.0;
@@ -649,6 +656,145 @@ pub fn pose_at(acts: &[Act], every: Option<f64>, since: f64) -> Pose {
     pose
 }
 
+/// How far into a stretch of travel from `begin` to `end` the moment `time` is, from 0
+/// to 1: nothing outside it, and inside it a smooth step up over its first
+/// [`GOING_SETTLE_MS`] and down over its last — both **inside** the stretch, so a leg is
+/// at rest the moment the travel ends. A stretch shorter than twice that never reaches 1.
+fn travelling(time: f64, begin: f64, end: f64) -> f64 {
+    if time <= begin || time >= end {
+        return 0.0;
+    }
+    smooth_step((time - begin).min(end - time) / GOING_SETTLE_MS)
+}
+
+/// For how long a thing has been going by the moment `time`, of the stretch of travel
+/// from `begin` to `end`, in milliseconds at full: [`travelling`] added up from the
+/// stretch's beginning, in closed form — the smooth step's own integral,
+/// `200·(u³ − u⁴/2)` over a ramp. Nothing before the stretch, all of it after.
+fn travelled(time: f64, begin: f64, end: f64) -> f64 {
+    let length = end - begin;
+    if length.is_nan() || length <= 0.0 || time.is_nan() || time <= begin {
+        return 0.0;
+    }
+    let into = (time - begin).min(length);
+    let ramp = (length / 2.0).min(GOING_SETTLE_MS);
+    let eased = |over: f64| {
+        let share = over / GOING_SETTLE_MS;
+        GOING_SETTLE_MS * share * share * share * (1.0 - share / 2.0)
+    };
+    let level = length - 2.0 * ramp;
+    if into <= ramp {
+        eased(into)
+    } else if into <= length - ramp {
+        eased(ramp) + (into - ramp)
+    } else {
+        2.0 * eased(ramp) + level - eased(length - into)
+    }
+}
+
+/// The stretches of travel `acts` — in order — have in them, each from its beginning to
+/// its end on the acts' own clock, and after how long they start over when they do.
+///
+/// - An act **travels** when it changes where the thing is: its `dx` or its `dy` differs
+///   from where the thing **is as the act begins** — at rest for the first, where the
+///   act before had got it to otherwise, whether or not that one had finished. A turn,
+///   a change of size, hiding it are no travel.
+/// - Its stretch is from its `at` to its `at + over` — **or to the `at` of the next
+///   act, when that begins first**: an act is abandoned the moment the next one begins
+///   ([`once`]), and the thing is not going where that act was taking it any more. So
+///   no two stretches overlap, and a body that the next act has stopped is not stepped
+///   under.
+/// - With `every`, being eased **back to rest** at the end of a cycle is a stretch too
+///   when the last act had left the thing somewhere else: it is going back.
+fn stretches(acts: &[Act], every: Option<f64>) -> (Vec<(f64, f64)>, Option<f64>) {
+    let mut found: Vec<(f64, f64)> = Vec::new();
+    // The act before, and where the thing was when that one began: as `once` has it.
+    let mut current: Option<(Pose, Act)> = None;
+    for (index, act) in acts.iter().enumerate() {
+        let from = current.map_or(Pose::REST, |(from, before)| along(from, &before, act.at()));
+        let end = acts
+            .get(index + 1)
+            .map_or(act.end(), |next| act.end().min(next.at()));
+        if (from.dx, from.dy) != (act.dx(), act.dy()) && end > act.at() {
+            found.push((act.at(), end));
+        }
+        current = Some((from, *act));
+    }
+    let period = acts_period(acts, every);
+    if let (Some(period), Some(last)) = (period, acts.last()) {
+        let back = ACTS_BACK_MS.min(period - last.end());
+        if back > 0.0 && (last.dx(), last.dy()) != (0.0, 0.0) {
+            found.push((period - back, period));
+        }
+    }
+    (found, period)
+}
+
+/// How far a thing whose acts are `acts` is **going somewhere**, `since` milliseconds
+/// after it arrived: 0 while it stays where it is, up to 1 while an act is changing
+/// where it is. What a motion that says `going` has its reach multiplied by
+/// (`scene/motion.rs` › `Motion::going`): legs that step only while the body travels.
+///
+/// - Which acts travel, and from when to when, is [`stretches`]: an act that changes
+///   where the thing is, from its `at` to its end — or to the next act's `at`, when
+///   that comes first.
+/// - Within a stretch it is eased up and down ([`travelling`]). Every stretch begins and
+///   ends on 0 and no two overlap, so it is continuous, and it never changes by more
+///   than `1.5 / GOING_SETTLE_MS` a millisecond.
+/// - With `every`, time is `since mod P` as [`pose_at`] has it, and the way back to
+///   rest at the end of a cycle is a stretch.
+/// - A thing that has been there for ever (`since` is infinite: a scene told earlier) is
+///   going nowhere. So is one that has not arrived.
+///
+/// Stateless: a function of the clock, like everything here.
+pub fn going_at(acts: &[Act], every: Option<f64>, since: f64) -> f64 {
+    if !since.is_finite() {
+        return 0.0;
+    }
+    let acts = in_order(acts);
+    let (found, period) = stretches(&acts, every);
+    let since = since.max(0.0);
+    let time = period.map_or(since, |period| since.rem_euclid(period));
+    found
+        .iter()
+        .map(|(begin, end)| travelling(time, *begin, *end))
+        .fold(0.0, f64::max)
+}
+
+/// For how long a thing whose acts are `acts` **has been going somewhere** by `since`
+/// milliseconds after it arrived, in milliseconds at full: [`going_at`] added up from
+/// its arrival, in closed form ([`travelled`]). It only ever grows, never by more than
+/// a millisecond a millisecond, and stands while the thing does.
+///
+/// What a **turn** that goes only while the thing is going somewhere has turned by
+/// (`scene/motion.rs` › `Going::gone`): a wheel has no reach to grow into, so it cannot
+/// be held back by a share of where the clock has it — it has rolled as far as it has
+/// gone.
+///
+/// With `every` every cycle adds the same again. A thing that has been there for ever
+/// has gone all it ever goes — and nothing, when its acts start over: it is where a
+/// cycle begins, as [`pose_at`] has it. Nothing before it arrived.
+pub fn gone_at(acts: &[Act], every: Option<f64>, since: f64) -> f64 {
+    if since.is_nan() || since <= 0.0 {
+        return 0.0;
+    }
+    let acts = in_order(acts);
+    let (found, period) = stretches(&acts, every);
+    let within = |time: f64| -> f64 {
+        found
+            .iter()
+            .map(|(begin, end)| travelled(time, *begin, *end))
+            .sum()
+    };
+    match period {
+        None => within(since),
+        Some(_) if since.is_infinite() => 0.0,
+        Some(period) => {
+            (since / period).floor() * within(period) + within(since.rem_euclid(period))
+        }
+    }
+}
+
 /// The matrix of `pose` for a thing that turns about `pivot`, in world space:
 /// `shift(dx·unit, dy·unit) · about(pivot, turn(θ) · scale(s))`. `unit` is what a length
 /// in drawing units is multiplied by; an angle and a scale are not lengths.
@@ -771,6 +917,17 @@ struct GroupActs {
     since: Option<f64>,
 }
 
+/// A group that moves as one.
+struct MovingGroup {
+    motion: GroupMotion,
+    /// How long ago the last of it arrived: it takes its motion up from then.
+    last: f64,
+    /// Its members, as places in [`Cast::members`]: a unit is put there in one run.
+    members: std::ops::Range<usize>,
+    /// Whether any of its motions moves only while it is going somewhere.
+    going: bool,
+}
+
 /// The acts `members` — a unit, the run of siblings sharing their outermost group — do
 /// **as one**, and how often they start over: the acts every member was given, when
 /// there are two members or more and every one of them has the same. `None` otherwise:
@@ -819,13 +976,27 @@ struct Moment {
 struct Cast<'a> {
     members: Vec<Member<'a>>,
     by_id: HashMap<&'a str, usize>,
-    /// Each group that moves as one, and how long ago the last of it arrived.
-    groups: Vec<(GroupMotion, f64)>,
+    /// Each group that moves as one.
+    groups: Vec<MovingGroup>,
     /// Each group that acts as one.
     acting: Vec<GroupActs>,
     labels: Vec<&'a DrawElement>,
     /// Whether motions are read. Without them it is a **pose**: acts, and nothing else.
     motions: bool,
+    /// How far each group that asks is going somewhere, by the moment it was asked of
+    /// ([`Self::group_going`]).
+    group_goes: RefCell<HashMap<(usize, u64, u64), Going>>,
+}
+
+/// What takes a thing somewhere by its own doing ([`Cast::carrier`]).
+struct Carrier<'a> {
+    /// Whose acts they are: a group's (`true`, its place in [`Cast::acting`]) or a
+    /// member's own (`false`, its place in [`Cast::members`]).
+    which: (bool, usize),
+    acts: &'a [Act],
+    every: Option<f64>,
+    /// How long ago their clock began.
+    since: f64,
 }
 
 fn has_acts(element: &DrawElement) -> bool {
@@ -877,6 +1048,7 @@ impl<'a> Cast<'a> {
             acting: Vec::new(),
             labels,
             motions,
+            group_goes: RefCell::new(HashMap::new()),
         };
         for (scene, own) in scenes.iter().enumerate() {
             let mut at = 0;
@@ -891,11 +1063,17 @@ impl<'a> Cast<'a> {
                     .iter()
                     .copied()
                     .try_fold(f64::INFINITY, |least, ago| ago.map(|ago| least.min(ago)));
+                let first = cast.members.len();
                 let group = last
                     .filter(|_| motions)
                     .and_then(|last| Some((group_motion(unit)?, last)))
-                    .map(|group| {
-                        cast.groups.push(group);
+                    .map(|(motion, last)| {
+                        cast.groups.push(MovingGroup {
+                            going: motion.motions.iter().any(Motion::going),
+                            motion,
+                            last,
+                            members: first..first + unit.len(),
+                        });
                         cast.groups.len() - 1
                     });
                 // And it acts as one from then too. In a pose everything is on the board:
@@ -1037,6 +1215,141 @@ impl<'a> Cast<'a> {
         (pose_matrix(&pose, group.pivot, group.unit), pose.hidden)
     }
 
+    /// What takes member `index` somewhere by **its own** doing, when anything does: the
+    /// acts that are read for it, how often they start over, and how long ago their
+    /// clock began at `moment` — its own acts on its own clock, counted from its
+    /// arrival, or, when its acts are its group's, the group's on the group's, counted
+    /// from when the last of it arrived. And which they are — a member's own or a
+    /// group's — so that one group's acts, read for every member of it, are counted
+    /// once. `None` for one that has not arrived, and for one with no acts.
+    fn carrier(&self, index: usize, moment: Moment) -> Option<Carrier<'_>> {
+        let member = &self.members[index];
+        if let Some(group) = member.acts_with {
+            let acting = &self.acting[group];
+            return Some(Carrier {
+                which: (true, group),
+                acts: &acting.acts,
+                every: acting.every,
+                since: (acting.since? - moment.back).max(0.0),
+            });
+        }
+        member.since?;
+        let acts = member
+            .element
+            .acts
+            .as_deref()
+            .filter(|acts| !acts.is_empty())?;
+        Some(Carrier {
+            which: (false, index),
+            acts,
+            every: member.element.acts_every,
+            since: self.since(index, moment),
+        })
+    }
+
+    /// How far member `index` is going somewhere by **its own** doing at `moment`
+    /// ([`going_at`], [`Self::carrier`]). Nothing for one that has not arrived.
+    fn travels(&self, index: usize, moment: Moment) -> f64 {
+        self.carrier(index, moment).map_or(0.0, |carrier| {
+            going_at(carrier.acts, carrier.every, carrier.since)
+        })
+    }
+
+    /// How far the first of `chain` is going somewhere at `moment`, from 0 to 1: the
+    /// most of itself and of everything it is pinned to, all the way up, each on its
+    /// own clock ([`Self::travels`]). A leg pinned to a body that an act moves across
+    /// the scene is going where the body goes.
+    fn going(&self, chain: &[usize], moment: Moment) -> f64 {
+        chain
+            .iter()
+            .map(|link| self.travels(*link, moment))
+            .fold(0.0, f64::max)
+    }
+
+    /// For how long the `links` — a thing and everything it is pinned to, or every
+    /// member of a group and everything those are pinned to — have been going
+    /// somewhere over the last `over` milliseconds before `moment`: what each of them
+    /// that travels has gone in that time on its own clock ([`gone_at`]), added up, a
+    /// group's acts counted once. `over` is how long the thing asking has been there:
+    /// it was drawn at rest, and has gone nowhere before it arrived.
+    ///
+    /// Added up and not the most of them, unlike [`Self::going`]: what has gone is not
+    /// forgotten when something else sets off. So a wheel on a cart that is itself on a
+    /// barge turns while either goes — and as fast as both, where both go at once.
+    fn gone(&self, links: impl Iterator<Item = usize>, over: f64, moment: Moment) -> f64 {
+        let mut counted: HashSet<(bool, usize)> = HashSet::new();
+        links
+            .filter_map(|link| self.carrier(link, moment))
+            .filter(|carrier| counted.insert(carrier.which))
+            .map(|carrier| {
+                // Where its clock was when the thing asking arrived. Both for ever (a
+                // scene told earlier) is from the start: all it ever went.
+                let then = carrier.since - over;
+                gone_at(carrier.acts, carrier.every, carrier.since)
+                    - gone_at(carrier.acts, carrier.every, then)
+            })
+            .sum()
+    }
+
+    /// [`Self::going`] for the first of `chain`, worked out only when one of its own
+    /// motions asks: nearly nothing does. And how long it has been going for
+    /// ([`Self::gone`]) only when a turn of its own asks that.
+    fn going_of(&self, chain: &[usize], moment: Moment) -> Going {
+        let element = self.members[chain[0]].element;
+        if !self.motions || !any_going(element) {
+            return Going::ALWAYS;
+        }
+        let gone = if turns_going(motions_of(element).filter(|motion| !motion.together())) {
+            self.gone(chain.iter().copied(), self.since(chain[0], moment), moment)
+        } else {
+            0.0
+        };
+        Going {
+            share: self.going(chain, moment),
+            gone,
+        }
+    }
+
+    /// How far group `index` of [`Self::groups`] is going somewhere at `moment`: the most of any of its
+    /// members ([`Self::going`]) — the group acting as one, a member of it that an act
+    /// of its own moves, or whatever any of them is pinned to. One body: when any of it
+    /// is carried somewhere, it is going there. Worked out only for a group with a
+    /// motion that asks.
+    ///
+    /// Asked once for every member the group carries, and the same for each: kept for
+    /// the moment it was asked of.
+    fn group_going(&self, index: usize, moment: Moment) -> Going {
+        let group = &self.groups[index];
+        if !group.going {
+            return Going::ALWAYS;
+        }
+        let key = (index, moment.show.to_bits(), moment.back.to_bits());
+        if let Some(known) = self.group_goes.borrow().get(&key) {
+            return *known;
+        }
+        let chains: Vec<Vec<usize>> = group
+            .members
+            .clone()
+            .map(|member| self.chain(member))
+            .collect();
+        let share = chains
+            .iter()
+            .map(|chain| self.going(chain, moment))
+            .fold(0.0, f64::max);
+        let gone = if turns_going(group.motion.motions.iter()) {
+            self.gone(
+                chains.iter().flatten().copied(),
+                (group.last - moment.back).max(0.0),
+                moment,
+            )
+        } else {
+            0.0
+        };
+        let going = Going { share, gone };
+        self.group_goes.borrow_mut().insert(key, going);
+        going
+    }
+
     /// What the first of `chain` does by itself at `moment`: its own motions in front of
     /// its own acts — and of its group's acts in place of its own, when its group acts
     /// as one. A group that acts is one body, so its act is done first and each member's
@@ -1049,6 +1362,7 @@ impl<'a> Cast<'a> {
             self.since(chain[0], moment),
             self.motions,
             member.acts_with.is_none(),
+            self.going_of(chain, moment),
         );
         let (as_one, hidden) = self.acted_as_one(chain, moment);
         itself.matrix = mul(as_one, itself.matrix);
@@ -1065,8 +1379,14 @@ impl<'a> Cast<'a> {
         let with_parent = self.carried_by_its_group(chain);
         let together = match member.group {
             Some(group) if !with_parent => {
-                let (group, last) = &self.groups[group];
-                as_one(group, moment.show, (last - moment.back).max(0.0))
+                let going = self.group_going(group, moment);
+                let group = &self.groups[group];
+                as_one(
+                    &group.motion,
+                    moment.show,
+                    (group.last - moment.back).max(0.0),
+                    going,
+                )
             }
             _ => STILL,
         };
@@ -1131,6 +1451,7 @@ impl<'a> Cast<'a> {
             at,
             moment.show,
             self.since(chain[0], moment),
+            self.going_of(chain, moment).share,
         );
         mul(total, bent)
     }
@@ -1366,6 +1687,191 @@ pub fn pose_lead<'a>(
         back: 0.0,
     };
     cast.before(&cast.chain(index), moment, 0)
+}
+
+/// Whether any of the things `chosen` has a motion that goes **only while it is going
+/// somewhere** ([`Motion::going`]) and is never taken anywhere: no act of its own, of
+/// anything it is pinned to, or of its group changes where it is ([`stretches`]) — and,
+/// for a motion its whole group moves by, none of any member's either. Such a motion
+/// never moves it, and a person is owed the reason: what the panel says under the box
+/// (`engine/rig.rs` › `RigFacts::going_nowhere`).
+///
+/// Asked of the drawing as it is, not of a moment: whether there is any travel at all.
+pub fn going_nowhere<'a>(
+    ordered: impl Iterator<Item = &'a DrawElement>,
+    chosen: impl Fn(&DrawElement) -> bool,
+) -> bool {
+    let ordered: Vec<&DrawElement> = ordered.collect();
+    let asks = |element: &DrawElement, together: bool| {
+        motions_of(element).any(|motion| motion.going() && motion.together() == together)
+    };
+    let asking: Vec<&DrawElement> = ordered
+        .iter()
+        .copied()
+        .filter(|element| !element.is_deleted && chosen(element))
+        .filter(|element| asks(element, false) || asks(element, true))
+        .collect();
+    if asking.is_empty() {
+        return false;
+    }
+    // A pose's cast: everything on the board, in a scene or not, each there.
+    let Some(cast) = Cast::of(ordered.iter().copied(), |_| Some(0.0), |_| false, false) else {
+        // Nothing on the board acts at all.
+        return true;
+    };
+    let moment = Moment {
+        show: 0.0,
+        back: 0.0,
+    };
+    let travels = |index: usize| {
+        cast.chain(index).into_iter().any(|link| {
+            cast.carrier(link, moment).is_some_and(|carrier| {
+                !stretches(&in_order(carrier.acts), carrier.every)
+                    .0
+                    .is_empty()
+            })
+        })
+    };
+    asking.into_iter().any(|element| {
+        let Some(&index) = cast.by_id.get(element.id.as_str()) else {
+            // A label, which rides its shape: not asked.
+            return false;
+        };
+        let unit = cast.members[index].unit;
+        let whole = || {
+            (0..cast.members.len())
+                .filter(|other| cast.members[*other].unit == unit)
+                .any(travels)
+        };
+        (asks(element, false) && !travels(index)) || (asks(element, true) && !whole())
+    })
+}
+
+/// How long a scene stays, at the least, once the last thing that happens once in it is
+/// done: long enough to see where it ended.
+pub const ACTED_HOLD_MS: f64 = 400.0;
+
+/// When the last thing that happens **once** in a scene is done, on the scene's clock:
+/// `arrived` says when each thing of it arrived — its entrance's end — and an act counts
+/// from then. `None` when nothing in the scene does anything once.
+///
+/// What a thing does again and again (`acts_every`) is never done, and is left out. A
+/// group that acts as one ([`acts_as_one`]) counts from when the last of it arrived,
+/// and so does this: the same acts are on every member, and the last to arrive is done
+/// last.
+pub fn acts_done_ms<'a>(
+    ordered: impl Iterator<Item = &'a DrawElement>,
+    arrived: impl Fn(&str) -> Option<f64>,
+) -> Option<f64> {
+    ordered
+        .filter(|element| !element.is_deleted && element.acts_every.is_none())
+        .filter_map(|element| {
+            let done = element
+                .acts
+                .as_deref()?
+                .iter()
+                .map(Act::end)
+                .reduce(f64::max)?;
+            Some(arrived(&element.id)? + done)
+        })
+        .reduce(f64::max)
+}
+
+/// `element` **as a pose shows it**, as an element of its own: its box and its points
+/// sized, turned and put where `matrix` — its [`Moved::matrix`] in a pose — has it, so
+/// that everything that reads an element at rest reads this one where it is shown: its
+/// frame, its bounds, whether a point is inside it. A place `p` of the element's own is
+/// the place `scale · p` of the answer's, and that is in the world where `matrix` takes
+/// `p` as drawn.
+///
+/// A pose is a turn, one size both ways and a shift ([`pose_matrix`]), of the thing and
+/// of everything it is pinned to: no mirror, no shear. So it is an element again — the
+/// same one, `scale` times as big, turned by the matrix's angle about wherever that
+/// takes its middle. Only for what is drawn **over** the drawing: the ink is the
+/// painter's, by the matrix itself.
+pub fn shown_as(element: &DrawElement, matrix: [f64; 6]) -> DrawElement {
+    let scale = matrix[0].hypot(matrix[1]);
+    let centre = rotation_center(element);
+    let [cx, cy] = apply(matrix, [centre.x, centre.y]);
+    let mut shown = element.clone();
+    shown.angle = element.angle + angle_of(matrix);
+    shown.width = element.width * scale;
+    shown.height = element.height * scale;
+    if let Some(points) = shown.points.as_mut() {
+        for point in points.iter_mut() {
+            *point = [point[0] * scale, point[1] * scale];
+        }
+    }
+    Places::of(element)
+        .mapped(|place| [place[0] * scale, place[1] * scale])
+        .put_on(&mut shown);
+    // Its middle where the pose has it: the middle is a place of the box as it is now.
+    shown.x = 0.0;
+    shown.y = 0.0;
+    let middle = rotation_center(&shown);
+    shown.x = cx - middle.x;
+    shown.y = cy - middle.y;
+    shown
+}
+
+/// Where an act puts a thing: what [`acting_frame`] answers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ActFrame {
+    /// What goes in front of the act: the matrix of everything the thing is pinned to,
+    /// as their acts have them at the moment asked of.
+    pub lead: [f64; 6],
+    /// The thing's **place**, as drawn, in the world: what its act turns and scales it
+    /// about, and so the one point of it a turn and a change of size leave where it is —
+    /// its joint, or its middle; for a group that acts as one, the group's one joint or
+    /// the middle of the box round all of it.
+    pub pivot: [f64; 2],
+    /// What an act's lengths are multiplied by.
+    pub unit: f64,
+    /// Whether its acts are its group's, done by the group as one ([`acts_as_one`]).
+    pub as_one: bool,
+}
+
+/// Where an act puts the element `id`, in a pose ([`scene_pose`]) at the moment `since`
+/// says: `lead · shift(dx·unit, dy·unit) · about(pivot, turn · scale)` is the whole of
+/// what is done to it, and its place lands on `lead · (pivot + (dx, dy)·unit)`. So the
+/// shift that puts its place on a point `w` of the world is `(lead⁻¹·w − pivot) / unit`
+/// — what an act is moved by pointing with (`engine/rig.rs` › `move_act_to_at`).
+///
+/// For a group that acts as one the lead is that of a member the group's act is done on
+/// directly — one that nothing of its own group carries: a member pinned to another
+/// has the act through that one already. `None` for an element that is not there.
+pub fn acting_frame<'a>(
+    ordered: impl Iterator<Item = &'a DrawElement>,
+    since: impl Fn(&DrawElement) -> Option<f64>,
+    id: &str,
+) -> Option<ActFrame> {
+    let cast = Cast::of(ordered, since, |_| true, false)?;
+    let index = *cast.by_id.get(id)?;
+    let member = &cast.members[index];
+    let moment = Moment {
+        show: 0.0,
+        back: 0.0,
+    };
+    if let Some(group) = member.acts_with {
+        let group = &cast.acting[group];
+        let direct = (0..cast.members.len())
+            .filter(|other| cast.members[*other].unit == member.unit)
+            .map(|other| cast.chain(other))
+            .find(|chain| !cast.carried_by_its_group(chain))?;
+        return Some(ActFrame {
+            lead: cast.before(&direct, moment, 0),
+            pivot: group.pivot,
+            unit: group.unit,
+            as_one: true,
+        });
+    }
+    let body = Body::of(member.element);
+    Some(ActFrame {
+        lead: cast.before(&cast.chain(index), moment, 0),
+        pivot: body.pivot_or(body.centre()),
+        unit: unit_of(member.element),
+        as_one: false,
+    })
 }
 
 /// What the element `id` turns about when an **act** turns it, and what its act's
