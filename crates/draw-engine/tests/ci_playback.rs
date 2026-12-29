@@ -1123,3 +1123,72 @@ fn a_hold_that_was_said_is_kept_when_it_is_long_enough_and_nothing_else_makes_a_
         125.0,
     );
 }
+
+/// A smooth scene is laid on its own clock: each stretch is added to the end of the one
+/// before, as it was before a scene could have a rhythm — the same sums in the same
+/// order, so a board made before then plays what it played **to the last bit of a
+/// double**. A whole story is held to that in the browser
+/// (`e2e/stories/worldTour.spec.ts`); this is the smallest scene that shows it.
+///
+/// The strokes run along one axis, so their lengths are exact and nothing here depends
+/// on how a platform rounds a square root.
+#[test]
+fn a_smooth_scene_is_laid_end_to_end_on_its_own_clock_to_the_last_bit() {
+    const LENGTHS: [f64; 3] = [506.0, 352.0, 824.0];
+    let grouped = |id: &str, length: f64| {
+        let mut element = stroke(id, length);
+        element.group_ids = vec!["drawing".into()];
+        element
+    };
+    let elements = [
+        scene_frame(),
+        stroke("first", 410.0),
+        grouped("a", LENGTHS[0]),
+        grouped("b", LENGTHS[1]),
+        grouped("c", LENGTHS[2]),
+    ];
+    let cues = scene_cues(elements.iter(), FRAME);
+
+    // The group's turn, what each member would take by itself, and the one short
+    // entrance the group has for all of it.
+    let turn = 410.0 * DRAW_MS_PER_UNIT + CUE_GAP_MS;
+    let each = LENGTHS.map(|length| length * DRAW_MS_PER_UNIT);
+    let scale = GROUP_DRAW_MS / each.iter().sum::<f64>();
+    let mut clock = turn;
+    let ends = each.map(|ms| {
+        clock += ms * scale;
+        clock
+    });
+    let bits = |values: [f64; 3]| values.map(f64::to_bits);
+    assert_eq!(
+        bits(ends),
+        bits([
+            471.374_554_102_259_25,
+            565.548_156_956_004_8,
+            786.000_000_000_000_1
+        ]),
+        "one after another on the scene's clock: {ends:?}"
+    );
+    assert_eq!(
+        bits(["a", "b", "c"].map(|id| cue(&cues, id).end)),
+        bits(ends),
+        "each ends where the sum on the scene's clock ends"
+    );
+    assert_eq!(cue(&cues, "a").start.to_bits(), turn.to_bits());
+    assert_eq!(cue(&cues, "b").start.to_bits(), ends[0].to_bits());
+    assert_eq!(cue(&cues, "c").start.to_bits(), ends[1].to_bits());
+    assert_eq!(
+        cues_end(&cues).to_bits(),
+        ends[2].to_bits(),
+        "the scene's drawing is as long as its last stretch ends"
+    );
+    // And this can tell: the same moments laid from nought and moved to the turn
+    // afterwards — or the turn plus the whole entrance — are other doubles.
+    assert_ne!(ends[2].to_bits(), (turn + GROUP_DRAW_MS).to_bits());
+    let mut from_nought = 0.0;
+    let moved = each.map(|ms| {
+        from_nought += ms * scale;
+        turn + from_nought
+    });
+    assert_ne!(bits(moved), bits(ends));
+}

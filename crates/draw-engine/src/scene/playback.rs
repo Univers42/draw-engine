@@ -656,9 +656,48 @@ impl Turn {
         }
     }
 
-    /// The cue of `element`, which takes the stretch from `begins` to `ends` of the
-    /// entrance, in the entrance's own milliseconds.
+    /// Where the clock an entrance's stretches are laid on begins ([`Self::cue`]).
+    ///
+    /// **A smooth scene is laid on the scene's own clock**, one stretch added to the end
+    /// of the one before, as it was before a scene could have a rhythm: the same sums in
+    /// the same order, so a board made before then plays what it played to the last bit
+    /// of a double (`e2e/stories/worldTour.spec.ts` holds a whole story to that). Laid
+    /// from nought and moved to its turn afterwards — the same moments on paper — it came
+    /// out a few million-millionths of a millisecond off. A stepped scene is laid from
+    /// nought, in the entrance's own milliseconds, and scaled onto its steps.
+    fn zero(&self) -> f64 {
+        if self.step.is_some() {
+            0.0
+        } else {
+            self.at
+        }
+    }
+
+    /// When the whole of it has arrived, its last stretch having ended at `clock`: in a
+    /// smooth scene that moment itself, and in a stepped one the step it is whole on.
+    fn ended(&self, clock: f64) -> f64 {
+        if self.step.is_some() {
+            self.done
+        } else {
+            clock
+        }
+    }
+
+    /// The cue of `element`, which takes the stretch from `begins` to `ends` on the
+    /// entrance's clock ([`Self::zero`]): the scene's own in a smooth scene, and the
+    /// entrance's own milliseconds in a stepped one.
     fn cue(&self, element: &DrawElement, begins: f64, ends: f64) -> Cue {
+        if self.step.is_none() {
+            return Cue {
+                id: element.id.clone(),
+                start: begins,
+                end: ends,
+                kind: self.kind,
+                lead: 0.0,
+                from: self.side,
+                gone: None,
+            };
+        }
         let (begins, ends) = (
             self.from + begins * self.scale,
             self.from + ends * self.scale,
@@ -821,13 +860,13 @@ pub fn scene_cues_at<'a>(
                 };
                 let share = if total > 0.0 { whole / total } else { 0.0 };
                 let turn = Turn::of(start, whole, step, kind, side);
-                let mut clock = 0.0;
+                let mut clock = turn.zero();
                 for (element, ms) in timed {
                     let end = clock + ms * share;
                     cues.push(turn.cue(element, clock, end));
                     clock = end;
                 }
-                turn.done
+                turn.ended(clock)
             }
             EnterKind::Build | EnterKind::Drop => {
                 // Piece by piece, in the author's order — the bottom course first — each with
@@ -844,7 +883,7 @@ pub fn scene_cues_at<'a>(
                 };
                 let share = whole / count;
                 let turn = Turn::of(start, whole, step, kind, side);
-                let mut clock = 0.0;
+                let mut clock = turn.zero();
                 for element in unit {
                     let end = clock + share;
                     // A label rides the piece it is written on.
@@ -855,7 +894,7 @@ pub fn scene_cues_at<'a>(
                     );
                     clock = end;
                 }
-                turn.done
+                turn.ended(clock)
             }
             EnterKind::Pieces => {
                 // One piece a beat, each simply there at its turn: nothing is traced and
@@ -911,8 +950,9 @@ pub fn scene_cues_at<'a>(
                 // none: it is there at its turn.
                 let whole = entrance_ms(unit[0], kind, entrance, gap);
                 let turn = Turn::of(start, whole, step, kind, side);
-                cues.extend(members.map(|element| turn.cue(element, 0.0, whole)));
-                turn.done
+                let (begins, ends) = (turn.zero(), turn.zero() + whole);
+                cues.extend(members.map(|element| turn.cue(element, begins, ends)));
+                turn.ended(ends)
             }
         };
         leaving(&mut cues[first..], unit, &label_of, done, step);
