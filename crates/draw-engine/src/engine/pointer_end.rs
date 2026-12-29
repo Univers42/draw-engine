@@ -551,11 +551,12 @@ impl DrawEngine {
             // line centred on the click, or, with the grid on, its top-left grid point
             // (`text_creation_point`). From `press`, the unsnapped position, not `start`:
             // the oracle floors the raw scene point, and `start` is already rounded to
-            // the grid by the per-gesture snap every gesture shares.
+            // the grid by the per-gesture snap every gesture shares. The width first: the
+            // box is placed by its anchor, which is as far along it as its alignment says.
+            element.width = 4.0 * element.unit();
             let at = self.text_creation_point(&element, press);
             element.x = at.x;
             element.y = at.y;
-            element.width = 4.0 * element.unit();
             element.height = crate::text::layout::font_size_of(&element);
         }
         self.scene.put(element.clone());
