@@ -68,6 +68,13 @@ pub enum Notice {
     FillRegionNotClosed,
     /// Too much geometry near the click to resolve a region in the time a click may take.
     FillRegionTooComplex,
+    /// The region was filled, and a gap between two lines wider than the bucket's own
+    /// tolerance was closed to do it. Said because the bucket guessed: the paint is there,
+    /// and it may not be where she meant. A fresh design, 2026-12-29.
+    FillClosedAGap,
+    /// The click is inside a shape with a gap too wide to close for her. Nothing was
+    /// painted. A fresh design, 2026-12-29.
+    FillRegionOpen,
 }
 
 #[derive(Clone, Debug, Default)]

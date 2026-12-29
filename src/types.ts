@@ -792,7 +792,13 @@ export interface TextEditLayout {
  * The motor knows *what* happened; the wording, the language and the room it has to fit
  * in belong to whatever is hosting it. A headless host is free to ignore these entirely.
  */
-export type DrawNotice = "fill-region-not-closed" | "fill-region-too-complex";
+export type DrawNotice =
+  | "fill-region-not-closed"
+  | "fill-region-too-complex"
+  /** The region was filled, and a gap wider than the bucket's own tolerance was closed. */
+  | "fill-closed-a-gap"
+  /** The click is inside a shape with a gap too wide to close. Nothing was painted. */
+  | "fill-region-open";
 
 export interface DrawEngineOptions {
   canvas: HTMLCanvasElement;

@@ -415,21 +415,202 @@ fn a_small_gap_between_strokes_is_bridged() {
     assert_bounds_near(&filled.scene_points, (0.0, 0.0, 100.0, 100.0), 4.0);
 }
 
-#[test]
-fn a_gap_wider_than_the_tolerance_leaves_the_region_open() {
-    // The counterpart to the test above, and the more important one: bridging must not be
-    // so eager that paint escapes through a gap the person can plainly see.
-    let elements = vec![
-        poly(&[(0.0, 0.0), (70.0, 0.0)]),
+/// Four loose lines round a 100-unit square, the top one stopping `gap` short.
+fn gapped_square(gap: f64) -> Vec<DrawElement> {
+    vec![
+        poly(&[(0.0, 0.0), (100.0 - gap, 0.0)]),
         poly(&[(100.0, 0.0), (100.0, 100.0)]),
         poly(&[(100.0, 100.0), (0.0, 100.0)]),
         poly(&[(0.0, 100.0), (0.0, 0.0)]),
+    ]
+}
+
+/// The same drawing inside a scene, 1,920 by 1,080, whose frame is under everything.
+fn in_a_scene(mut drawing: Vec<DrawElement>) -> Vec<DrawElement> {
+    let mut frame = create_element_default(
+        DrawElementType::Frame,
+        Geometry {
+            x: -200.0,
+            y: -200.0,
+            width: 1920.0,
+            height: 1080.0,
+        },
+    );
+    frame.id = "scene".into();
+    drawing.insert(0, frame);
+    drawing
+}
+
+fn filled_area(got: &Result<BucketFill, BucketFillFailure>) -> f64 {
+    got.as_ref()
+        .map(|f| polygon_signed_area(&f.scene_points, 0.0).abs())
+        .unwrap_or(0.0)
+}
+
+/// `count` strokes of `points` samples each from `x`, `y` on, as the rest of a drawing is.
+fn rest_of_a_drawing(count: usize, points: usize, x: f64, y: f64) -> Vec<DrawElement> {
+    (0..count)
+        .map(|k| {
+            let (col, row) = ((k % 20) as f64, (k / 20) as f64);
+            let (x, y) = (x + col * 12.0, y + row * 14.0);
+            let line: Vec<(f64, f64)> = (0..points)
+                .map(|i| (x + (i as f64) * 0.3, y + ((i % 2) as f64) * 0.3))
+                .collect();
+            poly(&line)
+        })
+        .collect()
+}
+
+#[test]
+fn a_region_held_by_loose_lines_fills_on_a_board_as_big_as_a_scene() {
+    let mut board = gapped_square(0.0);
+    board.extend(rest_of_a_drawing(100, 28, 300.0, -200.0));
+    let got = fill(&board, at(50.0, 50.0));
+    assert!(
+        (filled_area(&got) - 10_000.0).abs() < 1.0,
+        "the square alone fills; with 100 strokes 300 units away: {:?}",
+        got.err()
+    );
+}
+
+#[test]
+fn a_region_held_by_loose_lines_fills_inside_a_full_scene() {
+    let mut board = gapped_square(0.0);
+    board.extend(rest_of_a_drawing(400, 14, 800.0, 400.0));
+    let board = in_a_scene(board);
+    let got = fill(&board, at(50.0, 50.0));
+    assert!(
+        (filled_area(&got) - 10_000.0).abs() < 1.0,
+        "with 400 strokes 700 units away in the same scene: {:?}",
+        got.err()
+    );
+    assert_eq!(
+        fill(&board, at(400.0, 0.0)),
+        Err(BucketFillFailure::TooComplex),
+        "its bare paper still means the whole scene, and still stops at the cap"
+    );
+}
+
+#[test]
+fn a_gap_wider_than_any_the_bucket_closes_leaves_the_region_open() {
+    // The counterpart to the test above, and the more important one: bridging must not be
+    // so eager that paint escapes through a gap the person can plainly see. Inside a scene
+    // the leak would paint the whole of it.
+    for (where_, board) in [
+        ("on the board", gapped_square(30.0)),
+        ("in a scene", in_a_scene(gapped_square(30.0))),
+    ] {
+        let got = fill(&board, at(50.0, 50.0));
+        assert_eq!(
+            got.as_ref().err(),
+            Some(&BucketFillFailure::Leaking),
+            "a 30px hole in the outline is still open, {where_}: area {}",
+            filled_area(&got)
+        );
+    }
+}
+
+#[test]
+fn a_gap_of_nine_units_is_closed_when_nothing_else_closes_the_region() {
+    let got = fill(&gapped_square(9.0), at(50.0, 50.0));
+    assert!(
+        (filled_area(&got) - 10_000.0).abs() < 1.0,
+        "nine units, on the board: {:?}",
+        got.err()
+    );
+    assert!((got.expect("filled").closed_gap - 9.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_gap_of_nine_units_inside_a_scene_fills_the_shape_not_the_scene() {
+    let got = fill(&in_a_scene(gapped_square(9.0)), at(50.0, 50.0));
+    let area = filled_area(&got);
+    assert!(
+        (area - 10_000.0).abs() < 1.0,
+        "the square is 10,000 square units and {area} were filled"
+    );
+}
+
+/// Three hatch lines inside the square stop 15 units short of its walls, nearer than the
+/// gap in the outline is wide. None of them becomes a wall.
+#[test]
+fn one_gap_is_closed_by_one_join() {
+    let mut board = gapped_square(20.0);
+    for y in [30.0, 55.0, 80.0] {
+        board.push(poly(&[(15.0, y), (85.0, y)]));
+    }
+    for board in [board.clone(), in_a_scene(board)] {
+        for point in [at(50.0, 15.0), at(50.0, 42.0), at(50.0, 90.0), at(6.0, 6.0)] {
+            let got = fill(&board, point);
+            let area = filled_area(&got);
+            assert!(
+                (area - 10_000.0).abs() < 1.0,
+                "clicked at {point:?}: {area} of 10,000 filled, {:?}",
+                got.err()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_dot_beside_the_gap_is_not_a_wall() {
+    let mut board = gapped_square(20.0);
+    // The gap runs from 80 to 100 along the top. A dot in the middle of it, five units
+    // inside, and another in the square.
+    board.push(poly(&[(89.5, 5.0), (90.5, 5.0)]));
+    board.push(poly(&[(40.0, 70.0), (41.0, 70.0)]));
+    let got = fill(&in_a_scene(board), at(50.0, 50.0));
+    let area = filled_area(&got);
+    assert!(
+        (area - 10_000.0).abs() < 1.0,
+        "{area} of 10,000 filled, {:?}",
+        got.err()
+    );
+}
+
+/// Two short marks side by side are not a shape with two gaps.
+#[test]
+fn two_short_marks_side_by_side_do_not_hold_colour() {
+    let board = vec![
+        poly(&[(0.0, 0.0), (0.0, 30.0)]),
+        poly(&[(20.0, 0.0), (20.0, 30.0)]),
     ];
     assert_eq!(
-        fill(&elements, at(50.0, 50.0)),
-        Err(BucketFillFailure::NoOwner),
-        "a 30px hole in the outline is not a closed region"
+        fill(&board, at(10.0, 15.0)),
+        Err(BucketFillFailure::NoOwner)
     );
+}
+
+/// Zoomed out, a gap of 40 units is a few pixels on the screen and she did not leave it.
+/// Zoomed in the same gap is the same gap.
+#[test]
+fn the_widest_gap_closed_grows_when_zoomed_out_and_never_past_its_limit() {
+    let square = |gap: f64| {
+        vec![
+            poly(&[(0.0, 0.0), (1000.0 - gap, 0.0)]),
+            poly(&[(1000.0, 0.0), (1000.0, 1000.0)]),
+            poly(&[(1000.0, 1000.0), (0.0, 1000.0)]),
+            poly(&[(0.0, 1000.0), (0.0, 0.0)]),
+        ]
+    };
+    for (scale, gap, closes) in [
+        (1.0, 20.0, true),
+        (1.0, 40.0, false),
+        (4.0, 20.0, true),
+        (0.2, 38.0, true),
+        (0.05, 60.0, true),
+        (0.05, 70.0, false),
+    ] {
+        let mut engine = engine_with_scene(square(gap));
+        engine.camera.scale = scale;
+        let screen = world_to_screen(engine.camera, 500.0, 500.0);
+        let got = engine.bucket_fill_at(screen.x, screen.y);
+        assert_eq!(
+            got.is_ok(),
+            closes,
+            "a gap of {gap} units at zoom {scale}: {got:?}"
+        );
+    }
 }
 
 #[test]
