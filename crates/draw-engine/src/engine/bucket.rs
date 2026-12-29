@@ -4,7 +4,7 @@ use crate::scene::is_transparent;
 use crate::scene::{
     bump_version, compute_bucket_fill, create_element_default, is_restylable_fill, BucketFill,
     BucketFillFailure, BucketFillOptions, DrawElement, DrawElementType, FillStyle, Geometry,
-    Placement,
+    Placement, BUCKET_FILL_WIDE_GAP, BUCKET_FILL_WIDE_GAP_LIMIT, BUCKET_FILL_WIDE_GAP_ON_SCREEN,
 };
 
 impl DrawEngine {
@@ -16,7 +16,10 @@ impl DrawEngine {
     /// polygon into an element and puts it in the right place in the stack.
     pub fn bucket_fill_at(&mut self, sx: f64, sy: f64) -> Result<String, BucketFillFailure> {
         let point = self.screen_to_world(sx, sy);
-        let options = BucketFillOptions::default();
+        let options = BucketFillOptions {
+            wide_gap: self.wide_gap(),
+            ..Default::default()
+        };
 
         let live: Vec<DrawElement> = self
             .scene
@@ -62,6 +65,12 @@ impl DrawEngine {
         // that did not contain it, and the fill was gone on the next load. It also left
         // the history top one state behind, so an undo went back too far.
         self.push_history();
+        // A gap she could see was closed to make this region, so she is told: the bucket
+        // guessed. Only here, where new paint is laid. Recolouring paint that is already
+        // there closes nothing new, and that gap was said when the paint was laid.
+        if fill.closed_gap > options.gap_tolerance {
+            self.events.notice = Some(Notice::FillClosedAGap);
+        }
         // Deliberately nothing selected. The tool stays active so that regions can be
         // painted one after another, and a selection left on the last one puts handles
         // over the paint, takes the next Delete, and keeps the overlay non-empty so every
@@ -74,6 +83,21 @@ impl DrawEngine {
         // the first fill had already been painted in a colour nobody chose.
         self.request_draw();
         Ok(id)
+    }
+
+    /// The widest gap the bucket closes at this zoom, in world px.
+    ///
+    /// [`BUCKET_FILL_WIDE_GAP`] units, or [`BUCKET_FILL_WIDE_GAP_ON_SCREEN`] screen pixels
+    /// when that is more, and never over [`BUCKET_FILL_WIDE_GAP_LIMIT`]. Zoomed out, a gap
+    /// of 24 units is a pixel or two and she did not leave it on purpose; zoomed in, a gap
+    /// stays a gap however large it looks, because the drawing is the same drawing.
+    ///
+    /// A fresh design, 2026-12-29, beyond Excalidraw, whose tolerance has "no
+    /// zoom-dependent tuning" (`packages/element/src/bucketFill.ts@1118751f:92-99`).
+    fn wide_gap(&self) -> f64 {
+        let zoom = self.camera.scale.max(f64::EPSILON);
+        (BUCKET_FILL_WIDE_GAP_ON_SCREEN / zoom)
+            .clamp(BUCKET_FILL_WIDE_GAP, BUCKET_FILL_WIDE_GAP_LIMIT)
     }
 
     /// The shape whose own background *is* this region, if there is one.
@@ -258,6 +282,9 @@ impl DrawEngine {
         self.events.notice = match failure {
             BucketFillFailure::NoOwner => None,
             BucketFillFailure::TooComplex => Some(Notice::FillRegionTooComplex),
+            // She aimed at a shape and its gap is one she can see. Told what to do about
+            // it, which "no enclosed region" does not.
+            BucketFillFailure::Leaking => Some(Notice::FillRegionOpen),
             // All three mean the same thing to the person clicking: there is no region
             // here to paint. Which stage refused is a fact about the algorithm.
             BucketFillFailure::OpenRegion
