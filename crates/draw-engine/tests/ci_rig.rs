@@ -450,7 +450,7 @@ fn with_a_joint_everything_that_turns_or_scales_does_so_about_it() {
 }
 
 #[test]
-fn a_group_that_moves_as_one_turns_about_the_joint_of_the_first_member_that_has_one() {
+fn a_group_that_moves_as_one_turns_about_a_joint_only_when_the_whole_group_was_given_one() {
     let as_one = Motion {
         together: Some(true),
         ..Motion::new(MotionKind::Sway)
@@ -463,16 +463,97 @@ fn a_group_that_moves_as_one_turns_about_the_joint_of_the_first_member_that_has_
     );
     head.group_ids = vec!["face".into()];
     hat.group_ids = vec!["face".into()];
-    // The hat's joint is (130, 150) in the world: the neck.
-    let scene = [scene_frame(), head, hat];
+    // The hat's joint is (130, 150) in the world: the neck. The head has none, so the
+    // group has none — a figure whose legs were given hips does not dance about a hip —
+    // and sways about the middle of the bottom of its box, (130, 160).
+    let scene = [scene_frame(), head.clone(), hat.clone()];
     let now = scene_motion(scene.iter(), |_| true, 600.0);
     for id in ["head", "hat"] {
         assert_matrix(
             now[id].matrix,
-            turned_about([130.0, 150.0], 6.0),
+            turned_about([130.0, 160.0], 6.0),
+            format!("{id}: one member's joint is not the group's"),
+        );
+    }
+
+    // The head given a joint somewhere else, its own middle: still not one joint.
+    let scene = [
+        scene_frame(),
+        jointed(head.clone(), 30.0, 30.0),
+        hat.clone(),
+    ];
+    let now = scene_motion(scene.iter(), |_| true, 600.0);
+    assert_matrix(
+        now["hat"].matrix,
+        turned_about([130.0, 160.0], 6.0),
+        "two joints in two places are not the group's",
+    );
+
+    // The whole group given one — the same place in the world on each, as a joint put
+    // on a group is written, give or take what a resize rounds: about the neck.
+    let scene = [scene_frame(), jointed(head, 30.2, 50.0), hat];
+    let now = scene_motion(scene.iter(), |_| true, 600.0);
+    for id in ["head", "hat"] {
+        assert_matrix(
+            now[id].matrix,
+            turned_about([130.2, 150.0], 6.0),
             format!("{id} turns with the group about the neck"),
         );
     }
+}
+
+#[test]
+fn the_joints_of_a_group_are_one_joint_within_half_a_unit_at_any_depth() {
+    assert_eq!(draw_engine::scene::motion::SAME_JOINT_UNITS, 0.5);
+    let as_one = Motion {
+        together: Some(true),
+        ..Motion::new(MotionKind::Sway)
+    };
+    // The hat's joint is (130, 150) in the world; the head's is `apart` to its right.
+    let pair = |apart: f64, depth: Option<f64>| {
+        let mut head = jointed(
+            moving(inside(box_at(100.0, 100.0, 60.0, 60.0), "head"), &[as_one]),
+            30.0 + apart,
+            50.0,
+        );
+        let mut hat = jointed(
+            moving(inside(box_at(110.0, 60.0, 40.0, 40.0), "hat"), &[as_one]),
+            20.0,
+            90.0,
+        );
+        for part in [&mut head, &mut hat] {
+            part.group_ids = vec!["face".into()];
+            part.size_scale = depth;
+        }
+        [scene_frame(), head, hat]
+    };
+    // About the first member's joint when they are one, and about the middle of the
+    // bottom of the group's box, (130, 160), when they are two.
+    let about = |apart: f64, depth: Option<f64>| {
+        let scene = pair(apart, depth);
+        scene_motion(scene.iter(), |_| true, 600.0)["hat"].matrix
+    };
+    assert_matrix(
+        about(0.4, None),
+        turned_about([130.4, 150.0], 6.0),
+        "0.4 apart: one joint",
+    );
+    assert_matrix(
+        about(0.6, None),
+        turned_about([130.0, 160.0], 6.0),
+        "0.6 apart: two joints, and the group has none",
+    );
+    // Made a hundred times as big, a unit is a hundred times as long: half of one is 50.
+    assert_matrix(
+        about(40.0, Some(100.0)),
+        turned_about([170.0, 150.0], 6.0),
+        "40 apart at a depth of 100: one joint",
+    );
+    assert_matrix(
+        about(60.0, Some(100.0)),
+        turned_about([130.0, 160.0], 6.0),
+        "60 apart at a depth of 100: two",
+    );
 }
 
 #[test]
@@ -1141,6 +1222,41 @@ fn a_groups_motion_is_not_applied_twice_to_what_is_pinned_inside_it() {
         "and what rides the head",
     );
 
+    // A pin that leaves the group and comes back: the body and the hand are the group,
+    // a prop in no group is pinned to the body, and the hand is pinned to the prop. The
+    // group's bob reaches the hand through the prop — once.
+    let scene = [
+        scene_frame(),
+        grouped(body.clone(), "bird"),
+        grouped(
+            pinned(
+                inside(box_at(300.0, 200.0, 20.0, 20.0), "hand"),
+                0.0,
+                10.0,
+                "prop",
+            ),
+            "bird",
+        ),
+        pinned(
+            inside(box_at(180.0, 220.0, 120.0, 10.0), "prop"),
+            0.0,
+            5.0,
+            "body",
+        ),
+    ];
+    let now = scene_motion(scene.iter(), |_| true, 350.0);
+    assert_matrix(now["body"].matrix, shifted(0.0, -6.0), "the body");
+    assert_matrix(
+        now["prop"].matrix,
+        shifted(0.0, -6.0),
+        "the prop it carries",
+    );
+    assert_matrix(
+        now["hand"].matrix,
+        shifted(0.0, -6.0),
+        "the hand, through the prop: the group's motion once, not twice",
+    );
+
     // Pinned to a thing of ANOTHER group that moves as one: both groups' motions.
     let drift = Motion {
         together: Some(true),
@@ -1791,10 +1907,11 @@ fn level_line() -> DrawElement {
 fn a_click_near_an_end_of_a_stroke_is_that_end_exactly() {
     let mut engine = engine_with_scene(vec![scene_frame(), level_line()]);
     engine.select(vec!["arm".into()]);
-    // 10.8 pixels from its first end: that end, and nothing is cut.
-    assert_eq!(engine.set_joint_at(110.0, 104.0), JointPlaced::Set);
+    // 10.8 pixels from its first end: that end, and nothing is cut. A line can be cut
+    // further along, and the answer says the joint is on an end of one.
+    assert_eq!(engine.set_joint_at(110.0, 104.0), JointPlaced::End);
     assert_eq!(joint_of(&engine, "arm"), Some(Joint::at(0.0, 0.0)));
-    assert_eq!(engine.set_joint_at(291.0, 95.0), JointPlaced::Set);
+    assert_eq!(engine.set_joint_at(291.0, 95.0), JointPlaced::End);
     assert_eq!(
         joint_of(&engine, "arm"),
         Some(Joint::at(200.0, 0.0)),
@@ -1811,7 +1928,7 @@ fn a_click_near_an_end_of_a_stroke_is_that_end_exactly() {
     });
     assert_eq!(
         engine.set_joint_at(210.0, 200.0),
-        JointPlaced::Set,
+        JointPlaced::End,
         "5 units, 10 px"
     );
     assert_eq!(joint_of(&engine, "arm"), Some(Joint::at(0.0, 0.0)));
@@ -1829,7 +1946,7 @@ fn a_click_near_an_end_of_a_stroke_is_that_end_exactly() {
     engine.select(vec!["arm".into()]);
     assert_eq!(
         engine.set_joint_at(60.0, 50.0),
-        JointPlaced::Set,
+        JointPlaced::End,
         "20 units, 10 px"
     );
     assert_eq!(joint_of(&engine, "arm"), Some(Joint::at(0.0, 0.0)));
@@ -1843,6 +1960,199 @@ fn a_click_near_an_end_of_a_stroke_is_that_end_exactly() {
     });
     assert_eq!(engine.set_joint_at(113.0, 100.0), JointPlaced::Cut);
     assert_eq!(live(&engine).len(), 3);
+}
+
+#[test]
+fn a_joint_on_an_end_says_so_only_of_a_stroke_that_can_be_cut() {
+    let placed = |element: DrawElement, x: f64, y: f64| {
+        let mut engine = engine_with_scene(vec![scene_frame(), element]);
+        engine.select(vec!["arm".into()]);
+        (engine.set_joint_at(x, y), joint_of(&engine, "arm"))
+    };
+    let on_first = Some(Joint::at(0.0, 0.0));
+    assert_eq!(
+        placed(drawn_arm(), 103.0, 100.0),
+        (JointPlaced::End, on_first.clone()),
+        "a stroke drawn by hand: the shoulder, with an elbow to come"
+    );
+    // Put again where it already is: still on an end.
+    let mut engine = engine_with_scene(vec![scene_frame(), drawn_arm()]);
+    engine.select(vec!["arm".into()]);
+    assert_eq!(engine.set_joint_at(100.0, 100.0), JointPlaced::End);
+    assert_eq!(
+        engine.set_joint_at(100.0, 100.0),
+        JointPlaced::End,
+        "already there"
+    );
+    // An arrow snaps to its end and is never cut: a joint, and no more to come.
+    let arrow = inside(
+        connector(100.0, 100.0, 300.0, 100.0, DrawElementType::Arrow),
+        "arm",
+    );
+    assert_eq!(
+        placed(arrow, 103.0, 100.0),
+        (JointPlaced::Set, on_first.clone()),
+        "an arrow"
+    );
+    // A loop is not cut either.
+    let ring = inside(
+        stroke(
+            100.0,
+            100.0,
+            &[
+                [0.0, 0.0],
+                [100.0, 0.0],
+                [100.0, 100.0],
+                [0.0, 100.0],
+                [0.0, 0.0],
+            ],
+        ),
+        "arm",
+    );
+    assert_eq!(placed(ring, 103.0, 100.0).0, JointPlaced::Set, "a loop");
+    // Off the line and away from both ends: a joint there, on no end.
+    assert_eq!(
+        placed(drawn_arm(), 200.0, 160.0).0,
+        JointPlaced::Set,
+        "off the line"
+    );
+    // Two things selected: the snap is for one stroke alone.
+    let mut engine = engine_with_scene(vec![
+        scene_frame(),
+        drawn_arm(),
+        inside(box_at(400.0, 300.0, 50.0, 50.0), "box"),
+    ]);
+    engine.select(vec!["arm".into(), "box".into()]);
+    assert_eq!(engine.set_joint_at(100.0, 100.0), JointPlaced::Set);
+    assert_eq!(JointPlaced::End.word(), Some("end"));
+    assert!(JointPlaced::End.placed());
+}
+
+#[test]
+fn the_next_joint_along_a_stroke_cuts_it_and_a_click_off_it_changes_nothing() {
+    let mut engine = engine_with_scene(vec![scene_frame(), drawn_arm()]);
+    engine.select(vec!["arm".into()]);
+    // The shoulder first, as a person does.
+    assert_eq!(engine.set_joint_at(100.0, 100.0), JointPlaced::End);
+    let jointed = drawing(&engine);
+
+    // Off the line, and within the snap of either end: no cut, no joint moved, no step.
+    for (x, y, why) in [
+        (200.0, 160.0, "off the line"),
+        (105.0, 100.0, "on its first end"),
+        (295.0, 100.0, "on its last end"),
+        (700.0, 500.0, "on bare paper"),
+    ] {
+        assert!(!engine.cut_joint_at(x, y), "{why}");
+        assert_eq!(drawing(&engine), jointed, "{why}: nothing changed");
+        assert_eq!(engine.get_selection(), vec!["arm".to_string()], "{why}");
+    }
+
+    // On the line: the elbow. The far piece is pinned to the arm and selected; the
+    // shoulder is where it was put.
+    assert!(engine.cut_joint_at(200.0, 104.0), "the elbow");
+    let fore = far_piece(&engine);
+    assert_eq!(engine.get_selection(), vec![fore.id.clone()]);
+    assert_eq!(
+        fore.joint.as_ref().and_then(|joint| joint.to.as_deref()),
+        Some("arm")
+    );
+    assert_at(
+        joint_in_world(&fore).expect("a joint"),
+        [200.0, 100.0],
+        "at the cut",
+    );
+    assert_eq!(
+        joint_of(&engine, "arm"),
+        Some(Joint::at(0.0, 0.0)),
+        "the shoulder"
+    );
+
+    // Further along: the wrist, on the far piece.
+    assert!(engine.cut_joint_at(250.0, 100.0), "the wrist");
+    let hand_id = engine.get_selection()[0].clone();
+    let hand = element_of(&engine, &hand_id);
+    assert_eq!(
+        hand.joint.as_ref().and_then(|joint| joint.to.clone()),
+        Some(fore.id.clone()),
+        "pinned to the piece before it"
+    );
+    assert_eq!(live(&engine).len(), 4, "the frame and three pieces");
+    let three = drawing(&engine);
+
+    // The click that ends it, wherever it lands, is not a joint: `set_joint_at` there
+    // would carry the wrist off to the paper and unpin it.
+    assert!(!engine.cut_joint_at(700.0, 500.0), "a click away");
+    assert_eq!(drawing(&engine), three, "the wrist is where it was cut");
+
+    // Each cut was one step, and the misses none.
+    engine.undo();
+    assert_eq!(live(&engine).len(), 3, "the wrist undone");
+    engine.undo();
+    assert_eq!(live(&engine).len(), 2, "the elbow undone");
+    assert_eq!(drawing(&engine), jointed);
+
+    // Nothing while a scene is played.
+    engine.select(vec!["arm".into()]);
+    engine.set_playback(FRAME, 5_000.0);
+    assert!(!engine.cut_joint_at(200.0, 100.0), "playing");
+    engine.clear_playback();
+    assert_eq!(live(&engine).len(), 2);
+
+    // Only one open stroke or line: not an arrow, not a box, not two things.
+    let arrow = inside(
+        connector(100.0, 100.0, 300.0, 100.0, DrawElementType::Arrow),
+        "arm",
+    );
+    let mut engine = engine_with_scene(vec![
+        scene_frame(),
+        arrow,
+        inside(box_at(400.0, 300.0, 50.0, 50.0), "box"),
+        inside(limb(100.0, 400.0, 200.0, 11), "leg"),
+    ]);
+    engine.select(vec!["arm".into()]);
+    assert!(!engine.cut_joint_at(200.0, 100.0), "an arrow");
+    engine.select(vec!["box".into()]);
+    assert!(!engine.cut_joint_at(425.0, 300.0), "a box");
+    engine.select(vec!["leg".into(), "box".into()]);
+    assert!(!engine.cut_joint_at(200.0, 400.0), "two things");
+    assert_eq!(live(&engine).len(), 4);
+    engine.select(vec!["leg".into()]);
+    assert!(engine.cut_joint_at(200.0, 400.0), "the stroke alone");
+}
+
+#[test]
+fn the_panel_reads_whether_a_click_on_the_selection_would_cut_it() {
+    let arrow = inside(
+        connector(100.0, 300.0, 300.0, 300.0, DrawElementType::Arrow),
+        "arrow",
+    );
+    let mut engine = engine_with_scene(vec![
+        scene_frame(),
+        drawn_arm(),
+        arrow,
+        inside(box_at(400.0, 300.0, 50.0, 50.0), "box"),
+        inside(ring("loop", 600.0, 400.0, None), "loop"),
+    ]);
+    let can_cut = |engine: &DrawEngine| {
+        serde_json::to_value(engine.selection_style().enter.expect("it can enter")).expect("facts")
+            ["canCut"]
+            .clone()
+    };
+    for (ids, want, why) in [
+        (vec!["arm"], true, "an open stroke"),
+        (vec!["arrow"], false, "an arrow"),
+        (vec!["box"], false, "a box"),
+        (vec!["loop"], false, "a loop"),
+        (vec!["arm", "box"], false, "two things"),
+    ] {
+        engine.select(ids.into_iter().map(String::from).collect());
+        assert_eq!(can_cut(&engine), serde_json::json!(want), "{why}");
+    }
+    // The far piece of a cut can be cut again.
+    engine.select(vec!["arm".into()]);
+    assert_eq!(engine.set_joint_at(200.0, 100.0), JointPlaced::Cut);
+    assert_eq!(can_cut(&engine), serde_json::json!(true), "the far piece");
 }
 
 /// A freehand arm of eleven points, 20 apart, from (100, 100) to (300, 100), that swings
@@ -1977,7 +2287,7 @@ fn a_click_on_the_middle_of_a_stroke_cuts_it_and_pins_the_far_piece() {
 }
 
 #[test]
-fn the_root_is_the_side_that_touches_something_then_the_side_of_its_joint() {
+fn the_root_is_the_side_its_joint_is_on_and_with_none_the_side_that_touches_something() {
     // Something at its LAST end: that end is the root, whichever way the pen went.
     let body = inside(filled(box_at(290.0, 60.0, 80.0, 80.0)), "body");
     let mut engine = engine_with_scene(vec![scene_frame(), body.clone(), drawn_arm()]);
@@ -2028,7 +2338,7 @@ fn the_root_is_the_side_that_touches_something_then_the_side_of_its_joint() {
     engine.select(vec!["arm".into()]);
     assert_eq!(
         engine.set_joint_at(300.0, 100.0),
-        JointPlaced::Set,
+        JointPlaced::End,
         "snapped to its end"
     );
     assert_eq!(engine.set_joint_at(180.0, 100.0), JointPlaced::Cut);
@@ -2039,6 +2349,39 @@ fn the_root_is_the_side_that_touches_something_then_the_side_of_its_joint() {
         [300.0, 100.0],
         "where it was",
     );
+
+    // The shoulder is clicked first, on an end that touches nothing — and the HAND end
+    // rests on a ball. The person has said where the root is: the shoulder's side is
+    // the root, whatever the other end touches.
+    let ball = inside(filled(box_at(280.0, 80.0, 40.0, 40.0)), "ball");
+    let mut engine = engine_with_scene(vec![scene_frame(), ball, drawn_arm()]);
+    engine.select(vec!["arm".into()]);
+    assert_eq!(engine.set_joint_at(102.0, 100.0), JointPlaced::End);
+    assert_eq!(joint_of(&engine, "arm"), Some(Joint::at(0.0, 0.0)));
+    assert!(engine.cut_joint_at(200.0, 100.0));
+    let root = element_of(&engine, "arm");
+    assert_eq!(
+        (world_points(&root).first(), world_points(&root).last()),
+        (Some(&[100.0, 100.0]), Some(&[200.0, 100.0])),
+        "the shoulder half kept the id"
+    );
+    assert_at(
+        joint_in_world(&root).expect("a joint"),
+        [100.0, 100.0],
+        "its joint is on itself, where it was put",
+    );
+    let far = far_piece(&engine);
+    assert_eq!(world_points(&far).last(), Some(&[300.0, 100.0]));
+    assert_at(
+        joint_in_world(&far).expect("a joint"),
+        [200.0, 100.0],
+        "the hand half turns about the elbow",
+    );
+    assert_eq!(
+        far.joint.as_ref().expect("a joint").to.as_deref(),
+        Some("arm")
+    );
+    assert_eq!(engine.get_selection(), vec![far.id.clone()]);
 }
 
 #[test]
@@ -2899,6 +3242,138 @@ fn a_preset_replaces_the_motions_and_the_acts_in_one_step() {
 }
 
 #[test]
+fn a_preset_says_how_far_what_is_pinned_trails_behind_in_the_same_step() {
+    let mut scene = body_and_arm();
+    scene.push(inside(box_at(600.0, 300.0, 50.0, 50.0), "other"));
+    let mut engine = engine_with_scene(scene);
+    engine.select(vec!["arm".into()]);
+    engine.set_joint_at(160.0, 250.0);
+    engine.select(vec!["other".into()]);
+    engine.set_joint_at(900.0, 500.0);
+    assert_eq!(
+        joint_of(&engine, "other").expect("a joint").to,
+        None,
+        "on nothing: pinned to nothing"
+    );
+    engine.select(vec!["arm".into(), "other".into()]);
+    engine.drain_events();
+    let before = drawing(&engine);
+    let loose_of = |engine: &DrawEngine, id: &str| joint_of(engine, id).expect("a joint").loose;
+
+    // A wag: a swing, and a lag — one thing done, so one step.
+    let swing = [Motion::new(MotionKind::Swing)];
+    engine.set_animation_trailing(Some(&swing), Some(&[]), None, Some(120.0));
+    assert_eq!(loose_of(&engine, "arm"), Some(120.0), "what is pinned");
+    assert_eq!(
+        loose_of(&engine, "other"),
+        None,
+        "what is pinned to nothing has nothing to trail behind"
+    );
+    assert_eq!(element_of(&engine, "arm").motion, Some(swing.to_vec()));
+    engine.undo();
+    assert_eq!(
+        drawing(&engine),
+        before,
+        "the swing and the lag are one step"
+    );
+    engine.redo();
+
+    // A preset that says nothing of it leaves it as it is.
+    engine.set_animation(&[Motion::new(MotionKind::Bob)], &[], None);
+    assert_eq!(loose_of(&engine, "arm"), Some(120.0), "left as it was");
+    // Held in range, as `set_loose` holds it.
+    engine.set_animation_trailing(Some(&[]), Some(&[]), None, Some(99_999.0));
+    assert_eq!(
+        loose_of(&engine, "arm"),
+        Some(1000.0),
+        "the longest a thing trails behind"
+    );
+    // Still says none, and none is not written.
+    engine.set_animation_trailing(Some(&[]), Some(&[]), None, Some(0.0));
+    assert_eq!(loose_of(&engine, "arm"), None, "not at all is not stored");
+    assert_eq!(
+        joint_of(&engine, "arm").expect("a joint").to.as_deref(),
+        Some("body"),
+        "and it is still pinned"
+    );
+
+    // Nothing while a scene is played.
+    engine.set_playback(FRAME, 0.0);
+    engine.set_animation_trailing(Some(&swing), Some(&[]), None, Some(260.0));
+    assert_eq!(loose_of(&engine, "arm"), None);
+}
+
+#[test]
+fn the_panel_reads_which_scene_the_selection_is_in() {
+    let mut second = scene_frame();
+    second.id = "later".into();
+    second.x = 2000.0;
+    let mut elsewhere = box_at(2100.0, 100.0, 50.0, 50.0);
+    elsewhere.id = "elsewhere".into();
+    elsewhere.frame_id = Some("later".into());
+    let mut nowhere = box_at(-500.0, -500.0, 50.0, 50.0);
+    nowhere.id = "nowhere".into();
+    let mut gone = scene_frame();
+    gone.id = "gone".into();
+    gone.x = 4000.0;
+    gone.is_deleted = true;
+    let mut orphan = box_at(4100.0, 100.0, 50.0, 50.0);
+    orphan.id = "orphan".into();
+    orphan.frame_id = Some("gone".into());
+    let mut astray = box_at(-900.0, -500.0, 50.0, 50.0);
+    astray.id = "astray".into();
+    astray.frame_id = Some("body".into());
+    let mut scene = body_and_arm();
+    scene.extend([second, elsewhere, nowhere, gone, orphan, astray]);
+    let mut engine = engine_with_scene(scene);
+    let scene_of = |engine: &mut DrawEngine, ids: &[&str]| {
+        engine.select(ids.iter().map(|id| (*id).to_owned()).collect());
+        serde_json::to_value(engine.selection_style().enter.expect("it can enter")).expect("facts")
+            ["scene"]
+            .clone()
+    };
+
+    assert_eq!(scene_of(&mut engine, &["arm"]), serde_json::json!(FRAME));
+    assert_eq!(
+        scene_of(&mut engine, &["arm", "body"]),
+        serde_json::json!(FRAME),
+        "all of it in the one scene"
+    );
+    assert_eq!(
+        scene_of(&mut engine, &["elsewhere"]),
+        serde_json::json!("later")
+    );
+    assert_eq!(
+        scene_of(&mut engine, &["nowhere"]),
+        serde_json::Value::Null,
+        "in no frame: it is never played"
+    );
+    assert_eq!(
+        scene_of(&mut engine, &["arm", "elsewhere"]),
+        serde_json::json!("mixed"),
+        "two scenes"
+    );
+    assert_eq!(
+        scene_of(&mut engine, &["arm", "nowhere"]),
+        serde_json::json!("mixed"),
+        "only partly in one"
+    );
+
+    // A frame that is gone is no scene, whatever the element still says of it; nor is a
+    // thing that is no frame.
+    assert_eq!(
+        scene_of(&mut engine, &["orphan"]),
+        serde_json::Value::Null,
+        "its frame is deleted"
+    );
+    assert_eq!(
+        scene_of(&mut engine, &["astray"]),
+        serde_json::Value::Null,
+        "what it names is a box"
+    );
+}
+
+#[test]
 fn the_panel_reads_the_rig_of_the_selection() {
     let mut scene = body_and_arm();
     scene.push(inside(box_at(600.0, 300.0, 50.0, 50.0), "other"));
@@ -3097,4 +3572,2307 @@ fn a_copy_is_pinned_to_the_copy_of_what_it_was_pinned_to() {
         new_hat.joint.as_ref().expect("a joint").to.as_deref(),
         Some(new_head.id.as_str())
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// Pinned to what is really under the point
+// ---------------------------------------------------------------------------------------
+
+/// A level stroke two wide from (`x`, `y`), `length` long, of eleven points.
+fn level_stroke(id: &str, x: f64, y: f64, length: f64) -> DrawElement {
+    let mut stroke = inside(limb(x, y, length, 11), id);
+    stroke.stroke_width = 2.0;
+    stroke
+}
+
+/// Two arms crossed, each a stroke from one corner of the same square to the other: the
+/// box of each is the box of the other. "down" runs from (200, 200) to (300, 300), "up"
+/// from (200, 300) to (300, 200), and "up" is the one on top. A hat, far off, to pin.
+fn crossed_arms() -> Vec<DrawElement> {
+    let slant = |id: &str, rising: bool| {
+        let points: Vec<[f64; 2]> = (0..=10)
+            .map(|i| {
+                let along = 10.0 * f64::from(i);
+                [along, if rising { 100.0 - along } else { along }]
+            })
+            .collect();
+        let mut arm = inside(stroke(200.0, 200.0, &points), id);
+        arm.stroke_width = 2.0;
+        arm
+    };
+    vec![
+        scene_frame(),
+        slant("down", false),
+        slant("up", true),
+        inside(box_at(700.0, 400.0, 40.0, 40.0), "hat"),
+    ]
+}
+
+/// What the hat is pinned to once its joint is put at a screen point.
+fn hat_pinned_at(engine: &mut DrawEngine, x: f64, y: f64) -> Option<String> {
+    assert_eq!(engine.set_joint_at(x, y), JointPlaced::Set);
+    joint_of(engine, "hat").expect("a joint").to
+}
+
+#[test]
+fn a_joint_is_pinned_to_the_stroke_under_it_and_not_to_one_whose_box_it_is_in() {
+    let mut engine = engine_with_scene(crossed_arms());
+    engine.select(vec!["hat".into()]);
+    // (220, 220) is on "down". It is in the box of "up" as well — which is on top, and
+    // whose line is 42 units away.
+    assert_eq!(
+        hat_pinned_at(&mut engine, 220.0, 220.0).as_deref(),
+        Some("down"),
+        "on the line of the one underneath"
+    );
+    assert_eq!(
+        hat_pinned_at(&mut engine, 220.0, 280.0).as_deref(),
+        Some("up")
+    );
+    assert_eq!(
+        hat_pinned_at(&mut engine, 250.0, 250.0).as_deref(),
+        Some("up"),
+        "where they cross, the one on top"
+    );
+    // A click is ten pixels wide of its mark, and the line one each side of its path:
+    // seven units off the line of "down" — (5, -5) from (270, 270) — is on it.
+    assert_eq!(
+        hat_pinned_at(&mut engine, 275.0, 265.0).as_deref(),
+        Some("down"),
+        "within a click of its line"
+    );
+    // In the box of both, on the line of neither, and 28 units from each: too far.
+    assert_eq!(
+        hat_pinned_at(&mut engine, 250.0, 210.0),
+        None,
+        "in a box is not on a line"
+    );
+
+    // Pinning by a click is the same rule.
+    assert!(engine.pin_to_at(280.0, 280.0));
+    assert_eq!(
+        joint_of(&engine, "hat").expect("a joint").to.as_deref(),
+        Some("down")
+    );
+    assert!(!engine.pin_to_at(250.0, 210.0), "on nothing");
+    assert_eq!(
+        joint_of(&engine, "hat").expect("a joint").to.as_deref(),
+        Some("down"),
+        "and what it was pinned to stands"
+    );
+}
+
+/// A freehand ring of 24 samples, 50 from (`cx`, `cy`), closed on its first.
+fn ring(id: &str, cx: f64, cy: f64, colour: Option<&str>) -> DrawElement {
+    let points: Vec<[f64; 2]> = (0..=24)
+        .map(|i| {
+            let angle = std::f64::consts::TAU * f64::from(i % 24) / 24.0;
+            [50.0 + 50.0 * angle.cos(), 50.0 + 50.0 * angle.sin()]
+        })
+        .collect();
+    let mut ring = inside(stroke(cx - 50.0, cy - 50.0, &points), id);
+    ring.stroke_width = 2.0;
+    if let Some(colour) = colour {
+        ring.background_color = colour.into();
+    }
+    ring
+}
+
+#[test]
+fn a_shape_and_a_loop_carry_what_is_inside_them_coloured_or_not() {
+    let mut words = inside(text_at(600.0, 100.0, 120.0, 30.0), "words");
+    words.text = Some("Hello".into());
+    let scene = vec![
+        scene_frame(),
+        // Bare: no colour inside either.
+        inside(box_at(100.0, 100.0, 200.0, 120.0), "bare"),
+        inside(ellipse_at(400.0, 100.0, 240.0, 160.0), "oval"),
+        ring("hollow", 150.0, 400.0, None),
+        ring("dot", 400.0, 400.0, Some("#a5d8ff")),
+        words,
+        inside(box_at(800.0, 500.0, 40.0, 40.0), "hat"),
+    ];
+    let mut engine = engine_with_scene(scene);
+    engine.select(vec!["hat".into()]);
+    assert_eq!(
+        hat_pinned_at(&mut engine, 200.0, 160.0).as_deref(),
+        Some("bare"),
+        "the middle of a shape with no colour is still the shape"
+    );
+    assert_eq!(
+        hat_pinned_at(&mut engine, 520.0, 180.0).as_deref(),
+        Some("oval")
+    );
+    assert_eq!(
+        hat_pinned_at(&mut engine, 402.0, 102.0),
+        None,
+        "the corner of an oval's box is not the oval: 39 units off its line"
+    );
+    assert_eq!(
+        hat_pinned_at(&mut engine, 150.0, 400.0).as_deref(),
+        Some("hollow"),
+        "the middle of a loop with no colour is the loop: a body drawn by hand"
+    );
+    assert_eq!(
+        hat_pinned_at(&mut engine, 200.0, 400.0).as_deref(),
+        Some("hollow"),
+        "and so is its line"
+    );
+    assert_eq!(
+        hat_pinned_at(&mut engine, 150.0, 480.0),
+        None,
+        "30 below it is outside it"
+    );
+    // (A click still finds a stroke as it always did: only what a joint is ON is asked here.)
+    assert_eq!(
+        hat_pinned_at(&mut engine, 400.0, 400.0).as_deref(),
+        Some("dot"),
+        "the middle of a loop with a colour is the loop"
+    );
+    assert_eq!(
+        hat_pinned_at(&mut engine, 660.0, 115.0).as_deref(),
+        Some("words"),
+        "a text by its box"
+    );
+    assert_eq!(hat_pinned_at(&mut engine, 700.0, 60.0), None, "40 above it");
+}
+
+#[test]
+fn a_joint_put_a_hair_short_of_a_thing_is_still_pinned_to_it() {
+    let scene = vec![
+        scene_frame(),
+        // The body is 100..180 across; the leg begins 35 to its right, and is on top.
+        inside(filled(crate_box()), "body"),
+        level_stroke("leg", 215.0, 230.0, 100.0),
+        inside(box_at(700.0, 400.0, 40.0, 40.0), "hat"),
+    ];
+    let mut engine = engine_with_scene(scene);
+    engine.select(vec!["hat".into()]);
+    // Twice the snap: 24 pixels.
+    assert_eq!(PIN_NEAR_SNAPS * JOINT_SNAP_PX, 24.0);
+    assert_eq!(
+        hat_pinned_at(&mut engine, 196.0, 230.0).as_deref(),
+        Some("body"),
+        "16 from the body and 18 from the leg's ink: the nearer, not the one on top"
+    );
+    assert_eq!(
+        hat_pinned_at(&mut engine, 200.0, 230.0).as_deref(),
+        Some("leg"),
+        "20 from the body and 14 from the leg"
+    );
+    assert_eq!(
+        hat_pinned_at(&mut engine, 140.0, 284.0).as_deref(),
+        Some("body"),
+        "24 below it: just near enough"
+    );
+    assert_eq!(
+        hat_pinned_at(&mut engine, 140.0, 285.0),
+        None,
+        "25: too far"
+    );
+    // On it beats near something else, whatever is on top.
+    assert_eq!(
+        hat_pinned_at(&mut engine, 178.0, 230.0).as_deref(),
+        Some("body"),
+        "on the body, with the leg's end 36 away"
+    );
+
+    // In pixels: at 200% eight units are sixteen pixels, and fifteen are thirty.
+    engine.set_camera(Camera {
+        x: 0.0,
+        y: 0.0,
+        scale: 2.0,
+    });
+    assert_eq!(
+        hat_pinned_at(&mut engine, 2.0 * 140.0, 2.0 * 268.0).as_deref(),
+        Some("body"),
+        "8 units, 16 px"
+    );
+    assert_eq!(
+        hat_pinned_at(&mut engine, 2.0 * 140.0, 2.0 * 275.0),
+        None,
+        "15 units, 30 px"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// The joint goes where the geometry goes
+// ---------------------------------------------------------------------------------------
+
+/// Where a place of `element`'s own coordinates is in the world.
+fn in_world(element: &DrawElement, own: [f64; 2]) -> [f64; 2] {
+    put(draw_engine::scene::motion::element_matrix(element), own)
+}
+
+fn world_joint(engine: &DrawEngine, id: &str) -> [f64; 2] {
+    joint_in_world(&element_of(engine, id)).expect("a joint")
+}
+
+fn assert_about(got: [f64; 2], want: [f64; 2], why: impl std::fmt::Display) {
+    assert!(
+        (got[0] - want[0]).abs() < 1e-6 && (got[1] - want[1]).abs() < 1e-6,
+        "{why}: got {got:?}, wanted {want:?}"
+    );
+}
+
+/// A zigzag of five points from (`x`, `y`), 200 across and 20 down, with its joint on
+/// its fourth point — which is (150, 20) from where it begins.
+fn zigzag(id: &str, x: f64, y: f64) -> DrawElement {
+    jointed(
+        inside(
+            stroke(
+                x,
+                y,
+                &[
+                    [0.0, 0.0],
+                    [50.0, 20.0],
+                    [100.0, 0.0],
+                    [150.0, 20.0],
+                    [200.0, 0.0],
+                ],
+            ),
+            id,
+        ),
+        150.0,
+        20.0,
+    )
+}
+
+/// That the joint of the zigzag `id` is still on its fourth point.
+fn assert_on_its_point(engine: &DrawEngine, id: &str, why: &str) {
+    let zigzag = element_of(engine, id);
+    assert_about(
+        joint_in_world(&zigzag).expect("a joint"),
+        world_points(&zigzag)[3],
+        format!("{why}: the joint is on the point it was put on"),
+    );
+}
+
+/// Sizes `id` by number: the drag of its right side, or of its bottom.
+fn size(engine: &mut DrawEngine, id: &str, side: &str, to: f64) {
+    let edits = serde_json::json!({ "edits": [{ "id": id, side: to }] }).to_string();
+    assert!(engine.edit_elements(&edits).is_some(), "{id} {side} {to}");
+}
+
+/// Where the handle `kind` of one selected element is drawn.
+fn handle_of(element: &DrawElement, kind: HandleKind) -> Point {
+    let handle = selection_handles(element, HandleLayout::screen(8.0, 26.0, 1.0))
+        .into_iter()
+        .find(|handle| handle.kind == kind)
+        .expect("a handle");
+    Point {
+        x: handle.x,
+        y: handle.y,
+    }
+}
+
+/// Presses at `from` and drags by (`dx`, `dy`) in `steps` moves.
+fn drag_by(engine: &mut DrawEngine, from: Point, dx: f64, dy: f64, steps: u32) {
+    engine.begin_pointer(from.x, from.y, false, false);
+    for step in 1..=steps {
+        let share = f64::from(step) / f64::from(steps);
+        engine.move_pointer(from.x + dx * share, from.y + dy * share, false, false);
+    }
+    engine.end_pointer();
+}
+
+#[test]
+fn a_joint_keeps_its_place_in_a_box_that_is_resized_and_turned_over() {
+    let arm = jointed(inside(box_at(100.0, 100.0, 200.0, 60.0), "arm"), 50.0, 15.0);
+    let mut engine = engine_with_scene(vec![scene_frame(), arm]);
+    engine.set_tool(DrawTool::Select);
+    engine.select(vec!["arm".into()]);
+    assert_about(world_joint(&engine, "arm"), [150.0, 115.0], "as it was put");
+
+    // Twice as wide: a quarter of the way along is twice as far.
+    size(&mut engine, "arm", "width", 400.0);
+    assert_about(world_joint(&engine, "arm"), [200.0, 115.0], "twice as wide");
+    size(&mut engine, "arm", "height", 120.0);
+    assert_about(world_joint(&engine, "arm"), [200.0, 130.0], "twice as tall");
+    engine.undo();
+    engine.undo();
+    assert_about(world_joint(&engine, "arm"), [150.0, 115.0], "undone");
+
+    // Its right side dragged through its left, in three moves: it comes out mirrored,
+    // 100 wide, and the joint a quarter of the way from the side that held still — on
+    // the other side of it.
+    let east = handle_of(&element_of(&engine, "arm"), HandleKind::E);
+    drag_by(&mut engine, east, -300.0, 0.0, 3);
+    let turned = element_of(&engine, "arm");
+    assert_eq!(turned.width, -100.0, "turned over");
+    assert_about(
+        world_joint(&engine, "arm"),
+        [75.0, 115.0],
+        "mirrored with it",
+    );
+    engine.undo();
+    assert_about(world_joint(&engine, "arm"), [150.0, 115.0], "one step");
+}
+
+#[test]
+fn a_joint_on_a_stroke_stays_on_its_point_through_a_resize() {
+    let mut engine = engine_with_scene(vec![scene_frame(), zigzag("arm", 100.0, 300.0)]);
+    engine.set_tool(DrawTool::Select);
+    engine.select(vec!["arm".into()]);
+    assert_about(world_joint(&engine, "arm"), [250.0, 320.0], "as it was put");
+
+    size(&mut engine, "arm", "width", 300.0);
+    assert_about(
+        world_points(&element_of(&engine, "arm"))[3],
+        [325.0, 320.0],
+        "the stroke is half as wide again",
+    );
+    assert_on_its_point(&engine, "arm", "wider");
+    size(&mut engine, "arm", "height", 60.0);
+    assert_on_its_point(&engine, "arm", "taller");
+
+    // By its corner, through the corner opposite and out the other side, in five moves:
+    // every move is measured from where the drag began.
+    let corner = handle_of(&element_of(&engine, "arm"), HandleKind::Se);
+    drag_by(&mut engine, corner, -500.0, -150.0, 5);
+    let turned = world_points(&element_of(&engine, "arm"));
+    assert!(
+        turned[3][0] < 100.0 && turned[3][1] < 300.0,
+        "turned over both ways: {turned:?}"
+    );
+    assert_on_its_point(&engine, "arm", "turned over");
+}
+
+#[test]
+fn a_joint_goes_with_a_selection_that_is_resized_turned_and_flipped() {
+    use draw_engine::selection::group_transform::{rotate_group, GroupFrame};
+
+    // A box and a stroke, selected together: their frame is (100, 100) to (500, 220).
+    let scene = vec![
+        scene_frame(),
+        jointed(inside(box_at(100.0, 100.0, 100.0, 50.0), "box"), 25.0, 10.0),
+        zigzag("arm", 300.0, 200.0),
+    ];
+    let mut engine = engine_with_scene(scene.clone());
+    engine.set_tool(DrawTool::Select);
+    engine.select(vec!["box".into(), "arm".into()]);
+    assert_about(world_joint(&engine, "box"), [125.0, 110.0], "as it was put");
+
+    // By the frame's corner, 8 pixels out of it, to twice as wide and half as tall again.
+    let corner = Point { x: 508.0, y: 228.0 };
+    drag_by(&mut engine, corner, 400.0, 60.0, 4);
+    assert_about(
+        world_joint(&engine, "box"),
+        [150.0, 115.0],
+        "scaled about the corner that held still",
+    );
+    assert_on_its_point(&engine, "arm", "the selection resized");
+
+    // Through that corner and out the other side, half the size: both are mirrored.
+    let corner = Point { x: 908.0, y: 288.0 };
+    drag_by(&mut engine, corner, -1200.0, -270.0, 6);
+    assert_about(
+        world_joint(&engine, "box"),
+        [75.0, 92.5],
+        "through the corner",
+    );
+    assert_on_its_point(&engine, "arm", "the selection turned over");
+
+    // Turned as one, a quarter round the middle of the frame, (300, 160): a stroke turns
+    // through its points and keeps no angle, so its joint has to turn with them.
+    let members: Vec<DrawElement> = scene[1..].to_vec();
+    let frame = GroupFrame::capture(members.iter()).expect("a frame");
+    let turned = rotate_group(&members, &frame, Point { x: 400.0, y: 160.0 }, false);
+    let arm = turned.iter().find(|el| el.id == "arm").expect("the arm");
+    assert_about(
+        world_points(arm)[3],
+        [240.0, 310.0],
+        "the stroke's fourth point, a quarter round",
+    );
+    assert_about(
+        joint_in_world(arm).expect("a joint"),
+        [240.0, 310.0],
+        "and its joint with it",
+    );
+    let boxed = turned.iter().find(|el| el.id == "box").expect("the box");
+    assert_about(
+        joint_in_world(boxed).expect("a joint"),
+        [350.0, -15.0],
+        "the box's joint, a quarter round",
+    );
+
+    // Flipped: mirrored across the middle of the selection, x = 300.
+    let mut engine = engine_with_scene(scene);
+    engine.select(vec!["box".into(), "arm".into()]);
+    engine.flip_selection(FlipAxis::Horizontal);
+    assert_about(
+        world_joint(&engine, "box"),
+        [475.0, 110.0],
+        "flipped side to side",
+    );
+    assert_on_its_point(&engine, "arm", "flipped side to side");
+    engine.flip_selection(FlipAxis::Vertical);
+    assert_about(
+        world_joint(&engine, "box"),
+        [475.0, 210.0],
+        "and top to bottom, across y = 160",
+    );
+    assert_on_its_point(&engine, "arm", "flipped top to bottom");
+    engine.flip_selection(FlipAxis::Vertical);
+    engine.flip_selection(FlipAxis::Horizontal);
+    assert_about(world_joint(&engine, "box"), [125.0, 110.0], "flipped back");
+}
+
+#[test]
+fn a_joint_is_mirrored_with_a_turned_box_and_a_turned_stroke() {
+    let mut boxed = jointed(inside(box_at(100.0, 100.0, 200.0, 40.0), "box"), 20.0, 10.0);
+    boxed.angle = 0.4;
+    let mut arm = zigzag("arm", 500.0, 300.0);
+    arm.angle = -0.7;
+    let mut engine = engine_with_scene(vec![scene_frame(), boxed, arm]);
+    // The box alone: mirrored across its own middle, x = 200, which is where it turns
+    // about — to the other side of the box, whose inside is not mirrored.
+    let before = world_joint(&engine, "box");
+    engine.select(vec!["box".into()]);
+    engine.flip_selection(FlipAxis::Horizontal);
+    assert_about(
+        world_joint(&engine, "box"),
+        [400.0 - before[0], before[1]],
+        "the box: across its middle",
+    );
+    assert_eq!(
+        element_of(&engine, "box").angle,
+        -0.4,
+        "turned the other way"
+    );
+    engine.flip_selection(FlipAxis::Horizontal);
+    assert_about(world_joint(&engine, "box"), before, "and back");
+
+    // The stroke alone, each way and back: on its point throughout.
+    let before = world_joint(&engine, "arm");
+    engine.select(vec!["arm".into()]);
+    for axis in [FlipAxis::Horizontal, FlipAxis::Vertical] {
+        engine.flip_selection(axis);
+        assert_ne!(world_joint(&engine, "arm"), before, "it moved");
+        assert_on_its_point(&engine, "arm", "a turned stroke flipped");
+        engine.flip_selection(axis);
+        assert_about(world_joint(&engine, "arm"), before, "and back");
+    }
+}
+
+#[test]
+fn moving_one_point_of_a_line_leaves_its_joint_where_it_is() {
+    // A level line from (100, 100) to (300, 100), its joint at its middle.
+    let mut engine = engine_with_scene(vec![scene_frame(), jointed(level_line(), 100.0, 0.0)]);
+    engine.set_tool(DrawTool::Select);
+    engine.select(vec!["arm".into()]);
+    assert_about(world_joint(&engine, "arm"), [200.0, 100.0], "as it was put");
+
+    // Its first point, dragged: the line's own origin is its first point and goes with
+    // it, and the joint is not a point that moved.
+    drag_by(&mut engine, Point { x: 100.0, y: 100.0 }, -40.0, 60.0, 2);
+    let line = element_of(&engine, "arm");
+    assert_eq!((line.x, line.y), (60.0, 160.0), "the point was moved");
+    assert_about(
+        world_joint(&engine, "arm"),
+        [200.0, 100.0],
+        "the joint is where it was",
+    );
+    // Its last point: the origin stands, and so does the joint.
+    drag_by(&mut engine, Point { x: 300.0, y: 100.0 }, 50.0, 50.0, 2);
+    assert_about(world_joint(&engine, "arm"), [200.0, 100.0], "still");
+
+    // And a line whose ends are put somewhere else, as an arrow's are when the shape it
+    // holds moves: rebuilt from where its points are, its joint where it was.
+    let mut bent = jointed(level_line(), 100.0, 0.0);
+    bent.points = Some(vec![[0.0, 0.0], [100.0, 40.0], [200.0, 0.0]]);
+    bent.angle = 0.3;
+    let was = joint_in_world(&bent).expect("a joint");
+    let moved = linear_retarget(
+        bent,
+        Point { x: 60.0, y: 160.0 },
+        Point { x: 320.0, y: 90.0 },
+    );
+    assert_eq!((moved.x, moved.y, moved.angle), (60.0, 160.0, 0.0));
+    assert_about(
+        joint_in_world(&moved).expect("a joint"),
+        was,
+        "a line rebuilt from its points keeps its joint in the world",
+    );
+}
+
+#[test]
+fn the_pieces_an_eraser_leaves_keep_the_joint_where_it_was() {
+    // Level from (100, 200) to (500, 200), jointed at its second point, (140, 200).
+    let arm = jointed(level_stroke("arm", 100.0, 200.0, 400.0), 40.0, 0.0);
+    let mut engine = engine_with_scene(vec![scene_frame(), arm]);
+    engine.set_tool(DrawTool::Eraser);
+    engine.set_eraser_mode(EraserMode::Cut);
+    engine.begin_pointer(300.0, 100.0, false, false);
+    engine.move_pointer(300.0, 300.0, false, false);
+    engine.end_pointer();
+    let pieces: Vec<DrawElement> = live(&engine)
+        .into_iter()
+        .filter(|element| element.kind == DrawElementType::Freedraw)
+        .collect();
+    assert_eq!(pieces.len(), 2, "cut in two");
+    for piece in &pieces {
+        assert_about(
+            joint_in_world(piece).expect("a joint"),
+            [140.0, 200.0],
+            format!("the piece that begins at {}", piece.x),
+        );
+    }
+    assert!(
+        pieces.iter().any(|piece| piece.x > 300.0),
+        "one of them has an origin of its own"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// A cut does not show
+// ---------------------------------------------------------------------------------------
+
+use draw_engine::freehand::{stroke_outline_corners, stroke_outline_cut, Beyond, THINNING};
+use draw_engine::render::path_data::{
+    freehand_key, freehand_key_cut, freehand_path_data, freehand_path_data_cut,
+};
+use draw_engine::scene::rig::beyond_of;
+
+/// A path of moves, lines and curves through half-way points, as straight steps.
+fn steps_of(data: &str) -> Vec<[f64; 2]> {
+    let mut numbers: Vec<f64> = Vec::new();
+    let mut commands: Vec<(char, usize)> = Vec::new();
+    let mut token = String::new();
+    let flush = |token: &mut String, numbers: &mut Vec<f64>| {
+        if !token.is_empty() {
+            numbers.push(token.parse().expect("a number"));
+            token.clear();
+        }
+    };
+    for character in data.chars() {
+        match character {
+            'M' | 'Q' | 'L' | 'Z' => {
+                flush(&mut token, &mut numbers);
+                commands.push((character, numbers.len()));
+            }
+            ' ' => flush(&mut token, &mut numbers),
+            other => token.push(other),
+        }
+    }
+    flush(&mut token, &mut numbers);
+    let mut path: Vec<[f64; 2]> = Vec::new();
+    for (command, at) in commands {
+        match command {
+            'M' | 'L' => path.push([numbers[at], numbers[at + 1]]),
+            'Q' => {
+                let from = *path.last().expect("a pen");
+                let control = [numbers[at], numbers[at + 1]];
+                let to = [numbers[at + 2], numbers[at + 3]];
+                for step in 1..=12 {
+                    let t = f64::from(step) / 12.0;
+                    let mt = 1.0 - t;
+                    path.push([
+                        mt * mt * from[0] + 2.0 * mt * t * control[0] + t * t * to[0],
+                        mt * mt * from[1] + 2.0 * mt * t * control[1] + t * t * to[1],
+                    ]);
+                }
+            }
+            _ => {}
+        }
+    }
+    path
+}
+
+/// The ink of an unturned stroke as the painter fills it, in the world, built for a
+/// zoom of 6400% so that what is compared is the line and not its simplifying.
+fn ink_of(stroke: &DrawElement) -> Vec<[f64; 2]> {
+    let points = stroke.points.as_deref().expect("points");
+    let data = freehand_path_data_cut(points, beyond_of(stroke), stroke.stroke_width, 1.0, 64.0)
+        .expect("ink");
+    steps_of(&data)
+        .into_iter()
+        .map(|[x, y]| [stroke.x + x, stroke.y + y])
+        .collect()
+}
+
+/// Whether `at` is inside the closed path `ink`: the rule a canvas fills by.
+fn inked(ink: &[[f64; 2]], at: [f64; 2]) -> bool {
+    let mut winding = 0;
+    for (index, from) in ink.iter().enumerate() {
+        let to = ink[(index + 1) % ink.len()];
+        let side = (to[0] - from[0]) * (at[1] - from[1]) - (at[0] - from[0]) * (to[1] - from[1]);
+        if from[1] <= at[1] && to[1] > at[1] && side > 0.0 {
+            winding += 1;
+        } else if from[1] > at[1] && to[1] <= at[1] && side < 0.0 {
+            winding -= 1;
+        }
+    }
+    winding != 0
+}
+
+/// How far `at` is from the edge of `ink`.
+fn from_edge(ink: &[[f64; 2]], at: [f64; 2]) -> f64 {
+    (0..ink.len())
+        .map(|index| {
+            let (a, b) = (ink[index], ink[(index + 1) % ink.len()]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let length = dx * dx + dy * dy;
+            let t = if length > 0.0 {
+                (((at[0] - a[0]) * dx + (at[1] - a[1]) * dy) / length).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (a[0] + dx * t - at[0]).hypot(a[1] + dy * t - at[1])
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// How deep the worst place is where `pieces` together are not inked as `whole` is: the
+/// furthest from the edge of `whole`'s ink that a place is inked by one and not by the
+/// other, looked for every fifth of a unit within `reach` of `about`. Nothing when they
+/// are one picture there.
+fn worst_difference(
+    whole: &DrawElement,
+    pieces: &[&DrawElement],
+    about: [f64; 2],
+    reach: f64,
+) -> f64 {
+    let ink = ink_of(whole);
+    let parts: Vec<Vec<[f64; 2]>> = pieces.iter().map(|piece| ink_of(piece)).collect();
+    let mut worst: f64 = 0.0;
+    let mut y = about[1] - reach;
+    while y <= about[1] + reach {
+        let mut x = about[0] - reach;
+        while x <= about[0] + reach {
+            let at = [x, y];
+            if inked(&ink, at) != parts.iter().any(|part| inked(part, at)) {
+                worst = worst.max(from_edge(&ink, at));
+            }
+            x += 0.2;
+        }
+        y += 0.2;
+    }
+    worst
+}
+
+/// A stroke four wide drawn as a hand draws one: an arc from (200, 300), its samples
+/// between two and seven units apart, slow at its ends and quick in the middle.
+fn hand_drawn_arm() -> DrawElement {
+    let mut points: Vec<[f64; 2]> = vec![[0.0, 0.0]];
+    let mut along: f64 = 0.0;
+    while along < 220.0 {
+        along += 2.0 + 5.0 * (std::f64::consts::PI * along / 220.0).sin().abs();
+        points.push([along, 30.0 * (along / 70.0).sin()]);
+    }
+    let lowest = points.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+    let points: Vec<[f64; 2]> = points.iter().map(|p| [p[0], p[1] - lowest]).collect();
+    let mut arm = inside(stroke(200.0, 300.0, &points), "arm");
+    arm.stroke_width = 4.0;
+    arm
+}
+
+/// A stroke four wide as a script writes one: eighteen samples thirteen apart, round a
+/// slow curve.
+fn written_arm() -> DrawElement {
+    let points: Vec<[f64; 2]> = (0..18)
+        .map(|i| {
+            let angle = 0.06 * f64::from(i);
+            [220.0 * angle.sin(), 220.0 * (1.0 - angle.cos())]
+        })
+        .collect();
+    let mut arm = inside(stroke(200.0, 300.0, &points), "arm");
+    arm.stroke_width = 4.0;
+    arm
+}
+
+/// `arm` cut a third of the way from its `sample`-th sample to the next: the stroke as
+/// it was, its root piece, its far piece, and where the cut is.
+fn cut_near(arm: DrawElement, sample: usize) -> (DrawElement, DrawElement, DrawElement, [f64; 2]) {
+    let points = arm.points.clone().expect("points");
+    let at = [
+        arm.x + points[sample][0] + (points[sample + 1][0] - points[sample][0]) / 3.0,
+        arm.y + points[sample][1] + (points[sample + 1][1] - points[sample][1]) / 3.0,
+    ];
+    let mut engine = engine_with_scene(vec![scene_frame(), arm.clone()]);
+    engine.select(vec!["arm".into()]);
+    assert_eq!(engine.set_joint_at(at[0], at[1]), JointPlaced::Cut);
+    (arm, element_of(&engine, "arm"), far_piece(&engine), at)
+}
+
+#[test]
+fn the_two_pieces_of_a_cut_stroke_are_inked_as_the_stroke_was() {
+    // About the cut: as far each way as the ink of either piece is made from anything
+    // the cut changed — two samples, and the half-way points the outline is smoothed
+    // through. Further off the two are the same samples and the same rule.
+    for (what, arm, sample, about, within) in [
+        // Drawn by hand, in its quick middle and where the pen was slow: to a twentieth
+        // of a unit.
+        ("drawn by hand", hand_drawn_arm(), 20, 16.0, 0.05),
+        ("drawn by hand, slowly", hand_drawn_arm(), 8, 16.0, 0.05),
+        // Written thirteen apart round a curve: the outline is smoothed between samples,
+        // and a piece's goes straight to the cut. A tenth of a unit.
+        ("written by a script", written_arm(), 8, 30.0, 0.1),
+    ] {
+        let (whole, root, far, cut) = cut_near(arm, sample);
+        assert!(root.cut.is_some() && far.cut.is_some(), "{what}");
+        let together = worst_difference(&whole, &[&root, &far], cut, about);
+        assert!(
+            together <= within,
+            "{what}: the pieces differ from the stroke {together} deep, more than {within}"
+        );
+
+        // And that is the samples kept past the cut: without them each piece is inked as
+        // a stroke of its own, wide where it begins and drawn to a point where it ends.
+        let (mut bare_root, mut bare_far) = (root.clone(), far.clone());
+        bare_root.cut = None;
+        bare_far.cut = None;
+        let apart = worst_difference(&whole, &[&bare_root, &bare_far], cut, about);
+        assert!(
+            apart > 0.5,
+            "{what}: inked each as its own stroke they differ {apart} deep — the nick"
+        );
+    }
+}
+
+#[test]
+fn a_cut_piece_keeps_the_samples_that_were_past_the_cut() {
+    // Eleven points 20 apart from (100, 100): cut a third of the way from the sixth to
+    // the seventh, at x = 206.67 — as `set_joint_at` puts it, on the line.
+    let mut engine = engine_with_scene(vec![scene_frame(), drawn_arm()]);
+    engine.select(vec!["arm".into()]);
+    assert_eq!(engine.set_joint_at(215.0, 100.0), JointPlaced::Cut);
+    let (root, far) = (element_of(&engine, "arm"), far_piece(&engine));
+    assert_eq!(
+        root.cut,
+        Some(Cut {
+            before: None,
+            after: Some(vec![[120.0, 0.0], [140.0, 0.0]]),
+        }),
+        "the root: the two samples after it, from where it begins at (100, 100)"
+    );
+    assert_eq!(
+        far.cut,
+        Some(Cut {
+            before: Some(vec![[-35.0, 0.0], [-15.0, 0.0]]),
+            after: None,
+        }),
+        "the far piece: the two before it, from where it begins at (215, 100)"
+    );
+    // As the contract says, and never as nothing.
+    let written = serde_json::to_value(&far).expect("json");
+    assert_eq!(
+        written["cut"],
+        serde_json::json!({ "before": [[-35.0, 0.0], [-15.0, 0.0]] })
+    );
+    let read: DrawElement = serde_json::from_value(written).expect("an element");
+    assert_eq!(read.cut, far.cut);
+    assert!(!serde_json::to_string(&drawn_arm())
+        .expect("json")
+        .contains("\"cut\""));
+
+    // Cut again down the chain, ON a sample — (260, 100), its ninth: that sample is past
+    // the cut on both sides, and the first cut's samples stay where they were.
+    assert_eq!(engine.set_joint_at(260.0, 100.0), JointPlaced::Cut);
+    let fore = element_of(&engine, &far.id);
+    let hand = live(&engine)
+        .into_iter()
+        .find(|element| !["arm", FRAME, far.id.as_str()].contains(&element.id.as_str()))
+        .expect("a hand");
+    assert_eq!(
+        fore.cut,
+        Some(Cut {
+            before: Some(vec![[-35.0, 0.0], [-15.0, 0.0]]),
+            after: Some(vec![[45.0, 0.0], [65.0, 0.0]]),
+        }),
+        "the fore piece: what it had, and the sample it was cut on and the next"
+    );
+    assert_eq!(
+        hand.cut,
+        Some(Cut {
+            before: Some(vec![[-20.0, 0.0], [0.0, 0.0]]),
+            after: None,
+        }),
+        "the hand: the sample before, and the one it was cut on"
+    );
+
+    // A line is drawn at one width: it keeps nothing.
+    let mut engine = engine_with_scene(vec![scene_frame(), level_line()]);
+    engine.select(vec!["arm".into()]);
+    assert_eq!(engine.set_joint_at(200.0, 100.0), JointPlaced::Cut);
+    assert!(live(&engine).iter().all(|element| element.cut.is_none()));
+}
+
+#[test]
+fn the_samples_past_a_cut_go_where_the_piece_goes_and_end_where_it_is_erased() {
+    let mut engine = engine_with_scene(vec![scene_frame(), drawn_arm()]);
+    engine.set_tool(DrawTool::Select);
+    engine.select(vec!["arm".into()]);
+    assert_eq!(engine.set_joint_at(215.0, 100.0), JointPlaced::Cut);
+    let far = far_piece(&engine);
+    // Where its samples are in the world: (180, 100) and (200, 100).
+    let past = |engine: &DrawEngine| -> Vec<[f64; 2]> {
+        let far = element_of(engine, &far.id);
+        far.cut
+            .as_ref()
+            .and_then(|cut| cut.before.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|sample| in_world(&far, sample))
+            .collect()
+    };
+    assert_eq!(past(&engine), [[180.0, 100.0], [200.0, 100.0]]);
+
+    // Twice as wide, from its left side: they are twice as far from where it begins.
+    size(&mut engine, &far.id, "width", 170.0);
+    assert_eq!(past(&engine), [[145.0, 100.0], [185.0, 100.0]], "resized");
+    // Flipped: on the other side of it, across its middle at x = 300.
+    engine.flip_selection(FlipAxis::Horizontal);
+    assert_eq!(past(&engine), [[455.0, 100.0], [415.0, 100.0]], "flipped");
+    engine.flip_selection(FlipAxis::Horizontal);
+    engine.undo();
+    engine.undo();
+    engine.undo();
+    assert_eq!(past(&engine), [[180.0, 100.0], [200.0, 100.0]], "undone");
+
+    // Rubbed through at x = 260: the piece that still begins at the cut keeps what was
+    // past it, and the one the eraser made has an end of its own.
+    engine.set_tool(DrawTool::Eraser);
+    engine.set_eraser_mode(EraserMode::Cut);
+    engine.begin_pointer(260.0, 50.0, false, false);
+    engine.move_pointer(260.0, 150.0, false, false);
+    engine.end_pointer();
+    let mut pieces: Vec<DrawElement> = live(&engine)
+        .into_iter()
+        .filter(|element| element.kind == DrawElementType::Freedraw && element.id != "arm")
+        .collect();
+    pieces.sort_by(|a, b| a.x.total_cmp(&b.x));
+    assert_eq!(pieces.len(), 2);
+    assert_eq!(
+        pieces[0]
+            .cut
+            .as_ref()
+            .and_then(|cut| cut.before.clone())
+            .map(|samples| samples
+                .into_iter()
+                .map(|sample| in_world(&pieces[0], sample))
+                .collect::<Vec<_>>()),
+        Some(vec![[180.0, 100.0], [200.0, 100.0]]),
+        "the piece at the joint"
+    );
+    assert_eq!(
+        pieces[0].cut.as_ref().and_then(|cut| cut.after.clone()),
+        None
+    );
+    assert_eq!(pieces[1].cut, None, "the piece past the eraser");
+}
+
+#[test]
+fn a_stroke_never_cut_is_inked_exactly_as_it_was_and_a_cut_end_is_round() {
+    let arm = hand_drawn_arm();
+    let points = arm.points.as_deref().expect("points");
+    assert_eq!(
+        stroke_outline_cut(points, 4.0, THINNING, Beyond::NONE),
+        stroke_outline_corners(points, 4.0, THINNING),
+        "nothing past its ends: the outline it always had"
+    );
+    assert_eq!(
+        freehand_path_data_cut(points, Beyond::NONE, 4.0, 1.0, 1.0),
+        freehand_path_data(points, 4.0, 1.0, 1.0)
+    );
+    // The path the painter keeps is kept under what it was made from: the samples past
+    // a cut are part of that, or a piece would be painted with another piece's ink.
+    let plain = freehand_key(points, 4.0, 1.0, 1.0);
+    assert_eq!(freehand_key_cut(points, Beyond::NONE, 4.0, 1.0, 1.0), plain);
+    let (one, other) = ([[-3.0, 1.0]], [[-4.0, 1.0]]);
+    let keyed = |before: &[[f64; 2]], after: &[[f64; 2]]| {
+        freehand_key_cut(points, Beyond { before, after }, 4.0, 1.0, 1.0)
+    };
+    assert_ne!(keyed(&one, &[]), plain, "cut at its start");
+    assert_ne!(keyed(&one, &[]), keyed(&other, &[]), "by what was past it");
+    assert_ne!(keyed(&one, &[]), keyed(&[], &one), "and at which end");
+
+    // A level stroke, cut a quarter of the way from (40, 0) to (60, 0): the samples of
+    // the whole stroke were 20 apart, so its line is as wide there as anywhere — and
+    // the cut end is closed by a half turn of that radius round (45, 0).
+    let level: Vec<[f64; 2]> = vec![[0.0, 0.0], [20.0, 0.0], [40.0, 0.0], [45.0, 0.0]];
+    let past = [[60.0, 0.0], [80.0, 0.0]];
+    let (outline, _) = stroke_outline_cut(
+        &level,
+        4.0,
+        THINNING,
+        Beyond {
+            before: &[],
+            after: &past,
+        },
+    );
+    // At full speed a line is 0.4 of its width: a radius of 0.8.
+    let reach = outline
+        .iter()
+        .map(|p| p[0])
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert_near(reach, 45.8, "the half turn reaches a radius past the cut");
+    for place in outline.iter().filter(|place| place[0] > 45.0) {
+        assert_near(
+            (place[0] - 45.0).hypot(place[1]),
+            0.8,
+            "every point of it is on the half circle",
+        );
+    }
+    assert!(
+        outline.contains(&[45.0, 0.8]) && outline.contains(&[45.0, -0.8]),
+        "and it meets the two sides of the line at the cut: {outline:?}"
+    );
+    // By itself the piece would be drawn to a point at (45, 0) and no further.
+    let alone = stroke_outline_corners(&level, 4.0, THINNING).0;
+    assert!(alone.iter().all(|place| place[0] <= 45.0 + 1e-9));
+}
+
+#[test]
+fn an_element_at_another_scale_has_its_joint_and_its_cut_at_that_scale() {
+    // What a rule written for 100% is run on (`DrawElement::scaled`): every length of it,
+    // and a place in its own coordinates is two.
+    let mut arm = jointed(drawn_arm(), 40.0, 6.0);
+    arm.cut = Some(Cut {
+        before: Some(vec![[-20.0, 2.0]]),
+        after: Some(vec![[220.0, 0.0], [240.0, -4.0]]),
+    });
+    let doubled = arm.scaled(2.0);
+    assert_eq!(doubled.joint, Some(Joint::at(80.0, 12.0)));
+    assert_eq!(
+        doubled.cut,
+        Some(Cut {
+            before: Some(vec![[-40.0, 4.0]]),
+            after: Some(vec![[440.0, 0.0], [480.0, -8.0]]),
+        })
+    );
+    assert_eq!(
+        drawn_arm().scaled(2.0).cut,
+        None,
+        "and none for one with none"
+    );
+}
+
+#[test]
+fn the_samples_past_a_cut_turn_with_a_stroke_that_bends() {
+    // A level stroke of three points from the origin, the samples past its far end
+    // level beyond it.
+    let rest = [[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]];
+    let cut = Cut {
+        before: Some(vec![[-10.0, 0.0]]),
+        after: Some(vec![[30.0, 0.0], [40.0, 0.0]]),
+    };
+    // Its last step turned a quarter down: what is past that end is a quarter down too.
+    let bent = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]];
+    let carried = cut.carried(&rest, &bent);
+    let after = carried.after.expect("samples");
+    assert_at(
+        after[0],
+        [10.0, 20.0],
+        "ten past the end, the way it now goes",
+    );
+    assert_at(after[1], [10.0, 30.0], "and twenty");
+    assert_eq!(
+        carried.before,
+        Some(vec![[-10.0, 0.0]]),
+        "the end that did not move"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// What a person sees: the joint's mark
+// ---------------------------------------------------------------------------------------
+
+fn marks(engine: &DrawEngine) -> Vec<JointMark> {
+    engine.paint_view().joint_marks
+}
+
+fn mark(at: [f64; 2], to: Option<[f64; 2]>) -> JointMark {
+    let point = |[x, y]: [f64; 2]| Point { x, y };
+    JointMark {
+        at: point(at),
+        to: to.map(point),
+    }
+}
+
+fn assert_mark(got: &[JointMark], want: JointMark, why: &str) {
+    assert_eq!(got.len(), 1, "{why}: one mark, got {got:?}");
+    let near = |a: Point, b: Point| (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9;
+    let same = near(got[0].at, want.at)
+        && match (got[0].to, want.to) {
+            (Some(a), Some(b)) => near(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+    assert!(same, "{why}: got {:?}, wanted {want:?}", got[0]);
+}
+
+#[test]
+fn a_selected_joint_is_marked_where_it_is_and_tied_to_what_holds_it() {
+    let (body, head) = body_and_head();
+    let mut engine = engine_with_scene(vec![scene_frame(), body, head]);
+    assert!(marks(&engine).is_empty(), "nothing selected");
+    engine.select(vec!["body".into()]);
+    assert!(marks(&engine).is_empty(), "nothing with a joint selected");
+
+    // The head's joint is its neck, (140, 190); the body has none, so it is held by the
+    // body's middle, (140, 230).
+    engine.select(vec!["head".into()]);
+    assert_mark(
+        &marks(&engine),
+        mark([140.0, 190.0], Some([140.0, 230.0])),
+        "pinned to a thing with no joint",
+    );
+
+    // An arm: the forearm's joint is the elbow, held by the upper arm's own joint.
+    let mut engine = engine_with_scene(two_part_arm());
+    engine.select(vec!["fore".into()]);
+    assert_mark(
+        &marks(&engine),
+        mark([400.0, 300.0], Some([300.0, 300.0])),
+        "pinned to a thing with a joint",
+    );
+    engine.select(vec!["upper".into()]);
+    assert_mark(
+        &marks(&engine),
+        mark([300.0, 300.0], None),
+        "pinned to nothing",
+    );
+    engine.select(vec!["upper".into(), "fore".into()]);
+    assert_eq!(marks(&engine).len(), 2, "one for each joint selected");
+
+    // What it was pinned to deleted: the joint is still marked, tied to nothing.
+    engine.select(vec!["upper".into()]);
+    engine.delete_selection();
+    engine.select(vec!["fore".into()]);
+    assert_mark(&marks(&engine), mark([400.0, 300.0], None), "its pin gone");
+}
+
+#[test]
+fn a_whole_group_given_one_joint_shows_one_mark() {
+    let mut a = inside(box_at(100.0, 100.0, 60.0, 60.0), "a");
+    let mut b = inside(box_at(200.0, 120.0, 40.0, 80.0), "b");
+    b.angle = 0.4;
+    a.group_ids = vec!["pair".into()];
+    b.group_ids = vec!["pair".into()];
+    let mut engine = engine_with_scene(vec![scene_frame(), a, b]);
+    engine.select(vec!["a".into(), "b".into()]);
+    assert_eq!(engine.set_joint_at(180.0, 300.0), JointPlaced::Set);
+    let seen = marks(&engine);
+    assert_eq!(seen.len(), 1, "one place, one mark: {seen:?}");
+    assert_about(
+        [seen[0].at.x, seen[0].at.y],
+        [180.0, 300.0],
+        "where it was put",
+    );
+}
+
+#[test]
+fn the_mark_is_on_the_joint_as_it_is_posed_and_never_in_a_show_or_an_export() {
+    // The upper arm hangs straight down at its act; the forearm, pinned at the elbow,
+    // goes with it.
+    let mut scene = two_part_arm();
+    scene[1] = acting(scene[1].clone(), &[turn_at(0.0, 90.0)]);
+    scene[2] = acting(scene[2].clone(), &[turn_at(0.0, 0.0)]);
+    let mut engine = engine_with_scene(scene);
+    engine.select(vec!["fore".into()]);
+    let at_rest = mark([400.0, 300.0], Some([300.0, 300.0]));
+    assert_mark(&marks(&engine), at_rest, "at rest");
+
+    engine.preview_act(Some(0), None);
+    assert_mark(
+        &marks(&engine),
+        mark([300.0, 400.0], Some([300.0, 300.0])),
+        "in the pose: the elbow is under the shoulder, which has not moved",
+    );
+    // Not in a picture of the drawing, pose or no pose.
+    let drawing = engine.get_scene();
+    let all: Vec<&DrawElement> = drawing.iter().collect();
+    let frame = engine.export_frame(&ExportOptions::default());
+    assert!(
+        engine.export_view_of(&frame, &all).joint_marks.is_empty(),
+        "an export has no editor over it"
+    );
+    engine.preview_act(None, None);
+    assert_mark(&marks(&engine), at_rest, "the preview over");
+    assert!(engine.export_view_of(&frame, &all).joint_marks.is_empty());
+
+    // Nor while a scene is played, though the selection stands.
+    engine.set_playback(FRAME, 5_000.0);
+    assert_eq!(engine.get_selection(), vec!["fore".to_string()]);
+    assert!(marks(&engine).is_empty(), "a show has no editor over it");
+    engine.clear_playback();
+    assert_mark(&marks(&engine), at_rest, "the show over");
+}
+
+// ---------------------------------------------------------------------------------------
+// Still coming in: pinned from the first of it
+// ---------------------------------------------------------------------------------------
+
+/// The two-part arm with a hand on the end of the forearm, each drawn after the one it is
+/// pinned to: the upper arm hangs straight down the moment it has arrived.
+fn arm_drawn_part_by_part() -> Vec<DrawElement> {
+    let mut scene = two_part_arm();
+    scene[1] = acting(scene[1].clone(), &[turn_at(0.0, 90.0)]);
+    scene.push(pinned(
+        inside(box_at(490.0, 290.0, 20.0, 20.0), "hand"),
+        10.0,
+        10.0,
+        "fore",
+    ));
+    scene
+}
+
+/// The first moment of the scene, in steps of ten milliseconds, at which `wanted` holds.
+fn moment_when(engine: &mut DrawEngine, wanted: impl Fn(&DrawEngine) -> bool) -> f64 {
+    for step in 0..400 {
+        let t = f64::from(step) * 10.0;
+        engine.set_playback(FRAME, t);
+        if wanted(engine) {
+            return t;
+        }
+    }
+    panic!("no such moment in four seconds");
+}
+
+/// How far `id` has come in: `None` once it has arrived.
+fn come_in(engine: &DrawEngine, id: &str) -> Option<f64> {
+    engine
+        .playback_reveal()
+        .get(id)
+        .map(|reveal| reveal.progress)
+}
+
+fn under_way(engine: &DrawEngine, id: &str) -> bool {
+    come_in(engine, id).is_some_and(|progress| progress > 0.0 && progress < 1.0)
+}
+
+#[test]
+fn what_is_still_coming_in_goes_with_what_it_is_pinned_to() {
+    let mut scene = arm_drawn_part_by_part();
+    // The forearm turns back level the moment it has arrived — and not a moment sooner.
+    scene[2] = acting(scene[2].clone(), &[turn_at(0.0, -90.0)]);
+    let mut engine = engine_with_scene(scene);
+    let hangs = turned_about([300.0, 300.0], 90.0);
+    let level = times(hangs, turned_about([400.0, 300.0], -90.0));
+
+    // The upper arm has arrived and hangs; the forearm is being drawn. It is drawn on the
+    // end of the arm where the arm is, not where the arm was when it was put on paper.
+    moment_when(&mut engine, |engine| {
+        come_in(engine, "upper").is_none() && under_way(engine, "fore")
+    });
+    let now = engine.motions_now();
+    assert_matrix(now["upper"].matrix, hangs, "the arm, arrived");
+    let fore = now
+        .get("fore")
+        .expect("what is coming in is carried by what it is pinned to");
+    assert_matrix(
+        fore.matrix,
+        hangs,
+        "the arm's whole matrix, and nothing of its own: its act has not begun",
+    );
+    assert!(!fore.hidden && fore.points.is_none());
+    // What has not begun is in no picture, and is not moved.
+    assert_eq!(come_in(&engine, "hand"), Some(0.0));
+    assert!(!now.contains_key("hand"), "not begun: {:?}", now.keys());
+
+    // The forearm has arrived and is level again; the hand is coming in, on the end of it
+    // — through a thing that has arrived and one before it.
+    moment_when(&mut engine, |engine| {
+        come_in(engine, "fore").is_none() && under_way(engine, "hand")
+    });
+    let now = engine.motions_now();
+    assert_matrix(now["fore"].matrix, level, "the forearm, arrived");
+    assert_matrix(
+        now.get("hand").expect("the hand, coming in").matrix,
+        level,
+        "the hand is where the forearm has it",
+    );
+
+    // A thing coming in pinned to one that is coming in, pinned to one that moves: both
+    // are carried. Here they start together — and the forearm's own act, which would turn
+    // it level, has not begun: it carries the hand as it is drawn.
+    let mut together = arm_drawn_part_by_part();
+    together[2] = acting(together[2].clone(), &[turn_at(0.0, -90.0)]);
+    for part in &mut together[2..] {
+        part.enter = Some(Entrance {
+            with: Some(true),
+            ..Entrance::default()
+        });
+    }
+    together[1].enter = Some(Entrance {
+        kind: Some(EnterKind::None),
+        ..Entrance::default()
+    });
+    let mut engine = engine_with_scene(together);
+    moment_when(&mut engine, |engine| {
+        come_in(engine, "upper").is_none() && under_way(engine, "fore") && under_way(engine, "hand")
+    });
+    let now = engine.motions_now();
+    assert_matrix(now["fore"].matrix, hangs, "coming in, on the arm");
+    assert_matrix(
+        now.get("hand")
+            .expect("carried through a thing that is itself coming in")
+            .matrix,
+        hangs,
+        "coming in, on the forearm that is coming in",
+    );
+
+    // Nothing it is pinned to does anything: a thing coming in is not among what moves.
+    let mut still = two_part_arm();
+    still.push(acting(
+        inside(box_at(700.0, 100.0, 50.0, 50.0), "other"),
+        &[turn_at(0.0, 30.0)],
+    ));
+    let mut engine = engine_with_scene(still);
+    moment_when(&mut engine, |engine| {
+        come_in(engine, "upper").is_none() && under_way(engine, "fore")
+    });
+    assert!(
+        !engine.motions_now().contains_key("fore"),
+        "nothing carries it"
+    );
+}
+
+#[test]
+fn a_pose_carries_what_is_pinned_though_it_arrives_after_that_moment() {
+    // The act is done the moment the upper arm arrives, when neither the forearm nor the
+    // hand has been drawn yet. At rest all three are on the board: all three are posed.
+    let mut engine = engine_with_scene(arm_drawn_part_by_part());
+    engine.select(vec!["upper".into()]);
+    engine.preview_act(Some(0), None);
+    let pose = engine.motions_now();
+    let hangs = turned_about([300.0, 300.0], 90.0);
+    let mut posed: Vec<&str> = pose.keys().map(String::as_str).collect();
+    posed.sort_unstable();
+    assert_eq!(
+        posed,
+        ["fore", "hand", "upper"],
+        "everything pinned to it, whenever it arrives"
+    );
+    for part in ["upper", "fore", "hand"] {
+        assert_matrix(pose[part].matrix, hangs, part);
+    }
+    // And a forearm that has an act of its own is not shown doing it before it is there:
+    // it is carried as it is drawn.
+    let mut scene = arm_drawn_part_by_part();
+    scene[2] = acting(scene[2].clone(), &[turn_at(0.0, -90.0)]);
+    let mut engine = engine_with_scene(scene);
+    engine.select(vec!["upper".into()]);
+    engine.preview_act(Some(0), None);
+    let pose = engine.motions_now();
+    assert_matrix(
+        pose["fore"].matrix,
+        hangs,
+        "its own act has not begun at that moment",
+    );
+    assert_matrix(
+        pose["hand"].matrix,
+        hangs,
+        "nor is it handed on to what is pinned to it",
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// What the review found
+// ---------------------------------------------------------------------------------------
+
+/// A body from (230, 260) to (310, 340), and an arm of 21 samples from its shoulder at
+/// (300, 300), inside the body, level to (500, 300).
+fn body_and_long_arm() -> Vec<DrawElement> {
+    vec![
+        scene_frame(),
+        inside(filled(box_at(230.0, 260.0, 80.0, 80.0)), "body"),
+        inside(limb(300.0, 300.0, 200.0, 21), "arm"),
+    ]
+}
+
+/// The strokes on the board other than `known`: the pieces cuts have made.
+fn pieces_but(engine: &DrawEngine, known: &[&str]) -> Vec<DrawElement> {
+    live(engine)
+        .into_iter()
+        .filter(|element| {
+            element.kind == DrawElementType::Freedraw && !known.contains(&element.id.as_str())
+        })
+        .collect()
+}
+
+#[test]
+fn a_joint_put_in_nearer_the_root_takes_with_it_what_was_pinned_past_it() {
+    let mut engine = engine_with_scene(body_and_long_arm());
+    engine.select(vec!["arm".into()]);
+    assert_eq!(engine.set_joint_at(301.0, 300.0), JointPlaced::End);
+    // The wrist FIRST, then the elbow: not outwards, as the guide does it.
+    assert!(engine.cut_joint_at(450.0, 300.0), "the wrist");
+    let hand = pieces_but(&engine, &["arm"]).remove(0);
+    assert_eq!(
+        hand.joint.as_ref().expect("a joint").to.as_deref(),
+        Some("arm")
+    );
+    engine.select(vec!["arm".into()]);
+    engine.drain_events();
+    let before = drawing(&engine);
+    assert!(engine.cut_joint_at(400.0, 300.0), "the elbow");
+    let fore = pieces_but(&engine, &["arm", hand.id.as_str()]).remove(0);
+
+    // Three pieces, each on the end of the one before it.
+    let upper = element_of(&engine, "arm");
+    let hand = element_of(&engine, &hand.id);
+    let spans = |piece: &DrawElement| {
+        let points = world_points(piece);
+        (points[0][0], points[points.len() - 1][0])
+    };
+    assert_eq!(
+        (spans(&upper), spans(&fore), spans(&hand)),
+        ((300.0, 400.0), (400.0, 450.0), (450.0, 500.0))
+    );
+    assert_eq!(
+        upper.joint.as_ref().expect("a joint").to.as_deref(),
+        Some("body")
+    );
+    assert_eq!(
+        fore.joint.as_ref().expect("a joint").to.as_deref(),
+        Some("arm")
+    );
+    assert_eq!(
+        hand.joint.as_ref().expect("a joint").to.as_deref(),
+        Some(fore.id.as_str()),
+        "the hand's wrist is on the forearm now: it is pinned to the forearm"
+    );
+    assert_at(
+        joint_in_world(&hand).expect("a joint"),
+        [450.0, 300.0],
+        "and its joint has not moved",
+    );
+    let delta = engine.drain_events().scene_delta.expect("it syncs");
+    assert_eq!(
+        delta.updated.len(),
+        3,
+        "the root, the new piece, and the hand that was pinned again"
+    );
+
+    // Bent a quarter turn at the elbow, the hand is on the end of the forearm.
+    engine.select(vec![fore.id.clone()]);
+    assert_eq!(engine.add_act(), Some(0));
+    engine.set_act(
+        0,
+        ActPatch {
+            over: Some(0.0),
+            turn: Some(90.0),
+            ..ActPatch::default()
+        },
+    );
+    let scene = engine.get_scene();
+    let now = scene_motion(scene.iter(), |_| true, 0.0);
+    assert_at(
+        put(now[fore.id.as_str()].matrix, [450.0, 300.0]),
+        [400.0, 350.0],
+        "the forearm's wrist end, a quarter turn about the elbow",
+    );
+    assert_at(
+        put(now[hand.id.as_str()].matrix, [450.0, 300.0]),
+        [400.0, 350.0],
+        "the hand's wrist is on it",
+    );
+    engine.undo();
+    engine.undo();
+    engine.undo();
+    assert_eq!(
+        drawing(&engine),
+        before,
+        "the cut and the pin are one step of undo"
+    );
+
+    // The other way round: the root is the LAST end's side, and what is pinned before
+    // the cut is what goes to the far piece.
+    let mut scene = body_and_long_arm();
+    scene[1] = inside(filled(box_at(490.0, 260.0, 80.0, 80.0)), "body");
+    scene.push(pinned(
+        inside(box_at(340.0, 290.0, 20.0, 20.0), "band"),
+        10.0,
+        10.0,
+        "arm",
+    ));
+    scene.push(pinned(
+        inside(box_at(440.0, 290.0, 20.0, 20.0), "watch"),
+        10.0,
+        10.0,
+        "arm",
+    ));
+    let mut engine = engine_with_scene(scene);
+    engine.select(vec!["arm".into()]);
+    assert_eq!(engine.set_joint_at(400.0, 300.0), JointPlaced::Cut);
+    let far = pieces_but(&engine, &["arm"]).remove(0);
+    assert_eq!(
+        spans(&element_of(&engine, "arm")),
+        (400.0, 500.0),
+        "the half on the body is the root"
+    );
+    assert_eq!(
+        joint_of(&engine, "band").expect("a joint").to.as_deref(),
+        Some(far.id.as_str()),
+        "at 350, on the far piece"
+    );
+    assert_eq!(
+        joint_of(&engine, "watch").expect("a joint").to.as_deref(),
+        Some("arm"),
+        "at 450, on the root still"
+    );
+}
+
+#[test]
+fn a_point_that_is_not_one_places_nothing_and_writes_nothing() {
+    let mut scene = two_part_arm();
+    scene[2] = acting(scene[2].clone(), &[turn_at(0.0, 30.0)]);
+    let mut engine = engine_with_scene(scene);
+    engine.select(vec!["fore".into()]);
+    engine.drain_events();
+    let before = engine.export_json();
+    for (sx, sy) in [
+        (f64::NAN, 300.0),
+        (300.0, f64::NAN),
+        (f64::INFINITY, 300.0),
+        (300.0, f64::NEG_INFINITY),
+    ] {
+        assert_eq!(
+            engine.set_joint_at(sx, sy),
+            JointPlaced::Nothing,
+            "{sx} {sy}"
+        );
+        assert!(!engine.cut_joint_at(sx, sy), "{sx} {sy}");
+        assert!(!engine.pin_to_at(sx, sy), "{sx} {sy}");
+        assert!(!engine.aim_act_at(0, sx, sy), "{sx} {sy}");
+        assert!(!engine.reach_act_at(0, sx, sy), "{sx} {sy}");
+    }
+    assert_eq!(engine.export_json(), before, "nothing was written");
+    assert_eq!(
+        acts_of(&engine, "fore")[0].turn,
+        Some(30.0),
+        "the act's turn is as it was"
+    );
+    assert!(
+        engine.drain_events().scene_delta.is_none(),
+        "and the host is told of nothing"
+    );
+    // What is written can be read back: no number of a joint is ever `null`.
+    let written: serde_json::Value =
+        serde_json::from_str(&engine.export_json()).expect("a document");
+    let back: Vec<DrawElement> =
+        serde_json::from_value(written["elements"].clone()).expect("the scene reads back");
+    assert_eq!(back.len(), 3);
+    assert!(!Joint::at(f64::NAN, 0.0).is_place());
+    assert!(!Joint::at(0.0, f64::INFINITY).is_place());
+    assert!(Joint::at(0.0, -3.5).is_place());
+}
+
+/// Three boxes of one group, each with the group's one joint at (300, 320) in the world
+/// and the same act: a quarter turn over 400 ms.
+fn trio() -> Vec<DrawElement> {
+    let part = |id: &str, x: f64| {
+        let mut part = acting(
+            jointed(
+                inside(box_at(x, 100.0, 40.0, 40.0), id),
+                300.0 - x,
+                320.0 - 100.0,
+            ),
+            &[rising(0.0, 90.0)],
+        );
+        part.group_ids = vec!["trio".into()];
+        part
+    };
+    vec![
+        scene_frame(),
+        part("a", 100.0),
+        part("b", 200.0),
+        part("c", 300.0),
+    ]
+}
+
+#[test]
+fn a_group_given_acts_does_them_as_one_from_when_the_last_of_it_arrived() {
+    // They arrive 150 ms apart, as strokes of one drawing do.
+    let scene = trio();
+    let arrived = |t: f64| {
+        move |element: &DrawElement| {
+            let at = match element.id.as_str() {
+                "a" => 0.0,
+                "b" => 150.0,
+                "c" => 300.0,
+                _ => return None,
+            };
+            (t >= at).then_some(t - at)
+        }
+    };
+    // 500 ms: the last of it came 200 ms ago, half way through the act — 45 degrees,
+    // every one of them, about the one joint. Read member by member they were 90, 78
+    // and 45 degrees: a group fanned out.
+    let now = scene_motion_since(scene.iter(), arrived(500.0), 0.0);
+    for id in ["a", "b", "c"] {
+        assert_matrix(
+            now[id].matrix,
+            turned_about([300.0, 320.0], 45.0),
+            format!("{id}, 200 ms after the last of the group arrived"),
+        );
+    }
+    // Before the last of it has come, none of it has begun.
+    let now = scene_motion_since(scene.iter(), arrived(250.0), 0.0);
+    for id in ["a", "b"] {
+        assert!(
+            now.get(id).is_none_or(|moved| moved.matrix == STILL),
+            "{id}: the group is not all there yet"
+        );
+    }
+    let now = scene_motion_since(scene.iter(), arrived(700.0), 0.0);
+    for id in ["a", "b", "c"] {
+        assert_matrix(
+            now[id].matrix,
+            turned_about([300.0, 320.0], 90.0),
+            format!("{id}, done"),
+        );
+    }
+
+    // Played by the engine, with the entrances it has: at every moment the three are
+    // turned alike.
+    let mut engine = engine_with_scene(trio());
+    let mut turned = false;
+    for step in 0..120 {
+        engine.set_playback(FRAME, f64::from(step) * 25.0);
+        let now = engine.motions_now();
+        let turn = |id: &str| now.get(id).map_or(0.0, |moved| degrees_of(moved.matrix));
+        assert_near(turn("b"), turn("a"), format!("b beside a at step {step}"));
+        assert_near(turn("c"), turn("a"), format!("c beside a at step {step}"));
+        turned |= turn("a") > 89.0;
+    }
+    assert!(turned, "and it got there");
+    engine.clear_playback();
+
+    // Looked at, at rest: the act done, on every member.
+    engine.select(vec!["a".into(), "b".into(), "c".into()]);
+    engine.preview_act(Some(0), None);
+    let pose = engine.motions_now();
+    for id in ["a", "b", "c"] {
+        assert_matrix(
+            pose[id].matrix,
+            turned_about([300.0, 320.0], 90.0),
+            format!("{id}, in the pose"),
+        );
+    }
+}
+
+#[test]
+fn a_group_with_no_joint_acts_about_the_middle_of_all_of_it() {
+    let act = turn_at(0.0, 90.0);
+    let part = |id: &str, x: f64, acts: &[Act]| {
+        let mut part = acting(inside(box_at(x, 100.0, 60.0, 60.0), id), acts);
+        part.group_ids = vec!["pair".into()];
+        part
+    };
+    // The box round both is (100, 100) to (360, 160): its middle is (230, 130).
+    let scene = [
+        scene_frame(),
+        part("a", 100.0, &[act]),
+        part("b", 300.0, &[act]),
+    ];
+    let now = scene_motion(scene.iter(), |_| true, 0.0);
+    for id in ["a", "b"] {
+        assert_matrix(
+            now[id].matrix,
+            turned_about([230.0, 130.0], 90.0),
+            format!("{id}: the group turns, not each box on its own middle"),
+        );
+    }
+
+    // Acts that differ are each thing's own, as they always were.
+    let scene = [
+        scene_frame(),
+        part("a", 100.0, &[act]),
+        part("b", 300.0, &[turn_at(0.0, 45.0)]),
+    ];
+    let now = scene_motion(scene.iter(), |_| true, 0.0);
+    assert_matrix(
+        now["a"].matrix,
+        turned_about([130.0, 130.0], 90.0),
+        "a, about its own middle",
+    );
+    assert_matrix(
+        now["b"].matrix,
+        turned_about([330.0, 130.0], 45.0),
+        "b, about its own",
+    );
+    // And so are the acts of one member of a group whose other members have none.
+    let mut still = inside(box_at(300.0, 100.0, 60.0, 60.0), "b");
+    still.group_ids = vec!["pair".into()];
+    let scene = [scene_frame(), part("a", 100.0, &[act]), still];
+    let now = scene_motion(scene.iter(), |_| true, 0.0);
+    assert_matrix(
+        now["a"].matrix,
+        turned_about([130.0, 130.0], 90.0),
+        "one member",
+    );
+    assert!(!now.contains_key("b"));
+
+    // A figure whose arm is pinned to its body, the whole of it given one act: the arm
+    // has the act through the body — once.
+    let jump = Act {
+        over: Some(0.0),
+        dy: Some(-50.0),
+        ..Act::new(0.0)
+    };
+    let mut body = acting(inside(crate_box(), "body"), &[jump]);
+    let mut arm = acting(
+        pinned(
+            inside(box_at(180.0, 220.0, 60.0, 10.0), "arm"),
+            0.0,
+            5.0,
+            "body",
+        ),
+        &[jump],
+    );
+    body.group_ids = vec!["figure".into()];
+    arm.group_ids = vec!["figure".into()];
+    let scene = [scene_frame(), body, arm];
+    let now = scene_motion(scene.iter(), |_| true, 0.0);
+    assert_matrix(now["body"].matrix, shifted(0.0, -50.0), "the body jumps");
+    assert_matrix(
+        now["arm"].matrix,
+        shifted(0.0, -50.0),
+        "and the arm with it, not twice as far",
+    );
+
+    // A hidden group is hidden, every member of it, and its acts are aimed as one.
+    let gone = Act {
+        seen: Some(false),
+        ..Act::new(0.0)
+    };
+    let scene = [
+        scene_frame(),
+        part("a", 100.0, &[gone]),
+        part("b", 300.0, &[gone]),
+    ];
+    let now = scene_motion(scene.iter(), |_| true, 0.0);
+    assert!(now["a"].hidden && now["b"].hidden);
+    let mut engine = engine_with_scene(vec![
+        scene_frame(),
+        part("a", 100.0, &[act]),
+        part("b", 300.0, &[act]),
+    ]);
+    engine.select(vec!["a".into(), "b".into()]);
+    // Pointed straight up from the middle, (230, 130): the group's tip — one of the four
+    // corners of its box, each as far from the middle as the others — is straight above
+    // the middle, and the middle has not moved.
+    assert!(engine.aim_act_at(0, 230.0, 0.0));
+    let scene = engine.get_scene();
+    let now = scene_motion(scene.iter(), |_| true, 0.0);
+    assert_at(
+        put(now["a"].matrix, [230.0, 130.0]),
+        [230.0, 130.0],
+        "aimed about the middle of the group",
+    );
+    let far = 130f64.hypot(30.0);
+    let above = [
+        [100.0, 100.0],
+        [360.0, 100.0],
+        [360.0, 160.0],
+        [100.0, 160.0],
+    ]
+    .into_iter()
+    .map(|corner| put(now["a"].matrix, corner))
+    .any(|at| (at[0] - 230.0).abs() < 1e-6 && (at[1] - (130.0 - far)).abs() < 1e-6);
+    assert!(above, "a corner of the group is straight above its middle");
+    assert_matrix(now["b"].matrix, now["a"].matrix, "b with it");
+}
+
+/// A body from (200, 250) to (300, 350) and an arm from its shoulder, (300, 300), level
+/// to (400, 300), that lifts its hand: 60 degrees up and 10 to the right, at once.
+fn figure_that_lifts_its_arm() -> Vec<DrawElement> {
+    let lift = Act {
+        over: Some(0.0),
+        turn: Some(-60.0),
+        dx: Some(10.0),
+        ..Act::new(0.0)
+    };
+    vec![
+        scene_frame(),
+        inside(filled(box_at(200.0, 250.0, 100.0, 100.0)), "body"),
+        acting(
+            pinned(
+                inside(limb(300.0, 300.0, 100.0, 5), "arm"),
+                0.0,
+                0.0,
+                "body",
+            ),
+            &[lift],
+        ),
+    ]
+}
+
+/// Where the far end of the arm is in its pose.
+fn posed_hand(engine: &DrawEngine) -> [f64; 2] {
+    let scene = engine.get_scene();
+    let now = scene_motion(scene.iter(), |_| true, 0.0);
+    let arm = element_of(engine, "arm");
+    let joint = joint_in_world(&arm).expect("a joint");
+    put(now["arm"].matrix, tip_in_world(&arm, joint))
+}
+
+#[test]
+fn a_flipped_figure_does_the_mirror_image_of_what_it_did() {
+    let mut engine = engine_with_scene(figure_that_lifts_its_arm());
+    let up = 100.0 * 60f64.to_radians().sin();
+    assert_about(
+        posed_hand(&engine),
+        [360.0, 300.0 - up],
+        "as drawn: the hand is up and to the right of the shoulder",
+    );
+    engine.select(vec!["body".into(), "arm".into()]);
+    engine.drain_events();
+    let before = drawing(&engine);
+
+    // Side to side, across the middle of the two, x = 300: the shoulder stays, the arm
+    // reaches left — and lifts, up and to the left.
+    engine.flip_selection(FlipAxis::Horizontal);
+    assert_eq!(
+        acts_of(&engine, "arm"),
+        vec![Act {
+            over: Some(0.0),
+            turn: Some(60.0),
+            dx: Some(-10.0),
+            ..Act::new(0.0)
+        }],
+        "the turn the other way round, the shift to the other side"
+    );
+    assert_about(
+        posed_hand(&engine),
+        [240.0, 300.0 - up],
+        "the mirror image of the pose: the hand is still above the shoulder",
+    );
+    engine.undo();
+    assert_eq!(drawing(&engine), before, "in the same step as the flip");
+    engine.redo();
+    engine.flip_selection(FlipAxis::Horizontal);
+    assert_eq!(drawing(&engine), before, "and twice is as it was");
+
+    // Top to bottom, across y = 300: the arm lifts DOWN, which is the mirror of up, and
+    // a shift to the right stays to the right.
+    engine.flip_selection(FlipAxis::Vertical);
+    assert_eq!(
+        acts_of(&engine, "arm")[0],
+        Act {
+            over: Some(0.0),
+            turn: Some(60.0),
+            dx: Some(10.0),
+            ..Act::new(0.0)
+        }
+    );
+    assert_about(posed_hand(&engine), [360.0, 300.0 + up], "upside down");
+}
+
+#[test]
+fn what_a_thing_does_is_turned_over_with_it_when_a_resize_turns_it_over() {
+    let does = Act {
+        over: Some(0.0),
+        turn: Some(30.0),
+        dx: Some(5.0),
+        dy: Some(7.0),
+        ..Act::new(0.0)
+    };
+    let mirrored = |turn: f64, dx: f64, dy: f64| Act {
+        turn: Some(turn),
+        dx: Some(dx),
+        dy: Some(dy),
+        ..does
+    };
+    // One box, its right side dragged through its left in three moves: mirrored side to
+    // side once, however many moves it took.
+    let arm = acting(inside(box_at(100.0, 100.0, 200.0, 60.0), "arm"), &[does]);
+    let mut engine = engine_with_scene(vec![scene_frame(), arm]);
+    engine.set_tool(DrawTool::Select);
+    engine.select(vec!["arm".into()]);
+    let east = handle_of(&element_of(&engine, "arm"), HandleKind::E);
+    drag_by(&mut engine, east, -300.0, 0.0, 3);
+    assert_eq!(element_of(&engine, "arm").width, -100.0, "turned over");
+    assert_eq!(
+        acts_of(&engine, "arm"),
+        vec![mirrored(-30.0, -5.0, 7.0)],
+        "its turn and its shift across, mirrored; its shift down is not"
+    );
+    engine.undo();
+    assert_eq!(acts_of(&engine, "arm"), vec![does], "one step");
+    // Not turned over: nothing of what it does changes.
+    let east = handle_of(&element_of(&engine, "arm"), HandleKind::E);
+    drag_by(&mut engine, east, 100.0, 0.0, 4);
+    assert_eq!(acts_of(&engine, "arm"), vec![does], "only made wider");
+
+    // A stroke, by its corner through the corner opposite in five moves: over both
+    // ways, which is half a turn — the turn stands, the shift is the other way.
+    let mut stroke = zigzag("arm", 100.0, 300.0);
+    stroke.acts = Some(vec![does]);
+    let mut engine = engine_with_scene(vec![scene_frame(), stroke]);
+    engine.set_tool(DrawTool::Select);
+    engine.select(vec!["arm".into()]);
+    let corner = handle_of(&element_of(&engine, "arm"), HandleKind::Se);
+    drag_by(&mut engine, corner, -500.0, -150.0, 5);
+    assert_eq!(
+        acts_of(&engine, "arm"),
+        vec![mirrored(30.0, -5.0, -7.0)],
+        "over both ways"
+    );
+
+    // A selection of two, by its frame's corner (8 px out of (500, 220)) through the
+    // left side and no further up: side to side only, both of them.
+    let boxed = acting(inside(box_at(100.0, 100.0, 100.0, 50.0), "box"), &[does]);
+    let mut stroke = zigzag("arm", 300.0, 200.0);
+    stroke.acts = Some(vec![does]);
+    let mut engine = engine_with_scene(vec![scene_frame(), boxed, stroke]);
+    engine.set_tool(DrawTool::Select);
+    engine.select(vec!["box".into(), "arm".into()]);
+    drag_by(&mut engine, Point { x: 508.0, y: 228.0 }, -800.0, 0.0, 4);
+    for id in ["box", "arm"] {
+        assert_eq!(
+            acts_of(&engine, id),
+            vec![mirrored(-30.0, -5.0, 7.0)],
+            "{id}: the selection turned over side to side"
+        );
+    }
+
+    // In its own box: a thing standing on end, mirrored along its own length, has its
+    // shift mirrored along that — which on the board is up and down.
+    assert_eq!(
+        draw_engine::acts_turned_over(&[does], true, false, std::f64::consts::FRAC_PI_2)
+            .into_iter()
+            .map(|act| (act.turn(), act.dx().round(), act.dy().round()))
+            .collect::<Vec<_>>(),
+        vec![(-30.0, 5.0, -7.0)]
+    );
+    assert_eq!(
+        draw_engine::acts_turned_over(&[does], false, false, 1.0),
+        vec![does],
+        "not turned over at all"
+    );
+}
+
+#[test]
+fn a_thing_in_no_scene_is_shown_in_the_pose_of_its_act() {
+    let mut loose_box = acting(crate_box(), &[turn_at(0.0, 90.0)]);
+    loose_box.id = "box".into();
+    assert_eq!(loose_box.frame_id, None, "in no scene");
+    let mut engine = engine_with_scene(vec![scene_frame(), loose_box]);
+    engine.select(vec!["box".into()]);
+    engine.drain_events();
+    let before = engine.export_json();
+
+    engine.preview_act(Some(0), None);
+    let pose = engine.motions_now();
+    assert_matrix(
+        pose.get("box").expect("it is shown in its pose").matrix,
+        turned_about(CENTRE, 90.0),
+        "the act, done",
+    );
+    // A value being tried, and a thing hidden.
+    let tried = ActPatch {
+        turn: Some(-45.0),
+        ..ActPatch::default()
+    };
+    engine.preview_act(Some(0), Some(tried));
+    assert_matrix(
+        engine.motions_now()["box"].matrix,
+        turned_about(CENTRE, -45.0),
+        "a draft",
+    );
+    let hidden = ActPatch {
+        seen: Some(false),
+        ..ActPatch::default()
+    };
+    engine.preview_act(Some(0), Some(hidden));
+    assert!(engine.motions_now()["box"].hidden, "hidden, in the pose");
+    engine.preview_act(None, None);
+    assert!(engine.motions_now().is_empty());
+    assert_eq!(engine.export_json(), before, "a way of looking");
+
+    // It is still never played: a show is of scenes.
+    engine.set_playback(FRAME, 5_000.0);
+    assert!(!engine.motions_now().contains_key("box"));
+}
+
+#[test]
+fn a_thing_is_picked_up_where_its_pose_shows_it() {
+    // The upper arm hangs straight down in its pose: the forearm, level from (400, 300)
+    // to (500, 300) as drawn, is shown from (300, 400) down to (300, 500).
+    let mut scene = two_part_arm();
+    scene[1] = acting(scene[1].clone(), &[turn_at(0.0, 90.0)]);
+    let mut engine = engine_with_scene(scene);
+    engine.set_tool(DrawTool::Select);
+    engine.select(vec!["upper".into()]);
+    let hit = |engine: &DrawEngine, x: f64, y: f64| engine.hit_test(x, y, 6.0).map(|hit| hit.id);
+
+    assert_eq!(
+        hit(&engine, 450.0, 300.0).as_deref(),
+        Some("fore"),
+        "at rest"
+    );
+    assert_eq!(hit(&engine, 300.0, 450.0), None, "at rest: nothing there");
+    engine.preview_act(Some(0), None);
+    assert_eq!(
+        hit(&engine, 300.0, 450.0).as_deref(),
+        Some("fore"),
+        "in the pose: where it is shown"
+    );
+    assert_eq!(
+        hit(&engine, 450.0, 300.0),
+        None,
+        "and not where it was drawn, where nothing is shown"
+    );
+    assert_eq!(hit(&engine, 300.0, 350.0).as_deref(), Some("upper"));
+
+    // A click there selects it, and the pose is let go: it is where it was drawn again,
+    // selected.
+    engine.begin_pointer(300.0, 450.0, false, false);
+    engine.end_pointer();
+    assert_eq!(engine.get_selection(), vec!["fore".to_string()]);
+    assert_eq!(engine.previewed_act(), None, "the press let the pose go");
+    assert!(engine.motions_now().is_empty());
+
+    // A click on bare paper while a pose is shown — where the forearm was drawn, and is
+    // not shown — selects nothing.
+    engine.select(vec!["upper".into()]);
+    engine.preview_act(Some(0), None);
+    engine.begin_pointer(450.0, 300.0, false, false);
+    engine.end_pointer();
+    assert_eq!(engine.get_selection(), Vec::<String>::new());
+    assert_eq!(engine.previewed_act(), None);
+
+    // A press on the very thing that is selected changes no selection, and lets the
+    // pose go all the same: the board is the drawing again.
+    engine.select(vec!["upper".into()]);
+    engine.preview_act(Some(0), None);
+    engine.begin_pointer(300.0, 350.0, false, false);
+    assert_eq!(
+        engine.previewed_act(),
+        None,
+        "any press lets the pose go, and at the press: nothing is dragged in a pose"
+    );
+    engine.end_pointer();
+    assert_eq!(engine.get_selection(), vec!["upper".to_string()]);
+
+    // A thing hidden in the pose is not there to be picked up.
+    engine.select(vec!["upper".into()]);
+    engine.set_act(
+        0,
+        ActPatch {
+            turn: Some(0.0),
+            seen: Some(false),
+            ..ActPatch::default()
+        },
+    );
+    engine.preview_act(Some(0), None);
+    assert_eq!(hit(&engine, 350.0, 300.0), None, "hidden");
+    assert_eq!(
+        hit(&engine, 450.0, 300.0).as_deref(),
+        Some("fore"),
+        "what is pinned to it is shown, and is there"
+    );
+}
+
+#[test]
+fn a_show_has_no_selection_drawn_over_it() {
+    let mut scene = two_part_arm();
+    scene[1] = acting(scene[1].clone(), &[turn_at(0.0, 90.0)]);
+    scene.push(inside(box_at(600.0, 100.0, 80.0, 60.0), "box"));
+    // A line of two points from (100, 100) to (300, 100): it is edited by its points.
+    scene.push(level_line());
+    let mut engine = engine_with_scene(scene);
+    engine.set_tool(DrawTool::Select);
+    let chrome = |engine: &DrawEngine| {
+        let view = engine.paint_view();
+        (
+            view.selected.len(),
+            view.group_box.is_some(),
+            view.linear_handles.len(),
+            view.radius_handles.len(),
+        )
+    };
+
+    engine.select(vec!["upper".into(), "fore".into(), "box".into()]);
+    assert_eq!(
+        chrome(&engine),
+        (3, true, 0, 0),
+        "at rest: traced and framed"
+    );
+    engine.set_playback(FRAME, 5_000.0);
+    assert_eq!(
+        chrome(&engine),
+        (0, false, 0, 0),
+        "played: no second figure traced where the first one rests"
+    );
+    assert_eq!(engine.get_selection().len(), 3, "the selection stands");
+    engine.clear_playback();
+    assert_eq!(chrome(&engine), (3, true, 0, 0), "the show let go: back");
+
+    // One thing: its frame, its point handles, its corner handles.
+    engine.select(vec!["arm".into()]);
+    let at_rest = chrome(&engine);
+    assert_eq!(at_rest.0, 1, "a line");
+    assert!(at_rest.2 >= 2, "and its points: {at_rest:?}");
+    engine.set_playback(FRAME, 5_000.0);
+    assert_eq!(chrome(&engine), (0, false, 0, 0));
+    engine.clear_playback();
+    engine.select(vec!["box".into()]);
+    assert_eq!(chrome(&engine).3, 4, "a box's corners");
+    engine.set_playback(FRAME, 5_000.0);
+    assert_eq!(chrome(&engine), (0, false, 0, 0));
+}
+
+#[test]
+fn what_a_selected_joint_is_pinned_to_is_handed_to_the_painter_to_outline() {
+    let held = |engine: &DrawEngine| -> Vec<String> {
+        engine
+            .paint_view()
+            .pinned_to
+            .iter()
+            .map(|element| element.id.clone())
+            .collect()
+    };
+    let mut engine = engine_with_scene(two_part_arm());
+    assert!(held(&engine).is_empty(), "nothing selected");
+    engine.select(vec!["upper".into()]);
+    assert!(held(&engine).is_empty(), "pinned to nothing");
+    engine.select(vec!["fore".into()]);
+    assert_eq!(held(&engine), ["upper"], "the thing its joint names");
+    engine.select(vec!["upper".into(), "fore".into()]);
+    assert!(
+        held(&engine).is_empty(),
+        "what holds it is selected with it: it is traced as selected already"
+    );
+
+    // Not in an export, not in a show, and not once what held it is gone.
+    engine.select(vec!["fore".into()]);
+    let drawing = engine.get_scene();
+    let all: Vec<&DrawElement> = drawing.iter().collect();
+    let frame = engine.export_frame(&ExportOptions::default());
+    assert!(engine.export_view_of(&frame, &all).pinned_to.is_empty());
+    engine.set_playback(FRAME, 5_000.0);
+    assert!(held(&engine).is_empty(), "a show has no editor over it");
+    engine.clear_playback();
+    assert_eq!(held(&engine), ["upper"]);
+    engine.select(vec!["upper".into()]);
+    engine.delete_selection();
+    engine.select(vec!["fore".into()]);
+    assert!(held(&engine).is_empty(), "its pin gone");
+
+    // Two things pinned to one: it is outlined once.
+    let mut scene = two_part_arm();
+    scene.push(pinned(
+        inside(box_at(390.0, 290.0, 20.0, 20.0), "band"),
+        10.0,
+        10.0,
+        "upper",
+    ));
+    let mut engine = engine_with_scene(scene);
+    engine.select(vec!["fore".into(), "band".into()]);
+    assert_eq!(held(&engine), ["upper"]);
+}
+
+#[test]
+fn a_preset_that_is_a_way_of_moving_leaves_what_the_thing_does_once() {
+    let mut scene = two_part_arm();
+    scene[2] = acting(scene[2].clone(), &[rising(0.0, -47.0)]);
+    scene[2].acts_every = Some(3000.0);
+    let mut engine = engine_with_scene(scene);
+    engine.select(vec!["fore".into()]);
+    engine.drain_events();
+    let before = drawing(&engine);
+
+    // The motions said and the acts left: a wag on an arm that points.
+    let wag = [Motion::new(MotionKind::Swing)];
+    engine.set_animation_trailing(Some(&wag), None, None, Some(120.0));
+    let fore = element_of(&engine, "fore");
+    assert_eq!(fore.motion, Some(wag.to_vec()));
+    assert_eq!(fore.acts, Some(vec![rising(0.0, -47.0)]), "it still points");
+    assert_eq!(fore.acts_every, Some(3000.0), "as often as it did");
+    assert_eq!(fore.joint.expect("a joint").loose, Some(120.0));
+    engine.undo();
+    assert_eq!(drawing(&engine), before, "one step");
+    engine.redo();
+
+    // The acts said and the motions left: a nod on a head that sways.
+    let nod = [rising(0.0, 12.0), Act::new(600.0)];
+    engine.set_animation_trailing(None, Some(&nod), Some(2400.0), None);
+    let fore = element_of(&engine, "fore");
+    assert_eq!(fore.motion, Some(wag.to_vec()), "it still wags");
+    assert_eq!(fore.acts, Some(nod.to_vec()));
+    assert_eq!(fore.acts_every, Some(2400.0));
+
+    // Both said, as nothing: still.
+    engine.set_animation_trailing(Some(&[]), Some(&[]), None, Some(0.0));
+    let fore = element_of(&engine, "fore");
+    assert_eq!(
+        (fore.motion, fore.acts, fore.acts_every),
+        (None, None, None)
+    );
+    // And neither said changes neither.
+    let before = drawing(&engine);
+    engine.set_animation_trailing(None, None, Some(900.0), None);
+    assert_eq!(drawing(&engine), before);
+}
+
+#[test]
+fn an_arm_begun_inside_a_body_drawn_by_hand_is_pinned_to_the_body() {
+    // The body is a loop with no colour, 50 round (400, 300); the arm starts in the
+    // middle of it and goes out to the right, through its line at (450, 300).
+    let mut arm = inside(limb(400.0, 300.0, 200.0, 21), "arm");
+    arm.stroke_width = 2.0;
+    let scene = vec![scene_frame(), ring("body", 400.0, 300.0, None), arm];
+    let mut engine = engine_with_scene(scene);
+    engine.select(vec!["arm".into()]);
+    // "Where it leaves the body": on the arm's own line, so it is cut there — and the
+    // piece left inside the body, whose end touches nothing but the body's inside, is
+    // the root, pinned to the body.
+    assert_eq!(engine.set_joint_at(450.0, 300.0), JointPlaced::Cut);
+    let root = element_of(&engine, "arm");
+    assert_eq!(world_points(&root).first(), Some(&[400.0, 300.0]));
+    assert_eq!(world_points(&root).last(), Some(&[450.0, 300.0]));
+    assert_eq!(
+        root.joint.as_ref().expect("a joint").to.as_deref(),
+        Some("body"),
+        "the stub in the body goes with the body"
+    );
+    let far = pieces_but(&engine, &["arm", "body"]).remove(0);
+    assert_eq!(
+        far.joint.as_ref().expect("a joint").to.as_deref(),
+        Some("arm")
+    );
+    // The body bobs: the stub and the arm go with it.
+    engine.select(vec!["body".into()]);
+    engine.set_motion_at(0, Some(MotionKind::Bob), None, None, None, None);
+    let scene = engine.get_scene();
+    let now = scene_motion(scene.iter(), |_| true, 350.0);
+    for id in ["body", "arm", far.id.as_str()] {
+        assert_matrix(now[id].matrix, shifted(0.0, -6.0), id);
+    }
+
+    // The shoulder itself, clicked on the arm's end in the middle of the body: on that
+    // end, and the body's.
+    let mut arm = inside(limb(400.0, 300.0, 200.0, 21), "arm");
+    arm.stroke_width = 2.0;
+    let scene = vec![scene_frame(), ring("body", 400.0, 300.0, None), arm];
+    let mut engine = engine_with_scene(scene);
+    engine.select(vec!["arm".into()]);
+    assert_eq!(engine.set_joint_at(402.0, 301.0), JointPlaced::End);
+    assert_eq!(
+        joint_of(&engine, "arm").expect("a joint").to.as_deref(),
+        Some("body")
+    );
+}
+
+#[test]
+fn however_a_stroke_is_cut_every_piece_is_pinned_to_the_piece_its_joint_is_on() {
+    // A level stroke of 201 samples from (100, 300) to (900, 300), cut 36 times at places
+    // drawn from a seed: any piece, anywhere along it, in any order — not only outwards.
+    for seed in [1_u32, 7, 2026] {
+        let mut draws = Draws(seed);
+        let mut engine = engine_with_scene(vec![
+            scene_frame(),
+            inside(limb(100.0, 300.0, 800.0, 201), "arm"),
+        ]);
+        let mut cuts = 0;
+        for _ in 0..400 {
+            if cuts == 36 {
+                break;
+            }
+            let pieces = pieces_but(&engine, &[]);
+            let piece =
+                &pieces[((draws.next() * pieces.len() as f64) as usize).min(pieces.len() - 1)];
+            let points = world_points(piece);
+            let (from, to) = (points[0][0], points[points.len() - 1][0]);
+            engine.select(vec![piece.id.clone()]);
+            let at = draws.between(from.min(to), from.max(to));
+            let cut = if cuts == 0 {
+                engine.set_joint_at(at, 300.0) == JointPlaced::Cut
+            } else {
+                engine.cut_joint_at(at, 300.0)
+            };
+            cuts += usize::from(cut);
+        }
+        assert_eq!(cuts, 36, "seed {seed}: thirty-six cuts were made");
+        let pieces = pieces_but(&engine, &[]);
+        assert_eq!(pieces.len(), 37, "seed {seed}");
+        let mut roots = 0;
+        for piece in &pieces {
+            let joint = joint_in_world(piece).expect("every piece has a joint");
+            let own = world_points(piece);
+            let on = |points: &[[f64; 2]]| {
+                points
+                    .iter()
+                    .any(|end| (end[0] - joint[0]).abs() < 1e-6 && (end[1] - joint[1]).abs() < 1e-6)
+            };
+            let ends = |points: &[[f64; 2]]| [points[0], points[points.len() - 1]];
+            assert!(
+                on(&ends(&own)),
+                "seed {seed}: a piece's joint is on one of its own ends"
+            );
+            let Some(to) = piece.joint.as_ref().and_then(|joint| joint.to.clone()) else {
+                roots += 1;
+                continue;
+            };
+            let parent = pieces
+                .iter()
+                .find(|other| other.id == to)
+                .expect("pinned to a piece");
+            assert!(
+                on(&ends(&world_points(parent))),
+                "seed {seed}: {} is pinned to {} at {joint:?}, which is not an end of it",
+                piece.id,
+                parent.id
+            );
+        }
+        assert_eq!(
+            roots, 1,
+            "seed {seed}: one root, and every other piece hangs from it"
+        );
+        // And turned at any one joint, the whole of what hangs from it goes with it: the
+        // far end of the stroke is where a quarter turn about that joint puts it.
+        let turning = &pieces[pieces.len() / 2];
+        let joint = joint_in_world(turning).expect("a joint");
+        engine.select(vec![turning.id.clone()]);
+        assert_eq!(engine.add_act(), Some(0));
+        engine.set_act(
+            0,
+            ActPatch {
+                over: Some(0.0),
+                turn: Some(90.0),
+                ..ActPatch::default()
+            },
+        );
+        let scene = engine.get_scene();
+        let now = scene_motion(scene.iter(), |_| true, 0.0);
+        // Every piece is either carried by the turn — with exactly its matrix — or still.
+        let turned = turned_about(joint, 90.0);
+        let mut carried = 0;
+        for piece in &pieces {
+            if let Some(moved) = now.get(&piece.id) {
+                assert_matrix(moved.matrix, turned, format!("seed {seed}: {}", piece.id));
+                carried += 1;
+            }
+        }
+        assert!(carried >= 1, "seed {seed}: the piece itself turns");
+        // Whatever is carried is one unbroken run of the stroke from the joint outwards (as
+        // far as a chain is followed: sixteen pieces, `MAX_CHAIN`).
+        let mut spans: Vec<(f64, f64)> = pieces
+            .iter()
+            .filter(|piece| now.contains_key(&piece.id))
+            .map(|piece| {
+                let points = world_points(piece);
+                let (a, b) = (points[0][0], points[points.len() - 1][0]);
+                (a.min(b), a.max(b))
+            })
+            .collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for pair in spans.windows(2) {
+            assert_near(
+                pair[0].1,
+                pair[1].0,
+                format!("seed {seed}: no gap in what turns"),
+            );
+        }
+        let (first, last) = (spans[0].0, spans[spans.len() - 1].1);
+        assert!(
+            (first - joint[0]).abs() < 1e-6 || (last - joint[0]).abs() < 1e-6,
+            "seed {seed}: and begins at the joint it turns about"
+        );
+    }
 }

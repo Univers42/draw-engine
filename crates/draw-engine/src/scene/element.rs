@@ -534,6 +534,12 @@ pub struct DrawElement {
     /// Milliseconds after which its acts start over. `None`: they happen once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acts_every: Option<f64>,
+    /// What a freehand stroke cut in two at a joint keeps of the stroke it was
+    /// (`scene/rig.rs` › `Cut`): the samples past each cut end, in its own coordinates, so
+    /// its ink at the cut is the ink the whole stroke had there. `None` on every stroke
+    /// that was never cut, and on everything that is not a stroke.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<crate::scene::rig::Cut>,
     /// The image itself, as a `data:` URL.
     ///
     /// Carried on the element rather than keyed into a separate file store, which is
@@ -623,11 +629,11 @@ impl DrawElement {
         next.base_height = self.base_height.map(|height| height * by);
         next.corner_radius = self.corner_radius.map(|radius| radius * by);
         next.size_scale = self.size_scale.map(|scale| scale * by);
-        // Where it turns about is a place in its own coordinates, as its points are.
-        if let Some(joint) = next.joint.as_mut() {
-            joint.x *= by;
-            joint.y *= by;
-        }
+        // Where it turns about is a place in its own coordinates, as its points are — and
+        // so are the samples past its cut ends.
+        crate::scene::rig::Places::of(self)
+            .mapped(|[x, y]| [x * by, y * by])
+            .put_on(&mut next);
         if let Some(points) = next.points.as_mut() {
             for point in points.iter_mut() {
                 point[0] *= by;
@@ -757,6 +763,7 @@ pub fn create_element(
         joint: None,
         acts: None,
         acts_every: None,
+        cut: None,
         data_url: None,
         embed_url: None,
         locked: None,

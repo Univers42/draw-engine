@@ -3,6 +3,7 @@ use crate::engine::{DrawEngine, Interaction};
 use crate::interaction::constrain_to_angle;
 use crate::interaction::{linear_from_drag, rect_from_drag, snap_move};
 use crate::scene::binding::{anchor, anchor_for_drop, set_anchor, Anchor, End, EndDrop};
+use crate::scene::rig::Places;
 use crate::scene::{scene_bounds, DrawElement, DrawElementType};
 use crate::selection::{
     elements_in_marquee_among, resize_element_within, rotate_element, HandleKind,
@@ -261,11 +262,13 @@ impl DrawEngine {
                 ratio,
                 origin,
                 ref origin_points,
+                ref origin_places,
                 grab,
                 ref label_font,
                 sticky,
             } => {
                 let points = origin_points.clone();
+                let places = origin_places.clone();
                 let at = self.resize_pointer(sx, sy, grab);
                 self.move_resize(
                     id,
@@ -277,6 +280,7 @@ impl DrawEngine {
                         ratio,
                         origin,
                         origin_points: points.as_deref(),
+                        origin_places: &places,
                         label_font: label_font.as_ref(),
                         sticky,
                     },
@@ -900,6 +904,7 @@ impl DrawEngine {
                 height: single.height,
             },
             origin_points: single.points.clone(),
+            origin_places: Places::of(single),
             label_font: self
                 .live_label(single)
                 .filter(|label| label.kind == DrawElementType::Text)
@@ -965,6 +970,7 @@ impl DrawEngine {
                 ratio: start.ratio,
                 origin: start.origin,
                 origin_points: start.origin_points.as_deref(),
+                origin_places: &start.origin_places,
                 label_font: start.label_font.as_ref(),
                 sticky: start.sticky,
             },
@@ -1002,11 +1008,99 @@ impl DrawEngine {
         invert_snap: bool,
         drag: ResizeDrag<'_>,
     ) {
+        let (origin, origin_points, places) = (drag.origin, drag.origin_points, drag.origin_places);
+        self.resize_geometry(id, world, square, invert_snap, drag);
+        self.carry_resized(id, &origin, origin_points, places);
+    }
+
+    /// Takes the joint of `id`, and the samples past its cut ends, where the resize has
+    /// taken the rest of it: from `places`, as they were when the drag began.
+    ///
+    /// A path's are places among its points and are scaled as its points were, from its
+    /// first point — through to the other side when the drag has turned it over. A
+    /// shape's are places in its box and keep their share of it; a shape turned over is
+    /// mirrored by the sign of its extent, and its joint with it
+    /// (`scene/motion.rs` › `element_matrix`).
+    ///
+    /// Its acts are turned over with it (`scene/rig.rs` › `Places::turned_over`): from
+    /// what they were when the drag began, as everything here is.
+    ///
+    /// Read off what the resize left, whichever kind of resize it was — a text's, a
+    /// note's, a shape's — so there is one place this is done.
+    fn carry_resized(
+        &mut self,
+        id: &str,
+        origin: &crate::selection::Geometry,
+        origin_points: Option<&[[f64; 2]]>,
+        places: &Places,
+    ) {
+        if places.is_empty() {
+            return;
+        }
+        let Some(mut element) = self.scene.get(id).cloned() else {
+            return;
+        };
+        // How many times over `axis` of the ring has been scaled: read off the point that
+        // was furthest out on it. A ring with no extent that way was not scaled.
+        let ring_scale = |was: &[[f64; 2]], now: &[[f64; 2]], axis: usize| {
+            was.iter()
+                .zip(now)
+                .max_by(|a, b| a.0[axis].abs().total_cmp(&b.0[axis].abs()))
+                .filter(|(was, _)| was[axis].abs() > f64::EPSILON)
+                .map_or(1.0, |(was, now)| now[axis] / was[axis])
+        };
+        let box_scale = |was: f64, now: f64| {
+            if was.abs() > f64::EPSILON {
+                now.abs() / was.abs()
+            } else {
+                1.0
+            }
+        };
+        let ring = origin_points
+            .zip(element.points.as_deref())
+            .filter(|(was, now)| {
+                crate::scene::is_point_based(&element) && !was.is_empty() && was.len() == now.len()
+            });
+        let (sx, sy) = match ring {
+            Some((was, now)) => (ring_scale(was, now, 0), ring_scale(was, now, 1)),
+            None => (
+                box_scale(origin.width, element.width),
+                box_scale(origin.height, element.height),
+            ),
+        };
+        // Turned over — a path by its points, a shape by the sign of its extent — what it
+        // does is mirrored with it, in its own box: along the axes it is turned to.
+        let (by_x, by_y) = match ring {
+            Some(_) => (sx < 0.0, sy < 0.0),
+            None => (
+                (origin.width < 0.0) != (element.width < 0.0),
+                (origin.height < 0.0) != (element.height < 0.0),
+            ),
+        };
+        let carried =
+            places
+                .mapped(|[x, y]| [x * sx, y * sy])
+                .turned_over(by_x, by_y, element.angle);
+        if Places::of(&element) != carried {
+            carried.put_on(&mut element);
+            self.scene.put(element);
+        }
+    }
+
+    fn resize_geometry(
+        &mut self,
+        id: &str,
+        world: Point,
+        square: bool,
+        invert_snap: bool,
+        drag: ResizeDrag<'_>,
+    ) {
         let ResizeDrag {
             handle,
             ratio,
             origin,
             origin_points,
+            origin_places: _,
             label_font,
             sticky,
         } = drag;
@@ -1430,6 +1524,7 @@ pub(super) struct ResizeStart {
     pub(super) ratio: Option<f64>,
     pub(super) origin: crate::selection::Geometry,
     pub(super) origin_points: Option<Vec<[f64; 2]>>,
+    pub(super) origin_places: Places,
     pub(super) label_font: Option<(String, Option<f64>)>,
     pub(super) sticky: Option<crate::scene::sticky::StickyOrigin>,
 }
@@ -1444,6 +1539,7 @@ struct ResizeDrag<'a> {
     ratio: Option<f64>,
     origin: crate::selection::Geometry,
     origin_points: Option<&'a [[f64; 2]]>,
+    origin_places: &'a Places,
     label_font: Option<&'a (String, Option<f64>)>,
     sticky: Option<crate::scene::sticky::StickyOrigin>,
 }

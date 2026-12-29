@@ -6,6 +6,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{CanvasRenderingContext2d, Path2d};
 
 use crate::engine::{PaintView, Painter};
+use crate::freehand::Beyond;
 use crate::interaction::Axis;
 use crate::render::arrowheads::{
     arrowhead_shapes, curve_path_ops, ArrowheadPrimitive, FillRole, Position,
@@ -1017,8 +1018,10 @@ struct Layers {
     /// When it has not, and nothing has changed, the canvas already shows the right
     /// picture and the frame can be skipped entirely.
     overlay_drawn: bool,
-    /// While a gesture runs: what sits above the live elements, cached like `front`,
-    /// which then holds what sits below them. Made the first time it is needed.
+    /// While a gesture runs or a show is on: what sits above the live elements, cached
+    /// like `front`, which then holds what sits below them. Made the first time it is
+    /// needed, and let go when nothing is live any more: it is a second canvas the size
+    /// of the first, and a board at rest has no use for it.
     above: Option<(web_sys::HtmlCanvasElement, CanvasRenderingContext2d)>,
     above_painted: Option<(crate::render::scroll::LayerKey, crate::camera::Camera)>,
     /// What `front` holds in terms of the scene, for bringing it up to date by painting
@@ -1040,6 +1043,22 @@ thread_local! {
     /// built once per piece of geometry and stroked with a single canvas call
     /// thereafter, so a hit here is the difference between one call and thousands.
     static PATH_COUNTS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+    /// Elements actually painted, ever: every call that put one on a canvas — into a
+    /// kept layer, straight onto the board, as an onion ghost, in an export.
+    ///
+    /// Beside `PLAN_COUNTS` because that one cannot say it. A frame that kept both its
+    /// layers and a frame that kept them and drew two thousand live elements between
+    /// them are both a `reuse`; and the count of what a frame was *handed*
+    /// (`elementsRendered`) is the same whether it painted all of it or none.
+    static PAINTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many elements have been painted since the page loaded, on any canvas.
+///
+/// A running total, read and never reset: the difference across a frame is what that
+/// frame painted, which is how it is used (`wasm/mod.rs` › `paint_frame`).
+pub fn elements_painted() -> u64 {
+    PAINTED.with(std::cell::Cell::get)
 }
 
 fn count_path_lookup(hit: bool) {
@@ -1069,6 +1088,20 @@ pub fn path_cache_len() -> usize {
     PATHS.with(|cache| cache.borrow().len())
 }
 
+/// How many offscreen canvases the painter is holding, each the size of the board: none
+/// before the first frame, one at rest, two while a gesture or a show has something
+/// over what is live.
+///
+/// The second is let go when nothing is live any more, and nothing else would say
+/// whether it was: a canvas kept for no reason paints the same picture as one let go.
+pub fn kept_layers() -> usize {
+    LAYERS.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map_or(0, |layers| 1 + usize::from(layers.above.is_some()))
+    })
+}
+
 /// Forgets the static layer, so the next frame redraws the scene instead of reusing it.
 ///
 /// For changes to the picture that the layer's key cannot see. The key is the scene
@@ -1080,6 +1113,9 @@ fn invalidate_layer() {
         if let Some(layers) = cell.borrow_mut().as_mut() {
             layers.painted = None;
             layers.base = None;
+            // The layer above what is live holds elements too: a picture decoded while
+            // a show is on stayed a placeholder there until something else repainted it.
+            layers.above_painted = None;
         }
     });
 }
@@ -1217,20 +1253,25 @@ fn device_bounds(view: &PaintView, element: &DrawElement) -> crate::scene::geome
     }
 }
 
-/// Marks a layer key with what it holds, so a picture of one part of the scene can never
-/// be taken for a picture of another that happens to share the numbers.
-const BELOW_LIVE: u64 = 0xb3_10e0;
-const ABOVE_LIVE: u64 = 0xab_0e00;
-
-/// Paints a frame while a gesture runs: cached pictures of everything the gesture does
-/// not touch, and only the live elements drawn fresh.
+/// Paints a frame while a gesture runs or a show is on: cached pictures of everything
+/// that stands still, and only what changes drawn fresh.
 ///
-/// Everything below the first live element in stacking order is one cached layer, and
-/// everything above it another; the live elements are drawn between the two, so stacking
-/// order holds. Both layers are keyed on the scene's `static_revision`, which stays put
-/// while only live elements change — so a frame of a drag or a stroke copies two
-/// pictures and draws what moved, where it used to repaint the whole board. Returns
-/// whether both layers had to be drawn from scratch.
+/// Everything below the first live element in stacking order is one cached layer.
+///
+/// - **In a gesture** everything above it that is not live is the other, and the live
+///   elements are drawn between the two. What a gesture holds is one thing or a
+///   selection, next to each other in the stack or not overlapping what lies between.
+/// - **In a show** — a scene played, an act looked at — what is live is anywhere in the
+///   stack, with still things among it that are over one mover and under the next. So
+///   the other layer is everything above the **last** live element, and the whole span
+///   from the first to the last is drawn between the two, in order, still things and
+///   all (`render/scroll.rs` › `live_span`): exactly the stacking a full repaint gives.
+///
+/// Both layers are keyed by `render/scroll.rs` › `kept_key`: on the scene's
+/// `static_revision`, which stays put while only live elements change, and on nothing
+/// that moves from one moment of a show to the next — so a frame of a drag, of a stroke
+/// or of one thing bobbing copies two pictures and draws what moved, where it used to
+/// repaint the whole board. Returns whether both layers had to be drawn from scratch.
 fn paint_live(
     ctx: &CanvasRenderingContext2d,
     layers: &mut Layers,
@@ -1238,25 +1279,23 @@ fn paint_live(
     key: crate::render::scroll::LayerKey,
     device: (u32, u32),
 ) -> bool {
-    use crate::render::scroll::{plan_layer, LayerKey, LayerPlan};
+    use crate::render::scroll::{kept_key, live_span, plan_layer, KeptPart, LayerPlan};
 
-    let split = view
-        .elements
-        .iter()
-        .position(|element| view.live.contains(&element.id))
-        .unwrap_or(view.elements.len());
-    let below = &view.elements[..split];
-    let (live, above): (Vec<&DrawElement>, Vec<&DrawElement>) = view.elements[split..]
-        .iter()
-        .partition(|element| view.live.contains(&element.id));
-
-    let keyed = |part: u64| LayerKey {
-        content: view.static_revision,
-        chrome: key.chrome ^ part,
-        ..key
+    let is_live = |element: &&DrawElement| view.live.contains(&element.id);
+    let (first, end) = live_span(&view.elements, is_live);
+    let below = &view.elements[..first];
+    let (live, above): (Vec<&DrawElement>, Vec<&DrawElement>) = if view.showing {
+        (
+            view.elements[first..end].to_vec(),
+            view.elements[end..].to_vec(),
+        )
+    } else {
+        view.elements[first..]
+            .iter()
+            .partition(|element| view.live.contains(&element.id))
     };
 
-    let below_key = keyed(BELOW_LIVE);
+    let below_key = kept_key(view, KeptPart::Below, below.len());
     let mut drew_below = false;
     if !matches!(
         plan_layer(layers.painted, below_key, view.camera),
@@ -1267,8 +1306,10 @@ fn paint_live(
         layers.painted = Some((below_key, view.camera));
         // Everything but the live elements, when they are the top of the stack: then the
         // whole scene is this picture with them painted over it, which is how the frame
-        // after the gesture gets it.
-        layers.base = above.is_empty().then(|| {
+        // after the gesture gets it. Never after a show: its picture is of a moment, with
+        // what had not begun left out of it, and the board at rest is not that picture
+        // with anything painted over it.
+        layers.base = (above.is_empty() && !view.showing).then(|| {
             (
                 crate::render::append::PictureBase {
                     revision: view.scene_revision,
@@ -1287,7 +1328,7 @@ fn paint_live(
             layers.above_painted = None;
         }
         if let Some((_, above_ctx)) = &layers.above {
-            let above_key = keyed(ABOVE_LIVE);
+            let above_key = kept_key(view, KeptPart::Above, above.len());
             if !matches!(
                 plan_layer(layers.above_painted, above_key, view.camera),
                 LayerPlan::Reuse
@@ -1696,9 +1737,18 @@ impl Painter for CanvasPainter<'_> {
             }
             let layers = slot.as_mut().expect("just built");
 
-            if !view.live.is_empty() {
+            // What a gesture or a show changes at every frame is drawn over kept
+            // pictures of the rest. Not a show under a moving camera: no kept picture
+            // outlives a frame of that, and painting two of them and the span is more
+            // than painting the screen once — which is what the frames below do, as they
+            // did before a show kept anything.
+            if !view.live.is_empty() && !(view.showing && view.in_motion) {
                 return Some(paint_live(ctx, layers, view, key, device));
             }
+            // Nothing above what is live to keep: a second canvas the size of the board
+            // is not held for a board at rest.
+            layers.above = None;
+            layers.above_painted = None;
 
             // While the camera is moving, the last picture moved or scaled to where the
             // camera is now, instead of the whole board painted again — see
@@ -2069,6 +2119,7 @@ fn paint_element(
     element: &DrawElement,
     frame: &PaintView,
 ) {
+    PAINTED.with(|painted| painted.set(painted.get() + 1));
     match element.kind {
         DrawElementType::Line | DrawElementType::Arrow => match frame.linear_label(element) {
             Some(label) => paint_linear_around(ctx, view, element, label, &frame.theme.background),
@@ -2452,6 +2503,9 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
     let detail = DETAIL_SCALE.with(std::cell::Cell::get);
     // The outline is the 100% stroke's, and the canvas scales it (`freehand_outline`).
     let unit = crate::text::layout::unit_of(element);
+    // A stroke cut in two at a joint: its ink at the cut is the whole stroke's
+    // (`freehand::stroke_outline_cut`).
+    let beyond = crate::scene::rig::beyond_of(element);
     // A loop with a colour: the colour first, under the ink, as the oracle paints its two
     // shapes in order (`renderElement.ts@1118751f:496-520`). The fill is a drawable like
     // any shape's (`render/shape.rs`), cached and brushed in the same way.
@@ -2473,25 +2527,43 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
         if traced.len() < 2 {
             return;
         }
-        fill_stroke_fresh(ctx, view, element, &traced, unit, detail);
+        // So far: its far end is where the pen is, not where a cut was.
+        let so_far = Beyond {
+            before: beyond.before,
+            after: &[],
+        };
+        fill_stroke_fresh(ctx, view, element, &traced, so_far, unit, detail);
         return;
     }
     // A stroke its motion has reshaped (`Moved::deformed`): these points are this moment's
     // alone. Not cached, for the reason a traced one is not — the cache is keyed on the
     // points, and a stroke that waves would leave a path behind it at every frame.
     if FRESH.with(std::cell::Cell::get) {
-        fill_stroke_fresh(ctx, view, element, points, unit, detail);
+        fill_stroke_fresh(ctx, view, element, points, beyond, unit, detail);
         return;
     }
-    let key = crate::render::path_data::freehand_key(points, element.stroke_width, unit, detail);
+    let key = crate::render::path_data::freehand_key_cut(
+        points,
+        beyond,
+        element.stroke_width,
+        unit,
+        detail,
+    );
     with_element_transform(ctx, view, element, || {
         // Far larger than the canvas: its outline clipped here, as a shape's is.
         if let Some(deep) = Deep::of(ctx, element) {
-            let at_100: Vec<[f64; 2]> = points.iter().map(|p| [p[0] / unit, p[1] / unit]).collect();
-            let (outline, corners) = crate::freehand::stroke_outline_corners(
-                &at_100,
+            let at_100 = |samples: &[[f64; 2]]| -> Vec<[f64; 2]> {
+                samples.iter().map(|p| [p[0] / unit, p[1] / unit]).collect()
+            };
+            let (before, after) = (at_100(beyond.before), at_100(beyond.after));
+            let (outline, corners) = crate::freehand::stroke_outline_cut(
+                &at_100(points),
                 element.stroke_width / unit,
                 crate::freehand::THINNING,
+                Beyond {
+                    before: &before,
+                    after: &after,
+                },
             );
             if outline.len() < 3 {
                 return;
@@ -2530,7 +2602,7 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
             let mut cache = cache.borrow_mut();
             let path = cache.entry(key).or_insert_with(|| {
                 count_path_lookup(false);
-                freehand_path(points, element.stroke_width, unit, detail)
+                freehand_path(points, beyond, element.stroke_width, unit, detail)
             });
             if let Some(path) = path {
                 if unit != 1.0 {
@@ -2549,12 +2621,13 @@ fn fill_stroke_fresh(
     view: [f64; 6],
     element: &DrawElement,
     points: &[[f64; 2]],
+    beyond: Beyond<'_>,
     unit: f64,
     detail: f64,
 ) {
     with_element_transform(ctx, view, element, || {
         set_ink_fill(ctx, &element.stroke_color);
-        if let Some(path) = freehand_path(points, element.stroke_width, unit, detail) {
+        if let Some(path) = freehand_path(points, beyond, element.stroke_width, unit, detail) {
             if unit != 1.0 {
                 let _ = ctx.scale(unit, unit);
             }
@@ -2574,12 +2647,14 @@ fn fill_stroke_fresh(
 /// the caller scales the canvas by `size_scale` (`path_data::freehand_outline`).
 fn freehand_path(
     points: &[[f64; 2]],
+    beyond: Beyond<'_>,
     stroke_width: f64,
     size_scale: f64,
     detail_scale: f64,
 ) -> Option<Path2d> {
-    let data = crate::render::path_data::freehand_path_data(
+    let data = crate::render::path_data::freehand_path_data_cut(
         points,
+        beyond,
         stroke_width,
         size_scale,
         detail_scale,
@@ -2736,6 +2811,8 @@ fn paint_overlay(ctx: &CanvasRenderingContext2d, view: &PaintView) {
     if !view.linear_handles.is_empty() {
         paint_linear_handles(ctx, view);
         if !view.linear_handles_framed {
+            // A line of two points has no frame, and has a joint like anything else.
+            paint_joint_marks(ctx, view);
             return;
         }
     }
@@ -2746,6 +2823,106 @@ fn paint_overlay(ctx: &CanvasRenderingContext2d, view: &PaintView) {
     } else if view.selected.len() > 1 {
         paint_group_selection(ctx, view);
     }
+    // Last, over the frame and its handles: a joint on a corner is still seen.
+    paint_joint_marks(ctx, view);
+}
+
+/// The radius of the ring a joint is shown as, in screen pixels: wider than a point
+/// handle ([`POINT_HANDLE_R`]), so a joint on the end of a line is a ring round the
+/// handle and not one more handle.
+const JOINT_RING_R: f64 = 7.0;
+/// The radius of the dot at its middle, and of the one where it is pinned.
+const JOINT_DOT_R: f64 = 2.0;
+/// The dashes of the line from a joint to what it is pinned to.
+const JOINT_PIN_DASH: [f64; 2] = [4.0, 3.0];
+
+/// The joints of what is selected (`engine/rig.rs` › `joint_marks`): for each a thin
+/// dashed line to where the thing it is pinned to holds it, with a dot there, and over
+/// that a ring at the joint with a dot at its middle.
+///
+/// Every size here is a number of screen pixels and the camera's scale is never in the
+/// transform, so a joint is as big at 10% as at 3000%. The ring is the accent colour
+/// over a wider one of the paper's, so it shows on ink of any colour in either theme.
+/// The places are the engine's, in the world; this only converts and strokes.
+///
+/// Sticky state is put back as it was found: solid, one pixel, the accent.
+fn paint_joint_marks(ctx: &CanvasRenderingContext2d, view: &PaintView) {
+    if view.joint_marks.is_empty() {
+        return;
+    }
+    paint_pinned_to(ctx, view);
+    let full = std::f64::consts::PI * 2.0;
+    let on_screen = |at: crate::camera::Point| crate::world_to_screen(view.camera, at.x, at.y);
+    set_stroke(ctx, &view.theme.accent);
+    set_fill(ctx, &view.theme.accent);
+    ctx.set_line_width(1.0);
+    for mark in &view.joint_marks {
+        let Some(to) = mark.to.map(on_screen) else {
+            continue;
+        };
+        let at = on_screen(mark.at);
+        // From the ring's edge, not from its middle: what is inside the ring is the
+        // joint, and the place it is on.
+        let (dx, dy) = (to.x - at.x, to.y - at.y);
+        let away = dx.hypot(dy);
+        if away > JOINT_RING_R {
+            set_dash_cached(ctx, Some(JOINT_PIN_DASH));
+            ctx.begin_path();
+            ctx.move_to(
+                at.x + dx / away * JOINT_RING_R,
+                at.y + dy / away * JOINT_RING_R,
+            );
+            ctx.line_to(to.x, to.y);
+            ctx.stroke();
+            set_dash_cached(ctx, None);
+        }
+        ctx.begin_path();
+        let _ = ctx.arc(to.x, to.y, JOINT_DOT_R, 0.0, full);
+        ctx.fill();
+    }
+    for mark in &view.joint_marks {
+        let at = on_screen(mark.at);
+        ctx.begin_path();
+        let _ = ctx.arc(at.x, at.y, JOINT_RING_R, 0.0, full);
+        set_stroke(ctx, &view.theme.background);
+        ctx.set_line_width(4.0);
+        ctx.stroke();
+        set_stroke(ctx, &view.theme.accent);
+        ctx.set_line_width(2.0);
+        ctx.stroke();
+        ctx.begin_path();
+        let _ = ctx.arc(at.x, at.y, JOINT_DOT_R, 0.0, full);
+        ctx.fill();
+    }
+    ctx.set_line_width(1.0);
+}
+
+/// How wide the trace round what a joint is pinned to is, in CSS pixels — as wide as the
+/// one round what a peer holds, because it lies on the thing's own line, which is as
+/// often dark as not — and its dashes are the dashes of the line that runs to it
+/// ([`JOINT_PIN_DASH`]), so the two read as one mark: "this, held by that".
+const PINNED_TO_PX: f64 = 2.0;
+
+/// What the selection is pinned to (`engine/rig.rs` › `pinned_to`), each traced along
+/// its own shape in dashes of the accent colour — in the pose while an act is looked at,
+/// where the thing is shown. On strokes that cross, the dashed line to a middle does not
+/// say which of them holds the joint; the whole of it traced does.
+fn paint_pinned_to(ctx: &CanvasRenderingContext2d, view: &PaintView) {
+    if view.pinned_to.is_empty() {
+        return;
+    }
+    set_stroke(ctx, &view.theme.accent);
+    // The trace is drawn in the element's own units, where a pixel is `1 / scale`.
+    let s = view.camera.scale.max(f64::MIN_POSITIVE);
+    let dash = js_sys::Array::of2(
+        &JsValue::from_f64(JOINT_PIN_DASH[0] / s),
+        &JsValue::from_f64(JOINT_PIN_DASH[1] / s),
+    );
+    let _ = ctx.set_line_dash(&dash);
+    trace_outlines_where(ctx, view, &view.pinned_to, PINNED_TO_PX, true);
+    // Behind the cache's back, so put back as the cache has it: solid.
+    let _ = ctx.set_line_dash(&dash_js(None));
+    set_dash_cached(ctx, None);
 }
 
 /// The free-form selection loop, while one is being drawn.
@@ -2982,6 +3159,19 @@ fn trace_outlines(
     elements: &[&DrawElement],
     width_px: f64,
 ) {
+    trace_outlines_where(ctx, view, elements, width_px, false);
+}
+
+/// [`trace_outlines`], and with `posed` each element is traced **where the show has
+/// it** — its matrix of the moment in front of its own (`scene/motion.rs` ›
+/// `Moved::transform`) — and not where it rests.
+fn trace_outlines_where(
+    ctx: &CanvasRenderingContext2d,
+    view: &PaintView,
+    elements: &[&DrawElement],
+    width_px: f64,
+    posed: bool,
+) {
     use crate::render::outline::{element_outline, Outline};
     use draw_rough::renderer::Segment;
 
@@ -3015,7 +3205,12 @@ fn trace_outlines(
         let Some(outline) = element_outline(element) else {
             continue;
         };
-        let m = mul(view_transform, element_matrix(element));
+        let own = view
+            .motion
+            .get(&element.id)
+            .filter(|_| posed)
+            .map_or_else(|| element_matrix(element), |moved| moved.transform(element));
+        let m = mul(view_transform, own);
         let _ = ctx.set_transform(m[0], m[1], m[2], m[3], m[4], m[5]);
         match outline {
             Outline::Path(segments) => {
@@ -3050,8 +3245,10 @@ fn trace_outlines(
                 // exactly and costs no new geometry.
                 let points = element.points.as_deref().unwrap_or(&[]);
                 let unit = crate::text::layout::unit_of(element);
-                let key = crate::render::path_data::freehand_key(
+                let beyond = crate::scene::rig::beyond_of(element);
+                let key = crate::render::path_data::freehand_key_cut(
                     points,
+                    beyond,
                     element.stroke_width,
                     unit,
                     view.detail_scale,
@@ -3060,7 +3257,13 @@ fn trace_outlines(
                 FREEHAND.with(|cache| {
                     let mut cache = cache.borrow_mut();
                     let path = cache.entry(key).or_insert_with(|| {
-                        freehand_path(points, element.stroke_width, unit, view.detail_scale)
+                        freehand_path(
+                            points,
+                            beyond,
+                            element.stroke_width,
+                            unit,
+                            view.detail_scale,
+                        )
                     });
                     if let Some(path) = path {
                         // The path is the 100% stroke's (`freehand_outline`): scaled here,

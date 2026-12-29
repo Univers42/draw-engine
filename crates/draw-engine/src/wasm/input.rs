@@ -37,8 +37,20 @@ struct DebugRendering {
     last_build_ms: f64,
     last_paint_ms: f64,
     /// After viewport culling. Compare against `scene.elementCount` to see whether
-    /// culling is doing anything.
+    /// culling is doing anything. What the frame was **handed**, not what it painted.
     elements_rendered: usize,
+    /// How many elements the last frame actually painted: none when it kept its layer,
+    /// the live ones in a gesture or a show, every one on a full repaint. Compare
+    /// against `elements_rendered` to see whether the kept layers are doing anything.
+    elements_painted: u64,
+    /// The same, over every frame since the engine started. A running total, never
+    /// reset: read it either side of a gesture or a show, and divide by the frames
+    /// between. Frames only — what an export paints onto its own canvas is not in it.
+    elements_painted_total: u64,
+    /// How many board-sized offscreen canvases the painter holds: one at rest, two while
+    /// a gesture or a show has something over what is live. Shared by every engine on
+    /// the page, as the counters below are.
+    kept_layers: usize,
     /// How each frame was served. **Read these first.** They are the outermost of three
     /// stacked caches: on a `reuse` frame the static layer's bitmap is kept and no
     /// element is replayed at all, so neither cache below is consulted. A high `reuses`
@@ -645,6 +657,9 @@ impl WasmEngine {
                 last_build_ms: cell.stats.build_ms,
                 last_paint_ms: cell.stats.paint_ms,
                 elements_rendered: cell.stats.visible,
+                elements_painted: cell.stats.painted,
+                elements_painted_total: cell.frames.painted,
+                kept_layers: crate::wasm::paint::kept_layers(),
                 redraws,
                 scrolls,
                 reuses,

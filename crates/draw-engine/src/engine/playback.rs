@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use serde::Serialize;
 
 use crate::engine::DrawEngine;
-use crate::scene::motion::{scene_motion_since, Motion, MotionAmount, MotionKind, Moved};
+use crate::scene::motion::{scene_motion_arriving, Motion, MotionAmount, MotionKind, Moved};
 use crate::scene::playback::{
     cues_end, resolved_hold_ms, resolved_transition, reveal_at, scene_cues, scene_order, EnterKind,
     EnterSpeed, Entrance, Reveal, SceneTransition, MAX_HOLD_MS,
@@ -168,7 +168,11 @@ impl DrawEngine {
         // painted once and kept, as it always was; so is the same moment asked for twice;
         // and so is a boil for the 150 ms it holds one set, which at sixty moments a
         // second is nine moments of one picture.
-        let moving = self.movers_on_screen();
+        let everywhere = self.motions_now();
+        // And what moves, with what is coming in, is live for the painter: drawn afresh
+        // at each moment over kept pictures of everything else (`live.rs`).
+        self.show_live_from(&everywhere);
+        let moving = self.on_screen(everywhere);
         let moved = moving != self.motion_shown;
         self.moving = !moving.is_empty();
         self.motion_shown = moving;
@@ -187,6 +191,8 @@ impl DrawEngine {
         self.motion_shown = HashMap::new();
         self.arrivals = HashMap::new();
         self.show_reveal(HashMap::new(), false);
+        // Nothing of it is live any more: the painter lets its second layer go.
+        self.refresh_show_live();
     }
 
     /// The show's clock: what every motion's phase runs from. The `show_ms` of the last
@@ -244,12 +250,11 @@ impl DrawEngine {
         }
     }
 
-    /// [`Self::motions_now`] for what is on screen: what the picture of this moment has
-    /// moving in it. On screen by its box at rest, as the painter culls it
-    /// (`docs/reference/motion.md` › "Known limits"): what moves out of sight is nobody's
-    /// picture.
-    fn movers_on_screen(&self) -> HashMap<String, Moved> {
-        let mut moving = self.motions_now();
+    /// `moving` — [`Self::motions_now`] — cut down to what is on screen: what the picture
+    /// of this moment has moving in it. On screen by its box at rest, as the painter
+    /// culls it (`docs/reference/motion.md` › "Known limits"): what moves out of sight is
+    /// nobody's picture.
+    fn on_screen(&self, mut moving: HashMap<String, Moved>) -> HashMap<String, Moved> {
         if moving.is_empty() {
             return moving;
         }
@@ -282,11 +287,26 @@ impl DrawEngine {
         if told.is_empty() {
             return HashMap::new();
         }
-        scene_motion_since(
+        scene_motion_arriving(
             self.scene.iter_ordered(),
             |element| self.arrived_since(element, &told),
+            |element| self.coming_in(element, &told),
             self.motion_clock,
         )
+    }
+
+    /// Whether `element` is on its way in: of a scene of `told`, begun and not arrived.
+    /// It does nothing of its own yet, and goes with what it is pinned to
+    /// (`scene/rig.rs` › `scene_motion_arriving`). What has not begun is in no picture.
+    fn coming_in(&self, element: &DrawElement, told: &std::collections::HashSet<&str>) -> bool {
+        element
+            .frame_id
+            .as_deref()
+            .is_some_and(|frame| told.contains(frame))
+            && self
+                .reveal
+                .get(&element.id)
+                .is_some_and(|reveal| reveal.progress > 0.0)
     }
 
     /// What is still coming in, by id — empty when nothing is being played, and for a
@@ -305,6 +325,28 @@ impl DrawEngine {
         // The same moment is the same picture: the layer it was painted into is kept.
         if reveal == self.reveal && playing == self.playing {
             return false;
+        }
+        // What stands still is kept by the painter from moment to moment, and a thing
+        // that has not begun is in none of its pictures — so a kept picture is only good
+        // for the things that had not begun when it was painted. A seek from a blank
+        // scene to a finished one changes nothing that moves, and all of this. Whether a
+        // show is on goes with it: no frame has a border in one.
+        let waiting = |reveal: &HashMap<String, Reveal>| {
+            reveal
+                .values()
+                .filter(|reveal| reveal.progress <= 0.0)
+                .count()
+        };
+        let still_waiting =
+            |id: &String| self.reveal.get(id).is_some_and(|was| was.progress <= 0.0);
+        let same_waiting = playing == self.playing
+            && waiting(&reveal) == waiting(&self.reveal)
+            && reveal
+                .iter()
+                .filter(|(_, reveal)| reveal.progress <= 0.0)
+                .all(|(id, _)| still_waiting(id));
+        if !same_waiting {
+            self.waiting_revision = self.waiting_revision.wrapping_add(1);
         }
         self.reveal = reveal;
         self.playing = playing;

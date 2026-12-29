@@ -407,6 +407,10 @@ pub fn element_matrix(element: &DrawElement) -> [f64; 6] {
     ]
 }
 
+/// How near each other the joints of a group's members have to be for the group to have
+/// one joint, in units: the same place, give or take what a resize rounds.
+pub const SAME_JOINT_UNITS: f64 = 0.5;
+
 /// What a rigid motion moves: a box in the world, and where it is jointed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Body {
@@ -514,8 +518,14 @@ impl Body {
 
     /// The one body `members` are together: the box round all of them as they stand,
     /// turned or not. `None` for no members. A group of one is that one by itself, with
-    /// its own joint. The joint of a group is the one given to the first member that has
-    /// one: a whole group given a joint has the same one on every member.
+    /// its own joint.
+    ///
+    /// **A group has a joint only when the whole group was given one**: every member has
+    /// a joint, and they are one place in the world — within [`SAME_JOINT_UNITS`] of the
+    /// first, which is what a joint placed on a whole group writes. A figure whose legs
+    /// were given hips of their own has no joint as a figure, and turns about its box as
+    /// it always did: taking the first joint found made the whole figure dance about one
+    /// hip.
     pub fn of_group<'a>(members: impl IntoIterator<Item = &'a DrawElement>) -> Option<Self> {
         let mut members = members.into_iter();
         let first = members.next()?;
@@ -524,8 +534,13 @@ impl Body {
         };
         let mut bounds = element_rotated_bounds(first);
         let mut joint = joint_in_world(first);
+        let near = SAME_JOINT_UNITS * unit_of(first);
         for member in std::iter::once(second).chain(members) {
-            joint = joint.or_else(|| joint_in_world(member));
+            joint = joint.filter(|joint| {
+                joint_in_world(member).is_some_and(|theirs| {
+                    (theirs[0] - joint[0]).hypot(theirs[1] - joint[1]) <= near
+                })
+            });
             let b = element_rotated_bounds(member);
             bounds = WorldBounds {
                 min_x: bounds.min_x.min(b.min_x),
@@ -1146,6 +1161,11 @@ impl Moved {
     pub fn deformed(&self, element: &DrawElement) -> Option<DrawElement> {
         let points = self.points.clone()?;
         let mut drawn = element.clone();
+        // The samples past a cut end go with the end (`rig.rs` › `Cut::carried`), or the
+        // ink there would lean the way the line went at rest.
+        if let (Some(cut), Some(rest)) = (element.cut.as_ref(), element.points.as_deref()) {
+            drawn.cut = Some(cut.carried(rest, &points));
+        }
         drawn.points = Some(points);
         Some(drawn)
     }
@@ -1176,10 +1196,23 @@ pub(crate) fn pose_of(element: &DrawElement, since: f64) -> Pose {
 ///
 /// Its own motions are the ones without `together`; those are its group's
 /// ([`group_motion`]). Its acts are not eased by [`taken_up`]: they have their own time.
-pub(crate) fn own(element: &DrawElement, t_ms: f64, since: f64, motions: bool) -> Moved {
+///
+/// `acts: false` leaves its acts out: they are its group's, done by the group as one
+/// (`scene/rig.rs` › `acts_as_one`).
+pub(crate) fn own(
+    element: &DrawElement,
+    t_ms: f64,
+    since: f64,
+    motions: bool,
+    acts: bool,
+) -> Moved {
     let unit = unit_of(element);
     let body = Body::of(element);
-    let pose = pose_of(element, since);
+    let pose = if acts {
+        pose_of(element, since)
+    } else {
+        Pose::REST
+    };
     let mut matrix = pose_matrix(&pose, body.pivot_or(body.centre()), unit);
     let mut points: Option<Vec<[f64; 2]>> = None;
     if motions {
@@ -1348,11 +1381,11 @@ pub fn moved_since(
     own_since: f64,
     group_since: f64,
 ) -> Moved {
-    let mut moved = own(element, t_ms, own_since, true);
+    let mut moved = own(element, t_ms, own_since, true, true);
     if let Some(group) = group {
         moved.matrix = mul(as_one(group, t_ms, group_since), moved.matrix);
     }
     moved
 }
 
-pub use super::rig::{scene_motion, scene_motion_since, scene_movers};
+pub use super::rig::{scene_motion, scene_motion_arriving, scene_motion_since, scene_movers};

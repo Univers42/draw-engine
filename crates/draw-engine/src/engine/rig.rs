@@ -16,16 +16,22 @@ use serde::{Serialize, Serializer};
 
 use crate::camera::Point;
 use crate::engine::DrawEngine;
-use crate::scene::geometry::{is_path_a_loop_within, LINE_CONFIRM_THRESHOLD};
-use crate::scene::motion::{
-    apply, in_own_coordinates, invert, joint_in_world, tip_in_world, Body, Motion, MotionAmount,
-    MotionKind, Moved, MAX_MOTIONS,
+use crate::freehand::share_along;
+use crate::scene::geometry::{
+    element_outline_bounds, encloses_its_interior, is_path_a_loop_within,
+    polygon_includes_point_non_zero, LINE_CONFIRM_THRESHOLD,
 };
+use crate::scene::motion::{
+    apply, element_matrix, in_own_coordinates, invert, joint_in_world, tip_in_world, Body, Motion,
+    MotionAmount, MotionKind, Moved, MAX_MOTIONS,
+};
+use crate::scene::outline_distance::signed_outline_distance;
 use crate::scene::path_cut::{nearest_on, point_at, split_ranges};
 use crate::scene::playback::{scene_cues, scene_order, EnterSpeed};
 use crate::scene::rig::{
-    aim_turn, in_order, nearest_turn, pose_lead, reach_turns, scene_pose, stored_acts,
-    stored_every, Act, ActEase, Joint, MAX_ACTS, MAX_ACT_AT_MS, MAX_CHAIN,
+    acting_pivot, aim_turn, beyond_of, in_order, nearest_turn, pose_lead, reach_turns, scene_pose,
+    stored_acts, stored_every, Act, ActEase, Cut, Joint, MAX_ACTS, MAX_ACT_AT_MS, MAX_CHAIN,
+    MAX_CUT_SAMPLES,
 };
 use crate::scene::shape_path::{path_piece_of, piece_element};
 use crate::scene::{is_frame, is_point_based, DrawElement, DrawElementType};
@@ -35,6 +41,21 @@ use crate::text::layout::unit_of;
 pub const JOINT_SNAP_PX: f64 = 12.0;
 /// How long after the last act is done a new one is put, in milliseconds.
 pub const ACT_GAP_MS: f64 = 600.0;
+/// How far from a thing a joint may be put and still be pinned to it, when it is on
+/// nothing: this many times [`JOINT_SNAP_PX`], in screen pixels. A shoulder drawn a hair
+/// short of the body is still the body's.
+pub const PIN_NEAR_SNAPS: f64 = 2.0;
+
+/// A joint as it is shown on the canvas while its element is selected: where it is, and
+/// where the thing it is pinned to holds it — that thing's own joint, or its middle.
+/// Both in the world, and both **in the pose** while an act is previewed. The painter
+/// draws a ring at the first and a dashed line to the second (`wasm/paint.rs` ›
+/// `paint_joint_marks`); nothing of it is worked out anywhere else.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JointMark {
+    pub at: Point,
+    pub to: Option<Point>,
+}
 
 /// What [`DrawEngine::set_joint_at`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +67,10 @@ pub enum JointPlaced {
     /// The stroke was cut in two there, and the far piece — pinned to the other — is
     /// what is selected now.
     Cut,
+    /// The selection has its joint there, on **an end of a stroke that can be cut**: a
+    /// click further along it would be the next joint ([`DrawEngine::cut_joint_at`]).
+    /// The shoulder of an arm — what a person clicks first, with the elbow to come.
+    End,
 }
 
 impl JointPlaced {
@@ -54,12 +79,13 @@ impl JointPlaced {
         self != Self::Nothing
     }
 
-    /// The word the host is told: `"set"`, `"cut"`, and none for nothing.
+    /// The word the host is told: `"set"`, `"cut"`, `"end"`, and none for nothing.
     pub fn word(self) -> Option<&'static str> {
         match self {
             Self::Nothing => None,
             Self::Set => Some("set"),
             Self::Cut => Some("cut"),
+            Self::End => Some("end"),
         }
     }
 }
@@ -118,6 +144,15 @@ pub struct RigFacts {
     pub acts_every: Shared<Option<f64>>,
     /// Every motion of the selection, not only the first.
     pub motions: Shared<Vec<Motion>>,
+    /// The scene it is in: the id of the live frame that holds all of it, `None` when
+    /// none of it is in a frame, and mixed when it is in more than one or only partly in
+    /// one. What the panel plays ("Play this scene"), and how it knows to say that a
+    /// thing in no scene is never played.
+    pub scene: Shared<Option<String>>,
+    /// Whether a click on the selection's line would cut it in two at a joint: it is
+    /// exactly one open stroke or line ([`DrawEngine::set_joint_at`], step 3). What the
+    /// panel offers "Add a joint along it…" by, and says a cut of.
+    pub can_cut: bool,
 }
 
 /// What `set_act` changes: each `Some` is one thing to set, each `None` one to leave.
@@ -233,27 +268,109 @@ impl DrawEngine {
         false
     }
 
-    /// What a joint at `at`, a place in the world, is pinned to: the topmost element
-    /// under it — the engine's own hit test, with the tolerance a click has — that is
-    /// not of `selected`, not a frame, not a label, not held by someone else, and not
-    /// pinned to anything selected, however far up. What is deleted is under nothing: the
-    /// scene's order has only what is live. `None` for nothing.
+    /// How far `at`, a place in the world, is from `candidate` as a thing to be pinned
+    /// to: nothing when it is **on** it, and otherwise the distance to the nearest of it.
+    ///
+    /// - A stroke, a line, an arrow: the distance to its **path**, less half its width —
+    ///   the ink itself. Not its box: the box of a slanting arm is mostly not the arm,
+    ///   and on a figure every limb's box lies over the next one's.
+    /// - A **loop** — a stroke or a line that comes back to where it began — is its
+    ///   inside too, coloured or not, as a shape is: a body drawn by hand is a loop with
+    ///   no colour, and an arm begun on its chest is the body's.
+    /// - Any shape is everything inside its outline, coloured or not: a body drawn as a
+    ///   bare oval carries an arm put on its chest. A text and a picture are their box.
+    fn away_from(candidate: &DrawElement, at: Point) -> f64 {
+        if !is_point_based(candidate) {
+            return (-signed_outline_distance(candidate, at)).max(0.0);
+        }
+        let flat = path_piece_of(candidate)
+            .map(|piece| piece.flattened().0)
+            .unwrap_or_default();
+        let to_line = match flat.as_slice() {
+            [] => return f64::INFINITY,
+            [only] => (at.x - only.x).hypot(at.y - only.y),
+            _ => {
+                if Self::is_a_loop(candidate) && polygon_includes_point_non_zero(at, &flat) {
+                    return 0.0;
+                }
+                nearest_on(&flat, at).1
+            }
+        };
+        (to_line - candidate.stroke_width / 2.0).max(0.0)
+    }
+
+    /// Whether `stroke` comes back to where it began, so that it has an inside: one a
+    /// colour would fill (`geometry.rs` › `encloses_its_interior`), with one or without.
+    fn is_a_loop(stroke: &DrawElement) -> bool {
+        encloses_its_interior(stroke)
+            || stroke.is_polygon()
+            || (stroke.kind == DrawElementType::Freedraw
+                && stroke.points.as_deref().is_some_and(|points| {
+                    points.len() >= 3
+                        && is_path_a_loop_within(points, LINE_CONFIRM_THRESHOLD * unit_of(stroke))
+                }))
+    }
+
+    /// What a joint at `at`, a place in the world, is pinned to: the topmost thing the
+    /// point is really **on** ([`Self::away_from`], within the tolerance a click has) —
+    /// and, when it is on nothing, the nearest thing within [`PIN_NEAR_SNAPS`] snaps of
+    /// it, the topmost of two as near. Never one of `selected`, a frame, a label (its
+    /// shape stands for it), what someone else holds, or what is pinned to anything
+    /// selected, however far up. What is deleted is under nothing: the scene's order has
+    /// only what is live. `None` for nothing.
     ///
     /// The last is what makes a ring of pins impossible to make here.
     fn pin_under(&self, at: Point, selected: &HashSet<String>) -> Option<String> {
-        let on_screen = crate::world_to_screen(self.camera, at.x, at.y);
-        self.element_at(
-            on_screen.x,
-            on_screen.y,
-            self.collision_tolerance(),
-            |candidate| {
-                !is_frame(candidate)
-                    && !selected.contains(&candidate.id)
-                    && !self.is_held(&candidate.id)
-                    && !self.pinned_up_to(candidate, selected)
-            },
-        )
-        .map(|under| under.id.clone())
+        let on = self.collision_tolerance();
+        let reach = on.max(PIN_NEAR_SNAPS * JOINT_SNAP_PX / self.camera.scale);
+        let within = |element: &DrawElement| {
+            let bounds = element_outline_bounds(element);
+            let pad = reach + element.stroke_width / 2.0;
+            at.x >= bounds.min_x - pad
+                && at.x <= bounds.max_x + pad
+                && at.y >= bounds.min_y - pad
+                && at.y <= bounds.max_y + pad
+        };
+        let away = |element: &DrawElement| {
+            if within(element) {
+                Self::away_from(element, at)
+            } else {
+                f64::INFINITY
+            }
+        };
+        let mut nearest: Option<(f64, &DrawElement)> = None;
+        for candidate in self.scene.iter_ordered().rev() {
+            if is_frame(candidate)
+                || selected.contains(&candidate.id)
+                || (candidate.kind == DrawElementType::Text
+                    && self.container_of(candidate).is_some())
+            {
+                continue;
+            }
+            // On its label is on it: the words on an arrow lie off its line.
+            let far = self
+                .live_label(candidate)
+                .map_or(f64::INFINITY, away)
+                .min(away(candidate));
+            if far > reach || self.is_held(&candidate.id) || self.pinned_up_to(candidate, selected)
+            {
+                continue;
+            }
+            if far <= on {
+                return Some(candidate.id.clone());
+            }
+            if nearest.is_none_or(|(best, _)| far < best) {
+                nearest = Some((far, candidate));
+            }
+        }
+        nearest.map(|(_, under)| under.id.clone())
+    }
+
+    /// Whether (`sx`, `sy`) is a point on the screen at all: two numbers. The host hands
+    /// on a pointer's, so one that is not is a fault of the host's — and it must cost
+    /// nothing here: every click of a rig answers "nothing" to it and writes nothing.
+    fn is_a_point(sx: f64, sy: f64) -> bool {
+        sx.is_finite() && sy.is_finite()
     }
 
     /// Whether `stroke` is something a joint cuts in two: an open stroke or line — not a
@@ -285,9 +402,15 @@ impl DrawEngine {
     ///
     /// One step of undo — and none when the joint is already exactly there, which is
     /// still [`JointPlaced::Set`]: it is where it was asked to be.
+    ///
+    /// A joint snapped to an end of a stroke that step 3 could cut answers
+    /// [`JointPlaced::End`]: the host goes on asking for the joints along it.
+    ///
+    /// A point that is not one — a pointer that was nowhere — is nothing: no joint is
+    /// written that could not be read back.
     pub fn set_joint_at(&mut self, sx: f64, sy: f64) -> JointPlaced {
         let selected = self.rigged();
-        if self.playing || selected.is_empty() {
+        if self.playing || selected.is_empty() || !Self::is_a_point(sx, sy) {
             return JointPlaced::Nothing;
         }
         let ids: HashSet<String> = selected.iter().map(|element| element.id.clone()).collect();
@@ -309,6 +432,7 @@ impl DrawEngine {
                 .filter(|(distance, _)| *distance <= snap)
                 .min_by(|a, b| a.0.total_cmp(&b.0))
         });
+        let on_end = nearest_end.is_some() && stroke.is_some_and(|stroke| self.can_be_cut(stroke));
         match nearest_end {
             Some((_, end)) => at = end,
             None => {
@@ -322,26 +446,51 @@ impl DrawEngine {
         let to = self.pin_under(at, &ids);
         let changed = selected
             .iter()
-            .map(|element| {
+            .filter_map(|element| {
                 let own = in_own_coordinates(element, [at.x, at.y]);
+                let joint = Joint {
+                    x: own[0],
+                    y: own[1],
+                    to: to.clone(),
+                    loose: element.joint.as_ref().and_then(|joint| joint.loose),
+                }
+                .normalized();
                 let mut next = element.clone();
-                next.joint = Some(
-                    Joint {
-                        x: own[0],
-                        y: own[1],
-                        to: to.clone(),
-                        loose: element.joint.as_ref().and_then(|joint| joint.loose),
-                    }
-                    .normalized(),
-                );
-                next
+                next.joint = Some(Some(joint).filter(Joint::is_place)?);
+                Some(next)
             })
             .collect();
-        if self.write_rig(changed) {
-            JointPlaced::Set
-        } else {
-            JointPlaced::Nothing
+        match self.write_rig(changed) {
+            true if on_end => JointPlaced::End,
+            true => JointPlaced::Set,
+            false => JointPlaced::Nothing,
         }
+    }
+
+    /// The **next joint along** the selected stroke: cuts it in two at a screen point on
+    /// its line, as step 3 of [`Self::set_joint_at`] does, and does **nothing else** — no
+    /// snap, no joint moved, nothing pinned again. Whether it cut.
+    ///
+    /// What the host calls once a joint is in place and the clicks that follow are the
+    /// elbow and the wrist: a click that misses the line must not carry the joint just
+    /// made off to wherever it landed. `false`, with nothing changed and no step taken,
+    /// off the line, within the snap of either end, with anything but one open stroke or
+    /// line selected, and while a scene is played.
+    pub fn cut_joint_at(&mut self, sx: f64, sy: f64) -> bool {
+        if self.playing || !Self::is_a_point(sx, sy) {
+            return false;
+        }
+        let selected = self.rigged();
+        let [stroke] = selected.as_slice() else {
+            return false;
+        };
+        if !self.can_be_cut(stroke) {
+            return false;
+        }
+        let ids = HashSet::from([stroke.id.clone()]);
+        let at = self.screen_to_world(sx, sy);
+        let snap = JOINT_SNAP_PX / self.camera.scale;
+        self.cut_at_joint(stroke, at, snap, &ids)
     }
 
     /// Cuts `stroke` in two at the place on it nearest `at`, when `at` is on its line —
@@ -350,13 +499,20 @@ impl DrawEngine {
     /// Whether it did.
     ///
     /// - The **root** piece keeps the id, the motions and the acts. Which side it is: the
-    ///   one whose end touches something else; if both do or neither, the side the
-    ///   stroke's joint is on; and with no joint, the side of its first point.
+    ///   side **its joint is on**, when it has one — a person who has put the shoulder
+    ///   has said where the root is, whatever the hand is resting on. With no joint, the
+    ///   side whose end touches something else; and if both do or neither, the side of
+    ///   its first point.
+    /// - Whatever was **pinned to the stroke on the far side of the cut** is pinned to
+    ///   the far piece from then on, in the same step: a hand pinned at the wrist stays
+    ///   on the forearm when the elbow is put in afterwards.
     /// - The **far** piece is a new element just above it, alike in style, group, frame
     ///   and entrance, with no motion and no act, its joint at the cut and pinned to the
     ///   root. It becomes the selection.
     /// - A root that had no joint is given one at its own root end — pinned to what is
     ///   under that — so it turns from there whichever way the pen went.
+    /// - A freehand stroke's two pieces each keep the samples that were past the cut
+    ///   ([`Self::samples_past`]), so at rest they are inked as the one stroke was.
     ///
     /// The pieces are the eraser's (`scene/path_cut.rs`, `scene/shape_path.rs` ›
     /// `piece_element`): the same points, shared at the cut, so the two are the line
@@ -394,20 +550,21 @@ impl DrawEngine {
         let [first, second] = pieces.as_slice() else {
             return false;
         };
+        // Where along the stroke a place in the world is: the place on it nearest.
+        let along = |place: [f64; 2]| {
+            nearest_on(
+                &flat,
+                Point {
+                    x: place[0],
+                    y: place[1],
+                },
+            )
+            .0
+        };
         let touches = |end: Point| self.pin_under(end, selected).is_some();
-        let root_is_first = match (touches(first_end), touches(last_end)) {
-            (true, false) => true,
-            (false, true) => false,
-            _ => joint_in_world(stroke).is_none_or(|joint| {
-                nearest_on(
-                    &flat,
-                    Point {
-                        x: joint[0],
-                        y: joint[1],
-                    },
-                )
-                .0 <= position
-            }),
+        let root_is_first = match joint_in_world(stroke) {
+            Some(joint) => along(joint) <= position,
+            None => !matches!((touches(first_end), touches(last_end)), (false, true)),
         };
         let (root_piece, far_piece, root_end) = if root_is_first {
             (first, second, first_end)
@@ -451,7 +608,67 @@ impl DrawEngine {
             to: Some(root.id.clone()),
             loose: None,
         });
+        // A freehand stroke keeps, each side of the cut, the samples that were past it:
+        // its ink there is then the ink the whole stroke had, and the cut does not show
+        // (`scene/rig.rs` › `Cut`).
+        if stroke.kind == DrawElementType::Freedraw {
+            let (before, after) = Self::samples_past(stroke, &flat, position);
+            let own = |piece: &DrawElement, samples: &[[f64; 2]]| {
+                Some(
+                    samples
+                        .iter()
+                        .map(|sample| in_own_coordinates(piece, *sample))
+                        .collect::<Vec<_>>(),
+                )
+                .filter(|samples: &Vec<[f64; 2]>| !samples.is_empty())
+            };
+            // The first piece ends at the cut, and the second begins there.
+            let (ends, begins) = if root_is_first {
+                (&mut root, &mut far)
+            } else {
+                (&mut far, &mut root)
+            };
+            ends.cut = Cut {
+                before: ends.cut.take().and_then(|cut| cut.before),
+                after: own(ends, &after),
+            }
+            .normalized();
+            begins.cut = Cut {
+                before: own(begins, &before),
+                after: begins.cut.take().and_then(|cut| cut.after),
+            }
+            .normalized();
+        }
         let (root_id, far_id) = (root.id.clone(), far.id.clone());
+        // What was pinned to the stroke past the cut is on the far piece now: its joint
+        // is on that piece, and has to go where that piece goes.
+        let past = |joint: [f64; 2]| {
+            if root_is_first {
+                along(joint) > position
+            } else {
+                along(joint) < position
+            }
+        };
+        let moved_on: Vec<DrawElement> = self
+            .scene
+            .iter_ordered()
+            .filter(|element| {
+                !element.is_deleted
+                    && element.id != root_id
+                    && element
+                        .joint
+                        .as_ref()
+                        .is_some_and(|joint| joint.to.as_deref() == Some(root_id.as_str()))
+                    && joint_in_world(element).is_some_and(past)
+            })
+            .cloned()
+            .collect();
+        for mut pinned in moved_on {
+            if let Some(joint) = pinned.joint.as_mut() {
+                joint.to = Some(far_id.clone());
+            }
+            self.scene.put(pinned);
+        }
         self.scene.put(root);
         self.scene.put(far);
         self.scene
@@ -462,6 +679,65 @@ impl DrawEngine {
         self.push_history_keeping_frames(std::slice::from_ref(&far_id));
         self.request_draw();
         true
+    }
+
+    /// The samples `stroke` had just before and just after `position` — a place along
+    /// `flat`, its points in the world — no more than [`MAX_CUT_SAMPLES`] each, in the
+    /// world and in the order they were drawn. A cut **on** a sample has that sample on
+    /// both sides.
+    ///
+    /// Of the stroke as it was **drawn**: a piece cut again is read with the samples past
+    /// its own cut ends in their places and the points those cuts made left out, so a
+    /// stroke cut at the elbow and then at the wrist keeps, at each cut, the samples the
+    /// pen made there.
+    fn samples_past(
+        stroke: &DrawElement,
+        flat: &[Point],
+        position: f64,
+    ) -> (Vec<[f64; 2]>, Vec<[f64; 2]>) {
+        let beyond = beyond_of(stroke);
+        let matrix = element_matrix(stroke);
+        let (lead, trail) = (!beyond.before.is_empty(), !beyond.after.is_empty());
+        let (led, last) = (beyond.before.len(), flat.len() - 1);
+        let place = |at: &Point| [at.x, at.y];
+        let own = &flat[usize::from(lead)..flat.len() - usize::from(trail)];
+        let drawn: Vec<[f64; 2]> = beyond
+            .before
+            .iter()
+            .map(|sample| apply(matrix, *sample))
+            .chain(own.iter().map(place))
+            .chain(beyond.after.iter().map(|sample| apply(matrix, *sample)))
+            .collect();
+        // Where point `index` of the piece is along the samples as drawn: a point a cut
+        // made is part of the way along the step it was cut in.
+        let along = |index: usize| -> f64 {
+            if lead && index == 0 {
+                (led - 1) as f64 + share_along(drawn[led - 1], drawn[led], place(&flat[0]))
+            } else if trail && index == last {
+                let step = led + own.len() - 1;
+                step as f64 + share_along(drawn[step], drawn[step + 1], place(&flat[last]))
+            } else {
+                (index + led - usize::from(lead)) as f64
+            }
+        };
+        // A whole number of steps, far inside what the integer holds.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let step = (position.floor().max(0.0) as usize).min(last.saturating_sub(1));
+        let at = along(step) + (along(step + 1) - along(step)) * (position - step as f64);
+        let at = if (at - at.round()).abs() < 1e-9 {
+            at.round()
+        } else {
+            at
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let (before, after) = (
+            (at.floor().max(0.0) as usize).min(drawn.len() - 1),
+            (at.ceil().max(0.0) as usize).min(drawn.len() - 1),
+        );
+        (
+            drawn[(before + 1).saturating_sub(MAX_CUT_SAMPLES)..=before].to_vec(),
+            drawn[after..drawn.len().min(after + MAX_CUT_SAMPLES)].to_vec(),
+        )
     }
 
     /// Takes the joint off the selection. What was pinned to those stays pinned.
@@ -487,7 +763,7 @@ impl DrawEngine {
     /// eligible is under it.
     pub fn pin_to_at(&mut self, sx: f64, sy: f64) -> bool {
         let selected = self.rigged();
-        if self.playing || selected.is_empty() {
+        if self.playing || selected.is_empty() || !Self::is_a_point(sx, sy) {
             return false;
         }
         let ids: HashSet<String> = selected.iter().map(|element| element.id.clone()).collect();
@@ -647,9 +923,18 @@ impl DrawEngine {
     /// arrival of `reference`, as its scene is played: what a pose is of. A thing of the
     /// same scene by the scene's own cues; one of an earlier scene has long been there;
     /// one of a later scene, or of none, has not come.
+    ///
+    /// `with` is everything selected that acts there: the moment is counted from the
+    /// arrival of the **last** of them, so that a whole group — whose acts count from
+    /// when the last of it arrived — is looked at with its act done, and every member of
+    /// it at the same moment.
+    ///
+    /// A thing in **no scene** is never played, and its pose is looked at all the same:
+    /// with a `reference` in none, everything in none has been there since the start.
     fn pose_since(
         &self,
         reference: &DrawElement,
+        with: &[DrawElement],
         after: f64,
     ) -> impl Fn(&DrawElement) -> Option<f64> {
         let frame = reference.frame_id.clone();
@@ -660,7 +945,14 @@ impl DrawEngine {
             .into_iter()
             .map(|cue| (cue.id, cue.end))
             .collect();
-        let moment = arrivals.get(&reference.id).copied().unwrap_or(0.0) + after;
+        let arrived = |element: &DrawElement| arrivals.get(&element.id).copied().unwrap_or(0.0);
+        let moment = with
+            .iter()
+            .chain(std::iter::once(reference))
+            .filter(|element| element.frame_id == frame)
+            .map(arrived)
+            .fold(0.0, f64::max)
+            + after;
         let order = scene_order(self.scene.iter_ordered());
         let earlier: HashSet<String> = frame
             .as_deref()
@@ -668,7 +960,9 @@ impl DrawEngine {
             .map(|at| order[..at].iter().map(|id| (*id).to_owned()).collect())
             .unwrap_or_default();
         move |element: &DrawElement| {
-            let of = element.frame_id.as_deref()?;
+            let Some(of) = element.frame_id.as_deref() else {
+                return frame.is_none().then_some(moment);
+            };
             if Some(of) == frame.as_deref() {
                 let arrived = arrivals.get(&element.id).copied().unwrap_or(0.0);
                 (moment >= arrived).then_some(moment - arrived)
@@ -711,24 +1005,28 @@ impl DrawEngine {
     /// own acts have it when this one is done, so a forearm is aimed from where the
     /// raised upper arm has put its elbow. Stored nearest the turn of the act before.
     pub fn aim_act_at(&mut self, index: usize, sx: f64, sy: f64) -> bool {
-        if self.playing {
+        if self.playing || !Self::is_a_point(sx, sy) {
             return false;
         }
         let Some((reference, act, with)) = self.acting(index) else {
             return false;
         };
-        let since = self.pose_since(&reference, act.end());
+        let since = self.pose_since(&reference, &with, act.end());
         let lead = pose_lead(self.scene.iter_ordered(), since, &reference.id);
         let Some(back) = invert(lead) else {
             return false;
         };
         let at = self.screen_to_world(sx, sy);
-        let unit = unit_of(&reference);
+        // What it turns about: its own joint or middle — or, when its acts are its
+        // group's, the one place the whole group turns about.
+        let (pivot, unit) =
+            acting_pivot(self.scene.iter_ordered(), &reference.id).unwrap_or_else(|| {
+                let body = Body::of(&reference);
+                (body.pivot_or(body.centre()), unit_of(&reference))
+            });
         // As drawn: before what it is pinned to carried it, and before its own shift.
         let target = apply(back, [at.x, at.y]);
         let target = [target[0] - act.dx() * unit, target[1] - act.dy() * unit];
-        let body = Body::of(&reference);
-        let pivot = body.pivot_or(body.centre());
         let tip = with
             .iter()
             .map(|member| tip_in_world(member, pivot))
@@ -762,7 +1060,7 @@ impl DrawEngine {
     /// The two acts are solved as turns alone: a shift or a change of size on either is
     /// left as it is and not allowed for.
     pub fn reach_act_at(&mut self, index: usize, sx: f64, sy: f64) -> bool {
-        if self.playing {
+        if self.playing || !Self::is_a_point(sx, sy) {
             return false;
         }
         let Some((reference, act, with)) = self.acting(index) else {
@@ -785,7 +1083,7 @@ impl DrawEngine {
         else {
             return false;
         };
-        let since = self.pose_since(&reference, act.end());
+        let since = self.pose_since(&reference, &with, act.end());
         let lead = pose_lead(self.scene.iter_ordered(), since, &parent.id);
         let Some(back) = invert(lead) else {
             return false;
@@ -855,6 +1153,9 @@ impl DrawEngine {
         }
         self.act_preview = next;
         self.reveal_revision = self.reveal_revision.wrapping_add(1);
+        // The rig in its pose is live for the painter, as what a show moves is
+        // (`live.rs`): a slider turned repaints the arm and not the board.
+        self.refresh_show_live();
         self.request_draw();
     }
 
@@ -868,6 +1169,7 @@ impl DrawEngine {
     pub(super) fn end_act_preview(&mut self) {
         if self.act_preview.take().is_some() {
             self.reveal_revision = self.reveal_revision.wrapping_add(1);
+            self.refresh_show_live();
             self.request_draw();
         }
     }
@@ -888,12 +1190,13 @@ impl DrawEngine {
             .collect();
         let chosen = |element: &DrawElement| ids.contains(&element.id);
         let Some(draft) = draft else {
-            let since = self.pose_since(&reference, act.end());
+            let since = self.pose_since(&reference, &with, act.end());
             return scene_pose(self.scene.iter_ordered(), since, chosen);
         };
         // The draft in place of the act, on copies: the scene is not written to.
         let drafted: HashMap<String, DrawElement> = with
-            .into_iter()
+            .iter()
+            .cloned()
             .map(|mut member| {
                 let (acts, _) = with_act(&acts_of(&member), index, |act| draft.onto(act));
                 member.acts = stored_acts(&acts);
@@ -902,7 +1205,7 @@ impl DrawEngine {
             .collect();
         // The drafted act, wherever it is once the acts are in order again.
         let (acts, now) = with_act(&acts_of(&reference), index, |act| draft.onto(act));
-        let since = self.pose_since(&reference, acts[now].end());
+        let since = self.pose_since(&reference, &with, acts[now].end());
         scene_pose(
             self.scene
                 .iter_ordered()
@@ -974,28 +1277,139 @@ impl DrawEngine {
     /// no more than three motions and eight acts, every value in range, the acts in
     /// order, and whatever the defaults already say left out.
     pub fn set_animation(&mut self, motions: &[Motion], acts: &[Act], acts_every: Option<f64>) {
+        self.set_animation_trailing(Some(motions), Some(acts), acts_every, None);
+    }
+
+    /// [`Self::set_animation`], and with it how long what is pinned trails behind what it
+    /// is pinned to, in the same step: `Some` says it of every selected thing that is
+    /// pinned — 0 for not at all — and `None` leaves each as it is. A tail that wags is a
+    /// swing **and** a lag; a preset that had to say them in two calls would be two steps
+    /// of undo. What is pinned to nothing has nothing to trail behind, as
+    /// [`Self::set_loose`] has it.
+    ///
+    /// `motions` and `acts` are each **said or left**: `None` leaves that half of the
+    /// thing as it is. A preset that is a way of moving — a step, a sway — says only the
+    /// motions, and an arm that was pointed keeps pointing while it sways; one that is
+    /// something done once says only the acts. `acts_every` goes with the acts.
+    pub fn set_animation_trailing(
+        &mut self,
+        motions: Option<&[Motion]>,
+        acts: Option<&[Act]>,
+        acts_every: Option<f64>,
+        loose: Option<f64>,
+    ) {
         if self.playing {
             return;
         }
-        let motions: Vec<Motion> = motions
-            .iter()
-            .take(MAX_MOTIONS)
-            .map(|motion| motion.normalized())
-            .collect();
-        let motions = (!motions.is_empty()).then_some(motions);
-        let acts = stored_acts(acts);
-        let every = stored_every(acts_every).filter(|_| acts.is_some());
+        let motions = motions.map(|motions| {
+            let motions: Vec<Motion> = motions
+                .iter()
+                .take(MAX_MOTIONS)
+                .map(|motion| motion.normalized())
+                .collect();
+            (!motions.is_empty()).then_some(motions)
+        });
+        let acts = acts.map(|acts| {
+            let acts = stored_acts(acts);
+            let every = stored_every(acts_every).filter(|_| acts.is_some());
+            (acts, every)
+        });
         let changed = self
             .rigged()
             .into_iter()
             .map(|mut element| {
-                element.motion.clone_from(&motions);
-                element.acts.clone_from(&acts);
-                element.acts_every = every;
+                if let Some(motions) = &motions {
+                    element.motion.clone_from(motions);
+                }
+                if let Some((acts, every)) = &acts {
+                    element.acts.clone_from(acts);
+                    element.acts_every = *every;
+                }
+                if loose.is_some() {
+                    element.joint = element
+                        .joint
+                        .take()
+                        .map(|joint| Joint { loose, ..joint }.normalized());
+                }
                 element
             })
             .collect();
         self.write_rig(changed);
+    }
+
+    /// The joints the canvas shows: one mark for each joint of what is selected, where
+    /// it is and where the thing it is pinned to holds it ([`JointMark`]). `motion` is
+    /// what is moved at this moment ([`Self::motions_now`]): while an act is previewed
+    /// the marks are **in the pose**, on the joint as it is shown. None while a scene is
+    /// played — a show has no editor over it — and none in an export, whose view is
+    /// stripped of them with the rest of the chrome (`frame.rs`).
+    ///
+    /// A whole group given one joint shows one mark, not one for each member.
+    pub(super) fn joint_marks(&self, motion: &HashMap<String, Moved>) -> Vec<JointMark> {
+        if self.playing {
+            return Vec::new();
+        }
+        let shown = |element: &DrawElement, place: [f64; 2]| {
+            let [x, y] = motion
+                .get(&element.id)
+                .map_or(place, |moved| apply(moved.matrix, place));
+            Point { x, y }
+        };
+        let mut marks: Vec<JointMark> = Vec::new();
+        for element in self.rigged() {
+            let Some(joint) = joint_in_world(&element) else {
+                continue;
+            };
+            let to = element
+                .joint
+                .as_ref()
+                .and_then(|joint| joint.to.as_deref())
+                .and_then(|to| self.scene.get(to))
+                .filter(|to| !to.is_deleted && !is_frame(to))
+                .map(|to| {
+                    shown(
+                        to,
+                        joint_in_world(to).unwrap_or_else(|| Body::of(to).centre()),
+                    )
+                });
+            let mark = JointMark {
+                at: shown(&element, joint),
+                to,
+            };
+            if !marks.contains(&mark) {
+                marks.push(mark);
+            }
+        }
+        marks
+    }
+
+    /// What the selection is **pinned to**, for the canvas to outline: every live thing a
+    /// selected element's joint names, that is not itself selected — the same thing the
+    /// dashed line of its mark runs to ([`Self::joint_marks`]), shown whole, because on
+    /// strokes that cross a line to a middle does not say which of them it is. None
+    /// while a scene is played, and none in an export.
+    pub(super) fn pinned_to(&self) -> Vec<&DrawElement> {
+        if self.playing {
+            return Vec::new();
+        }
+        let selected = self.rigged();
+        let mut held: Vec<&DrawElement> = Vec::new();
+        for element in &selected {
+            let to = element
+                .joint
+                .as_ref()
+                .filter(|joint| joint.is_place())
+                .and_then(|joint| joint.to.as_deref())
+                .and_then(|to| self.scene.get(to))
+                .filter(|to| !to.is_deleted && !is_frame(to))
+                .filter(|to| !selected.iter().any(|own| own.id == to.id));
+            if let Some(to) = to {
+                if !held.iter().any(|there| there.id == to.id) {
+                    held.push(to);
+                }
+            }
+        }
+        held
     }
 
     /// The rig of `entering` — the selection, less its frames — for the panel.
@@ -1025,7 +1439,19 @@ impl DrawEngine {
                     .and_then(|every| stored_every(Some(every)))
             }))?,
             motions: Shared::of(entering.iter().map(|element| motions_of(element)))?,
+            scene: Shared::of(entering.iter().map(|element| self.scene_of(element)))?,
+            can_cut: matches!(entering, [only] if self.can_be_cut(only)),
         })
+    }
+
+    /// The live frame `element` is in: the scene it is played with.
+    fn scene_of(&self, element: &DrawElement) -> Option<String> {
+        element
+            .frame_id
+            .as_deref()
+            .and_then(|frame| self.scene.get(frame))
+            .filter(|frame| is_frame(frame) && !frame.is_deleted)
+            .map(|frame| frame.id.clone())
     }
 
     /// Lets go of every pin, among `elements` about to be put on this board, that names

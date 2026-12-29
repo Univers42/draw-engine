@@ -50,9 +50,96 @@ pub struct LayerKey {
 /// Marks a layer key as holding the whole scene (background, grid, elements, frame names).
 pub const WHOLE_SCENE: u64 = 0x5ce3_e000;
 
-/// Computes the chrome digest for a paint view — theme, grid, eraser marks, fonts epoch.
-/// This is the part of the layer key that changes when non-element chrome changes.
+/// Computes the chrome digest for a paint view — theme, grid, eraser marks, fonts epoch,
+/// and the moment of a show. This is the part of the layer key that changes when
+/// non-element chrome changes.
 pub fn chrome_digest(view: &PaintView) -> u64 {
+    digest(view, Some(view.reveal_revision))
+}
+
+/// [`chrome_digest`] without the moment of a show: what a picture of things that **stand
+/// still** depends on. The layers kept round what is live are keyed on this
+/// ([`kept_key`]) — on [`chrome_digest`] they were painted again at every moment
+/// something moved, which is every element of the board for one of them bobbing.
+pub fn still_digest(view: &PaintView) -> u64 {
+    digest(view, None)
+}
+
+/// Which of the two layers kept round what is live a key is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeptPart {
+    /// Everything under the first live element, on the paper and the grid.
+    Below,
+    /// Everything over the last, on nothing.
+    Above,
+}
+
+/// The key of a layer kept round what is live — a gesture's elements, or a show's — and
+/// holding `count` of the frame's elements.
+///
+/// What such a picture is good for:
+///
+/// - the same zoom, size and resolution, as any layer;
+/// - the same things standing still: `content` is the scene's `static_revision`, which
+///   moves when anything outside the live set changes and when the set itself does — a
+///   thing arriving in a show, or beginning to;
+/// - the same chrome, **less the moment of a show** ([`still_digest`]);
+/// - the same things not begun, and a show on or off (`waiting_revision`, `showing`):
+///   what has not begun is painted in neither layer, and a seek from a blank scene to a
+///   finished one changes nothing else a still thing could tell it by;
+/// - the same part, and the same `count`. The cuts are where the first and the last live
+///   element are in the stack, and a live element can go — deleted by someone else,
+///   mid-gesture — without anything above moving: the layer would then be a picture of
+///   fewer elements than it is asked for. With everything else here equal, how many it
+///   holds says which.
+pub fn kept_key(view: &PaintView, part: KeptPart, count: usize) -> LayerKey {
+    let mut hash = still_digest(view);
+    let mut eat = |bytes: &[u8]| {
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x1000_0000_01b3);
+        }
+    };
+    eat(&view.waiting_revision.to_le_bytes());
+    eat(&[u8::from(view.showing)]);
+    eat(&(count as u64).to_le_bytes());
+    let part = match part {
+        KeptPart::Below => BELOW_LIVE,
+        KeptPart::Above => ABOVE_LIVE,
+    };
+    LayerKey {
+        scale: view.camera.scale,
+        dpr: view.dpr,
+        width: view.width,
+        height: view.height,
+        content: view.static_revision,
+        chrome: hash ^ part,
+    }
+}
+
+/// Marks a layer key with what it holds, so a picture of one part of the scene can never
+/// be taken for a picture of another that happens to share the numbers.
+const BELOW_LIVE: u64 = 0xb3_10e0;
+const ABOVE_LIVE: u64 = 0xab_0e00;
+
+/// Where the first and the last live element are in `elements`, as `(first, end)`:
+/// `elements[..first]` is under every one of them, `elements[end..]` over every one, and
+/// `elements[first..end]` is the span that holds them. `(len, len)` when none is live.
+///
+/// While a show is on the span is painted whole at every moment, in order, still things
+/// and all: what moves is anywhere in the stack, and a still thing between two movers has
+/// to be over the one and under the other. Two kept pictures cannot say that; one span
+/// painted in order can, and is never wrong, only slower the further apart the first and
+/// the last mover are.
+pub fn live_span<T>(elements: &[T], is_live: impl Fn(&T) -> bool) -> (usize, usize) {
+    let Some(first) = elements.iter().position(&is_live) else {
+        return (elements.len(), elements.len());
+    };
+    let last = elements.iter().rposition(&is_live).unwrap_or(first);
+    (first, last + 1)
+}
+
+fn digest(view: &PaintView, moment: Option<u64>) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut eat = |bytes: &[u8]| {
         for byte in bytes {
@@ -76,8 +163,11 @@ pub fn chrome_digest(view: &PaintView) -> u64 {
     // The eraser's marks are painted into the layer, faded, so the layer is only good
     // for the marks it was painted with.
     eat(&view.erasing_revision.to_le_bytes());
-    // And so is a scene being played: each moment of it is a different picture.
-    eat(&view.reveal_revision.to_le_bytes());
+    // And so is a scene being played: each moment of it is a different picture — of
+    // what moves. A picture of what stands still is asked for without it.
+    if let Some(moment) = moment {
+        eat(&moment.to_le_bytes());
+    }
     // And the onion skin: what it ghosts is the scene's, which the content digest
     // covers, but whether it is on is not.
     eat(&[u8::from(!view.onion.is_empty())]);

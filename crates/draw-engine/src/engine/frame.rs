@@ -60,8 +60,20 @@ pub struct PaintView<'a> {
     /// far in between. What has arrived is not in it. Empty unless a scene is playing.
     pub reveal: &'a std::collections::HashMap<String, crate::scene::playback::Reveal>,
     /// Changes whenever `reveal` does, and at every new moment while something on screen
-    /// moves. The painter keys its cached layer on it.
+    /// moves. The painter keys its cached layer on it — the whole picture's, kept while
+    /// nothing is live. Not the two it keeps round what is live: see the next.
     pub reveal_revision: u64,
+    /// Changes when **what has not begun** does — the ids `reveal` holds at no progress —
+    /// and when a show starts or ends; never from one moment to the next of the same
+    /// things moving. What the painter's kept layers below and above the live elements
+    /// are keyed on (`render/scroll.rs` › `kept_key`): a thing that has not begun is in
+    /// neither, and nothing else of a moment changes a thing that stands still.
+    pub waiting_revision: u64,
+    /// Whether a show is on: a scene being played, or an act looked at. Then what is
+    /// live is the show's — things anywhere in the stack, with still things among them —
+    /// and the painter draws the whole span from the first to the last of them in order
+    /// (`render/scroll.rs` › `live_span`). False at rest and in an export.
+    pub showing: bool,
     /// What every moving element is doing at the moment being played, by id
     /// (`scene/motion.rs` › `Moved`): a matrix to put in front of its own, and its points
     /// when its line changes shape. What is not in it is painted as it always is. Empty
@@ -146,6 +158,16 @@ pub struct PaintView<'a> {
     /// The eraser's ring: its centre and radius, both in **screen** pixels. `None` unless
     /// the eraser is the tool and the pointer is on the canvas. See `eraser.rs`.
     pub eraser_ring: Option<(crate::camera::Point, f64)>,
+    /// The joints of what is selected, in the world: a ring at each and a dashed line to
+    /// what it is pinned to, in the pose while an act is previewed (`engine/rig.rs` ›
+    /// `joint_marks`). Empty with no joint selected, while a scene is played, and in an
+    /// export.
+    pub joint_marks: Vec<super::JointMark>,
+    /// What the selection is pinned to (`engine/rig.rs` › `pinned_to`): each traced along
+    /// its own shape, dashed, so it is plain **which** thing holds a joint where strokes
+    /// cross. In the pose while an act is previewed. Empty with nothing pinned selected,
+    /// while a scene is played, and in an export.
+    pub pinned_to: Vec<&'a DrawElement>,
 }
 
 impl<'a> PaintView<'a> {
@@ -212,7 +234,10 @@ fn without_editor_chrome(view: &mut PaintView<'_>) {
     view.binding_midpoint = None;
     view.erasing = no_marks();
     view.eraser_ring = None;
+    view.joint_marks = Vec::new();
+    view.pinned_to = Vec::new();
     view.reveal = no_reveal();
+    view.showing = false;
     view.motion = std::collections::HashMap::new();
     view.scratch = std::collections::HashMap::new();
     view.onion = std::collections::HashMap::new();
@@ -477,9 +502,15 @@ impl DrawEngine {
         // The text being typed is the host's editor's to show: painted as well, it showed
         // twice (`Renderer.ts@1118751f:259-267`). Nor is it framed — see `text_session.rs`.
         let editing = self.editing_text_id();
+        // A show has no editor over it: while a scene is played nothing is framed,
+        // traced or given handles, as nothing is marked with a joint. The selection is
+        // kept — it is what the panel is still showing — and is framed again when the
+        // show is let go. Played from the panel with a figure selected, every selected
+        // stroke used to be traced where it rests, a second figure over the one moving.
         let selected: Vec<&DrawElement> = self
             .selected_ids
             .iter()
+            .filter(|_| !self.playing)
             .filter(|id| editing != Some(id.as_str()))
             .filter_map(|id| self.scene.get(id))
             .filter(|el| !el.is_deleted)
@@ -539,13 +570,17 @@ impl DrawEngine {
                 _ => Vec::new(),
             },
         };
+        let radius_handles = if self.playing {
+            Vec::new()
+        } else {
+            self.radius_handles()
+        };
         let linear_handles_framed = self.multi_linear.is_none()
             && matches!(selected.as_slice(), [single] if !self.shows_point_handles(single));
         let active_handle = match &self.interaction {
             Some(super::Interaction::LinearPoint { handle, .. }) => Some(*handle),
             _ => None,
         };
-        let radius_handles = self.radius_handles();
         let active_radius_handle = match &self.interaction {
             Some(super::Interaction::CornerRadius { corner, .. }) => Some(*corner),
             _ => None,
@@ -553,6 +588,7 @@ impl DrawEngine {
         let (mut frame_clips, frame_names) = self.frame_chrome(&visible);
         let motion = self.motions_now();
         self.clip_what_the_show_moves(&mut frame_clips, &motion);
+        let joint_marks = self.joint_marks(&motion);
 
         // What peers are doing right now, painted in place of what is committed: a shape
         // moves on every screen while it is being moved. See `peers.rs`.
@@ -656,6 +692,8 @@ impl DrawEngine {
             erasing_revision: self.erasing_revision,
             reveal: &self.reveal,
             reveal_revision: self.reveal_revision,
+            waiting_revision: self.waiting_revision,
+            showing: self.playing || self.act_preview.is_some(),
             motion,
             scratch: crate::render::reveal::scratch_boxes(self.scene.iter_ordered(), &self.reveal),
             onion: self.onion_ghosts(),
@@ -683,6 +721,8 @@ impl DrawEngine {
             peer_marks,
             previews,
             eraser_ring: self.eraser_ring(),
+            joint_marks,
+            pinned_to: self.pinned_to(),
         }
     }
 

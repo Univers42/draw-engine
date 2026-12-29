@@ -14,6 +14,10 @@ impl DrawEngine {
         self.pointer_open = true;
         self.track_pointer(sx, sy);
         self.begin_pointer_step(sx, sy, additive, duplicate);
+        // A press on the board is back to the drawing: the pose looked at is let go —
+        // after the press has been read, so that what it landed on was found where it
+        // was shown (`Self::element_at`).
+        self.end_act_preview();
         self.refresh_live();
     }
 
@@ -604,6 +608,7 @@ impl DrawEngine {
                         ratio,
                         origin,
                         origin_points,
+                        origin_places,
                         label_font,
                         sticky,
                     } = self.resize_start(&single);
@@ -613,6 +618,7 @@ impl DrawEngine {
                         ratio,
                         origin,
                         origin_points,
+                        origin_places: Box::new(origin_places),
                         grab: Point {
                             x: press.x - edge.x,
                             y: press.y - edge.y,

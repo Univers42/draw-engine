@@ -11,6 +11,16 @@
 //! and throws the cache out, so the failure is a slow frame rather than a wrong one. The
 //! set is recomputed at every input step, because a gesture can change what it touches:
 //! an Alt-drag creates the copies it then moves.
+//!
+//! **A show is live too**: a scene being played, or an act being looked at
+//! (`playback.rs`, `rig.rs`). What moves and what is still coming in are another picture
+//! at every moment, and everything else on the board is not — so they are in the set,
+//! and one thing bobbing among two thousand costs that one thing. They are worked out at
+//! each moment shown, not at each input step: nothing else changes them. A show writes
+//! nothing, so the scene's `static_revision` cannot give a stale kept picture away as it
+//! does for a gesture; the two things that do change one — a thing beginning or
+//! arriving, and what has not begun — move the set here and the engine's
+//! `waiting_revision`, and the painter keys on both.
 
 use std::collections::HashSet;
 
@@ -48,7 +58,50 @@ impl DrawEngine {
                 ids.insert(line.id.clone());
             }
         }
+        // What the show has moving or coming in. Here and not in `local_live_ids`: a show
+        // is a way of looking, and what that hands out is sent to peers as our gesture.
+        ids.extend(self.show_live.iter().cloned());
         ids
+    }
+
+    /// Works out what the show changes at the moment being shown, and makes it live.
+    ///
+    /// What every motion and every act moves — what is carried along, pinned or as a
+    /// label, and what an act has hidden with it — and what is still coming in. **Not**
+    /// what has not begun: that is in no picture, and making it live would paint every
+    /// thing of every scene not yet told at every moment. Of the whole board and not of
+    /// the screen, so the camera moving changes nothing here; the painter cuts its
+    /// layers where the first and the last of them on screen are.
+    ///
+    /// Called wherever the moment changes — `set_playback_at`, `clear_playback`,
+    /// `preview_act`, the end of a preview — and nowhere else: nothing else changes it.
+    pub(crate) fn refresh_show_live(&mut self) {
+        let moved = self.motions_now();
+        self.show_live_from(&moved);
+    }
+
+    /// [`Self::refresh_show_live`], for a caller that has just asked what moves.
+    pub(crate) fn show_live_from(
+        &mut self,
+        moved: &std::collections::HashMap<String, crate::scene::motion::Moved>,
+    ) {
+        // What is coming in has not arrived, and so does not move yet: the two do not
+        // meet, but nothing here leans on it.
+        let coming_in = self
+            .reveal
+            .iter()
+            .filter(|(id, reveal)| reveal.progress > 0.0 && !moved.contains_key(*id))
+            .map(|(id, _)| id);
+        // Most moments change nothing: the same things move, somewhere else.
+        let same = self.show_live.len() == moved.len() + coming_in.clone().count()
+            && moved
+                .keys()
+                .chain(coming_in.clone())
+                .all(|id| self.show_live.contains(id));
+        if !same {
+            self.show_live = moved.keys().chain(coming_in).cloned().collect();
+        }
+        self.refresh_live();
     }
 
     /// What this engine's own gesture changes — never a peer's preview, which would be

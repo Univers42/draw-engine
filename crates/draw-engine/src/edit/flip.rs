@@ -88,6 +88,27 @@ fn flip_one(element: &DrawElement, axis: FlipAxis, lo: f64, hi: f64) -> DrawElem
             }
         }
     }
+    // Its joint is mirrored with it: across the same line, wherever that leaves it in
+    // the element's own coordinates — which for a box, whose inside is not mirrored, is
+    // the other side of the box.
+    crate::scene::rig::carry_places(element, &mut next, |[x, y]| {
+        if horizontal {
+            [lo + hi - x, y]
+        } else {
+            [x, lo + hi - y]
+        }
+    });
+    // And what it does is mirrored with it: a turn goes the other way round, a shift to
+    // the other side. Without this the joint was mirrored and the pose was not — a
+    // figure flipped to face the other way raised its arm into the ground.
+    if let Some(acts) = element.acts.as_deref() {
+        next.acts = Some(crate::scene::rig::acts_turned_over(
+            acts,
+            horizontal,
+            !horizontal,
+            0.0,
+        ));
+    }
     next
 }
 

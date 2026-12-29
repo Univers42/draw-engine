@@ -29,7 +29,11 @@ pub(crate) struct PaintStats {
     pub build_ms: f64,
     /// Issuing the drawing itself.
     pub paint_ms: f64,
+    /// How many elements the frame was handed: what is on screen, after culling.
     pub visible: usize,
+    /// How many of them it actually painted. None on a frame that kept its layer; the
+    /// live ones on a frame of a gesture or of a show; all of them on a full repaint.
+    pub painted: u64,
 }
 
 /// How many frames of history the log keeps.
@@ -66,6 +70,10 @@ pub(crate) struct FrameLog {
     last_start: f64,
     /// Every frame since the engine started, not just the ones still in the window.
     pub total: u64,
+    /// Every element those frames painted between them. Of this engine's frames only:
+    /// an export paints elements too, onto a canvas of its own, and a thumbnail taken in
+    /// the middle of a measurement is not what the board's frames cost.
+    pub painted: u64,
 }
 
 impl Default for FrameLog {
@@ -76,12 +84,13 @@ impl Default for FrameLog {
             filled: 0,
             last_start: 0.0,
             total: 0,
+            painted: 0,
         }
     }
 }
 
 impl FrameLog {
-    fn record(&mut self, started: f64, build_ms: f64, paint_ms: f64) {
+    fn record(&mut self, started: f64, build_ms: f64, paint_ms: f64, painted: u64) {
         // The first frame has no predecessor, so it has no interval — recording one
         // would put the whole time since page load into the distribution.
         let interval_ms = if self.total == 0 {
@@ -98,6 +107,7 @@ impl FrameLog {
         self.next = (self.next + 1) % FRAME_HISTORY;
         self.filled = (self.filled + 1).min(FRAME_HISTORY);
         self.total += 1;
+        self.painted += painted;
     }
 
     fn window(&self) -> &[FrameSample] {
@@ -436,8 +446,10 @@ fn paint_frame(cell: &Rc<RefCell<EngineCell>>) {
     }
     let built = now_ms();
     let visible = view.elements.len();
+    let painted_before = paint::elements_painted();
     CanvasPainter { ctx: &surface.ctx }.paint(&view);
     let painted = now_ms();
+    let painted_elements = paint::elements_painted() - painted_before;
     drop(view);
 
     cell.engine.take_dirty();
@@ -450,9 +462,10 @@ fn paint_frame(cell: &Rc<RefCell<EngineCell>>) {
         build_ms: built - started,
         paint_ms: painted - built,
         visible,
+        painted: painted_elements,
     };
     cell.frames
-        .record(started, built - started, painted - built);
+        .record(started, built - started, painted - built, painted_elements);
 }
 
 fn emit_events(cell: &Rc<RefCell<EngineCell>>) {

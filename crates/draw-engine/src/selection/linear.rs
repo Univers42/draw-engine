@@ -133,6 +133,11 @@ pub fn from_world_points(element: &DrawElement, world: &[Point]) -> DrawElement 
             .map(|p| [p.x - first.x, p.y - first.y])
             .collect(),
     );
+    // Its joint is a place in its own coordinates, and those have just changed under it:
+    // it stays where it is in the world. A caller that moved the points by a rule — a
+    // resize, a flip, a turn — moves the joint by the same rule afterwards
+    // (`scene/rig.rs` › `carry_places`).
+    crate::scene::rig::carry_places(element, &mut next, |place| place);
     next
 }
 
@@ -563,6 +568,12 @@ fn normalise_points(element: &mut DrawElement, mut points: Vec<[f64; 2]>) {
         }
         element.x += shift[0];
         element.y += shift[1];
+        // Its joint is a place among its points: with the origin moved under them, its
+        // numbers move as theirs do and it stays where it was — an edit of one point
+        // leaves the joint alone.
+        crate::scene::rig::Places::of(element)
+            .mapped(|[x, y]| [x - shift[0], y - shift[1]])
+            .put_on(element);
     }
 
     let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);

@@ -18,6 +18,7 @@ use crate::scene::geometry::{
     is_transparent, mirror_signs, rotation_center,
 };
 use crate::scene::path_cut::PathPiece;
+use crate::scene::rig::{carry_places, Cut};
 use crate::selection::linear::{
     from_world_points, path_fraction_at_point, path_point_at_fraction, world_points,
 };
@@ -373,7 +374,24 @@ pub fn piece_element(source: &DrawElement, piece: &PathPiece) -> DrawElement {
     if next.kind != DrawElementType::Arrow && closes && !is_transparent(&next.background_color) {
         next.background_color = "transparent".into();
     }
+    settle_places(source, &mut next, piece.has_start, piece.has_end);
     next
+}
+
+/// Gives `next`, a piece of `source`, what `source` keeps in its own coordinates beside
+/// its points (`scene/rig.rs` › `Places`): its joint **where it is in the world** — a
+/// piece has an origin of its own, and the joint's numbers are not the same place from
+/// there — and, of the samples past a cut, those past an end the piece still has. An end
+/// this cut made is an end: nothing is past it.
+fn settle_places(source: &DrawElement, next: &mut DrawElement, has_start: bool, has_end: bool) {
+    carry_places(source, next, |place| place);
+    next.cut = next.cut.take().and_then(|cut| {
+        Cut {
+            before: cut.before.filter(|_| has_start),
+            after: cut.after.filter(|_| has_end),
+        }
+        .normalized()
+    });
 }
 
 /// `source` as a closed path through `ring`, with nothing a shape has that a path does
@@ -398,6 +416,8 @@ fn loop_through(source: &DrawElement, ring: &[Point]) -> DrawElement {
     if next.kind == DrawElementType::Line {
         next.polygon = Some(true);
     }
+    // A loop has no end for anything to be past.
+    settle_places(source, &mut next, false, false);
     next
 }
 

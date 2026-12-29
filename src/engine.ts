@@ -1108,9 +1108,22 @@ export class DrawEngine {
   /**
    * Replaces the selection's motions, acts and how often the acts start over, in one
    * step: what a preset writes. Held to what each may be, as the single setters do.
+   *
+   * `motions` and `acts` are each said or left: `null` leaves that half of the thing as
+   * it is (and `actsEvery` goes with the acts), `[]` takes all of it away. A preset that
+   * is a way of moving says the motions alone, and an arm that points keeps pointing.
+   *
+   * `loose` says, in the same step, how long what is pinned trails behind what it is
+   * pinned to, in milliseconds — 0 for not at all. `null` leaves each as it is, and what
+   * is pinned to nothing has nothing to trail behind (`setLoose`).
    */
-  setAnimation(motions: Motion[], acts: Act[], actsEvery: number | null = null): void {
-    this.inner.setAnimation(JSON.stringify({ motions, acts, actsEvery }));
+  setAnimation(
+    motions: Motion[] | null,
+    acts: Act[] | null,
+    actsEvery: number | null = null,
+    loose: number | null = null,
+  ): void {
+    this.inner.setAnimation(JSON.stringify({ motions, acts, actsEvery, loose }));
   }
 
   /**
@@ -1118,10 +1131,20 @@ export class DrawEngine {
    * canvas pixels. Within 12 pixels of an end of a selected stroke it is that end; it is
    * pinned to the topmost thing under it; and on the middle of one open stroke or line it
    * cuts the stroke in two there, the far piece pinned to the other and selected.
-   * `"cut"`, `"set"`, or `null` when nothing selected can have a joint. One step.
+   * `"cut"`, `"set"`, `"end"` — set, on an end of a stroke that `cutJointAt` could cut
+   * further along — or `null` when nothing selected can have a joint. One step.
    */
   setJointAt(sx: number, sy: number): JointPlaced {
     return (this.inner.setJointAt(sx, sy) ?? null) as JointPlaced;
+  }
+
+  /**
+   * The next joint along the selected stroke: cuts it in two where the pointer is on its
+   * line, the far piece pinned to the other and selected — and does nothing else. A
+   * click off the line, or on an end, moves no joint and answers `false`. One step.
+   */
+  cutJointAt(sx: number, sy: number): boolean {
+    return this.inner.cutJointAt(sx, sy);
   }
 
   /** Takes the joint off the selection; what was pinned to it stays pinned. One step. */

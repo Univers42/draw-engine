@@ -25,6 +25,7 @@
 use crate::camera::{Point, WorldBounds};
 use crate::scene::element::DrawElement;
 use crate::scene::geometry::{is_point_based, rotation_center};
+use crate::scene::rig::{carry_places, Places};
 use crate::selection::linear::{from_world_points, world_points};
 use crate::selection::HandleKind;
 
@@ -66,6 +67,10 @@ pub struct GroupOrigin {
     /// is measured from, so a flip or a let-go Shift gives them back.
     pub base_height: Option<f64>,
     pub base_font_size: Option<f64>,
+    /// Its joint and the samples past its cut ends as they were when the drag began
+    /// (`scene/rig.rs` › `Places`): places in its own coordinates, scaled and turned from
+    /// here on every move for the reason `points` is.
+    pub places: Places,
 }
 
 impl GroupOrigin {
@@ -78,6 +83,7 @@ impl GroupOrigin {
         at.height = self.height;
         at.angle = self.angle;
         at.points.clone_from(&self.points);
+        self.places.clone().put_on(&mut at);
         at
     }
 }
@@ -89,8 +95,19 @@ impl GroupOrigin {
 /// moved a leftward line a whole width on a flip, and pivoted it about a point outside
 /// it — so it is transformed through its points instead, which is exact.
 fn map_points(from: &DrawElement, map: impl Fn(Point) -> Point) -> DrawElement {
-    let world: Vec<Point> = world_points(from).into_iter().map(map).collect();
-    from_world_points(from, &world)
+    let world: Vec<Point> = world_points(from).into_iter().map(&map).collect();
+    let mut next = from_world_points(from, &world);
+    // Its joint goes where its points go.
+    carry_places(from, &mut next, through(map));
+    next
+}
+
+/// `map` as a rule for a place written as two numbers.
+fn through(map: impl Fn(Point) -> Point) -> impl Fn([f64; 2]) -> [f64; 2] {
+    move |[x, y]| {
+        let to = map(Point { x, y });
+        [to.x, to.y]
+    }
 }
 
 impl GroupFrame {
@@ -116,6 +133,7 @@ impl GroupFrame {
                         points: e.points.clone(),
                         base_height: e.base_height,
                         base_font_size: e.base_font_size,
+                        places: Places::of(e),
                     },
                 )
             })
@@ -380,8 +398,20 @@ pub fn resize_group(
                 }
                 // The turn goes with the mirror — see `flipped_angle`.
                 next.angle = flipped_angle(from.angle, flip_by_x, flip_by_y);
+                // And its joint with the box: scaled about the anchor as the box is.
+                carry_places(&from, &mut next, |[x, y]| {
+                    [ax + (x - ax) * sx, ay + (y - ay) * sy]
+                });
                 next
             };
+            // Dragged through to the other side, what it does is mirrored with it — from
+            // the acts as they were when the drag began (`origin.restore`), never from
+            // the last move's, which would mirror them back.
+            if let Some(acts) = from.acts.as_deref() {
+                next.acts = Some(crate::scene::rig::acts_turned_over(
+                    acts, flip_by_x, flip_by_y, 0.0,
+                ));
+            }
 
             // Text has to grow with its box or it stops fitting — by its width, which with
             // a text in the selection is the scale of both axes (`measureFontSizeFromWidth`,

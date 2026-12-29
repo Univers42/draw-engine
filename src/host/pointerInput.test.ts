@@ -454,3 +454,39 @@ describe("a release the canvas never hears of", () => {
     assert.deepEqual(menus, []);
   });
 });
+
+describe("a finger's moves on the board", () => {
+  /** A touch move as the platform hands it over. */
+  const touchMove = (cancelable: boolean) => ({
+    cancelable,
+    defaultPrevented: false,
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+  });
+
+  it("are cancelled, so the browser has no fling to run and the next tap is a tap", () => {
+    // A finger that leaves the board still moving is a fling to the browser, on a page
+    // that scrolls nowhere; a touch that lands while it "runs" stops it and gets no
+    // click. `e2e/mobile.spec.ts` holds that on a real page; this holds the wiring.
+    const { fire } = bound(stubEngine());
+    const move = touchMove(true);
+    fire("touchmove", move as never);
+    assert.equal(move.defaultPrevented, true);
+  });
+
+  it("are left alone once the browser has taken them: nothing to cancel, and no warning", () => {
+    const { fire } = bound(stubEngine());
+    const move = touchMove(false);
+    fire("touchmove", move as never);
+    assert.equal(move.defaultPrevented, false);
+  });
+
+  it("are no longer listened for once the canvas is let go", () => {
+    const { fire, detach } = bound(stubEngine());
+    detach();
+    const move = touchMove(true);
+    fire("touchmove", move as never);
+    assert.equal(move.defaultPrevented, false);
+  });
+});

@@ -28,12 +28,14 @@ use std::f64::consts::{PI, TAU};
 
 use serde::{Deserialize, Serialize};
 
-use super::element::DrawElement;
+use super::element::{DrawElement, DrawElementType};
 use super::motion::{
-    about, apply, as_one, deforms, fastened, group_motion, joint_in_world, motions_of, moves, mul,
-    own, shift, turn, GroupMotion, Moved, STILL,
+    about, apply, as_one, deforms, element_matrix, fastened, group_motion, invert, joint_in_world,
+    motions_of, moves, mul, own, shift, turn, Body, GroupMotion, Moved, STILL,
 };
 use super::playback::unit_end;
+use crate::freehand::Beyond;
+use crate::text::layout::unit_of;
 
 /// The most acts one element has. The contract refuses a longer list; one that reached
 /// here anyway is read as its first eight by time.
@@ -104,6 +106,14 @@ impl Joint {
         }
     }
 
+    /// Whether it is a place at all: both of its numbers are numbers. One that is not —
+    /// a document that says so, or a pointer that was nowhere — turns nothing
+    /// (`motion.rs` › `joint_in_world`), and is never written by the engine: as JSON it
+    /// would be `null`, which the contract refuses and the engine cannot read back.
+    pub fn is_place(&self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
+    }
+
     /// How long it trails behind, from 0 to [`MAX_LOOSE_MS`].
     pub fn loose(&self) -> f64 {
         number(self.loose, 0.0, 0.0, MAX_LOOSE_MS)
@@ -116,6 +126,254 @@ impl Joint {
         self.loose = Some(self.loose()).filter(|loose| *loose > 0.0 && self.to.is_some());
         self
     }
+}
+
+/// The most samples kept from past one end of a cut: what the ink at the cut is made
+/// from. One gives the direction the line had there, the second how fast the pen was.
+pub const MAX_CUT_SAMPLES: usize = 2;
+
+/// What a freehand stroke cut in two at a joint keeps of the stroke it was: the samples
+/// that were **past** each of its cut ends, in its own coordinates as its points are.
+///
+/// A stroke's ink is as wide as the pen was slow and leans the way the line was going
+/// (`freehand.rs`), both worked out from the samples either side. Cut in two, each piece
+/// would start over at the cut — full width, and square to its own first step — and the
+/// cut would show as a nick. With these the ink at the cut is the ink the whole stroke
+/// had there (`freehand.rs` › `stroke_outline_cut`), so two pieces at rest are the line
+/// there was.
+///
+/// `before` are the samples before its first point, in the order they were drawn, and
+/// `after` the ones after its last. An end that was not cut has none.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Cut {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Vec<[f64; 2]>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<Vec<[f64; 2]>>,
+}
+
+/// `samples` when every one of them is a place, and nothing when one is not.
+fn places(samples: Option<&Vec<[f64; 2]>>) -> &[[f64; 2]] {
+    samples
+        .map(Vec::as_slice)
+        .filter(|samples| samples.iter().flatten().all(|value| value.is_finite()))
+        .unwrap_or(&[])
+}
+
+impl Cut {
+    /// The samples before its first point that are read: the last [`MAX_CUT_SAMPLES`].
+    pub fn before(&self) -> &[[f64; 2]] {
+        let all = places(self.before.as_ref());
+        &all[all.len().saturating_sub(MAX_CUT_SAMPLES)..]
+    }
+
+    /// The samples after its last point that are read: the first [`MAX_CUT_SAMPLES`].
+    pub fn after(&self) -> &[[f64; 2]] {
+        let all = places(self.after.as_ref());
+        &all[..all.len().min(MAX_CUT_SAMPLES)]
+    }
+
+    /// The two as the ink is made from them ([`Beyond`]).
+    pub fn beyond(&self) -> Beyond<'_> {
+        Beyond {
+            before: self.before(),
+            after: self.after(),
+        }
+    }
+
+    /// This as it is stored: what is read of each end, and `None` for nothing at all,
+    /// which is never written.
+    #[must_use]
+    pub fn normalized(&self) -> Option<Self> {
+        let kept = |samples: &[[f64; 2]]| (!samples.is_empty()).then(|| samples.to_vec());
+        let (before, after) = (kept(self.before()), kept(self.after()));
+        (before.is_some() || after.is_some()).then_some(Self { before, after })
+    }
+
+    /// These samples gone with a stroke whose points a motion has taken from `rest` to
+    /// `now`: each end's samples go where that end's last step has gone — shifted with
+    /// the end, and turned as far as the step into it has turned. A bend turns
+    /// neighbouring points by all but the same angle, so the line past the cut is the
+    /// line the bent stroke would have had there.
+    #[must_use]
+    pub fn carried(&self, rest: &[[f64; 2]], now: &[[f64; 2]]) -> Self {
+        if rest.len() < 2 || rest.len() != now.len() {
+            return self.clone();
+        }
+        let last = rest.len() - 1;
+        // Where `sample` goes when the end `at` has gone to `to`, its neighbour `beside`
+        // to `to_beside`.
+        let with = |at: usize, beside: usize| {
+            let was = [rest[beside][0] - rest[at][0], rest[beside][1] - rest[at][1]];
+            let is = [now[beside][0] - now[at][0], now[beside][1] - now[at][1]];
+            let turned = if was[0].hypot(was[1]) > 0.0 && is[0].hypot(is[1]) > 0.0 {
+                is[1].atan2(is[0]) - was[1].atan2(was[0])
+            } else {
+                0.0
+            };
+            let (sin, cos) = turned.sin_cos();
+            move |sample: [f64; 2]| {
+                let (dx, dy) = (sample[0] - rest[at][0], sample[1] - rest[at][1]);
+                [
+                    now[at][0] + dx * cos - dy * sin,
+                    now[at][1] + dx * sin + dy * cos,
+                ]
+            }
+        };
+        Self {
+            before: self
+                .before
+                .as_ref()
+                .map(|samples| samples.iter().copied().map(with(0, 1)).collect()),
+            after: self
+                .after
+                .as_ref()
+                .map(|samples| samples.iter().copied().map(with(last, last - 1)).collect()),
+        }
+    }
+}
+
+/// The samples past the cut ends of `element`, for its ink: none for anything but a
+/// freehand stroke, and for one that was never cut.
+pub fn beyond_of(element: &DrawElement) -> Beyond<'_> {
+    element
+        .cut
+        .as_ref()
+        .filter(|_| element.kind == DrawElementType::Freedraw)
+        .map_or(Beyond::NONE, Cut::beyond)
+}
+
+/// What an element keeps in its own coordinates beside its points: its [`Joint`], and
+/// the samples past its cut ends ([`Cut`]). Whatever moves its points has to move these
+/// the same way, or the joint is left where the thing no longer is.
+///
+/// And its [`Act`]s, which are no place but have a **hand**: a turn is one way round and
+/// a shift is to one side. They go through every map unchanged, and are here so that
+/// what turns the element over ([`Places::turned_over`]) has them as they were when the
+/// drag began — a drag is worked out afresh from its start at every move, and acts
+/// mirrored from the move before would be mirrored back.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Places {
+    pub joint: Option<Joint>,
+    pub cut: Option<Cut>,
+    pub acts: Option<Vec<Act>>,
+}
+
+impl Places {
+    /// The places `element` has.
+    pub fn of(element: &DrawElement) -> Self {
+        Self {
+            joint: element.joint.clone(),
+            cut: element.cut.clone(),
+            acts: element.acts.clone(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.joint.is_none() && self.cut.is_none() && self.acts.is_none()
+    }
+
+    /// These for a thing that has been **turned over**: mirrored side to side (`by_x`),
+    /// top to bottom (`by_y`), or both — along axes turned `angle` radians from the
+    /// world's, which is the element's own turn when it is mirrored in its own box and 0
+    /// when it is mirrored on the board. The places are not touched: they are mapped
+    /// with the points. The acts are mirrored ([`acts_turned_over`]).
+    #[must_use]
+    pub fn turned_over(mut self, by_x: bool, by_y: bool, angle: f64) -> Self {
+        self.acts = self
+            .acts
+            .map(|acts| acts_turned_over(&acts, by_x, by_y, angle));
+        self
+    }
+
+    /// These with every place put through `map`: own coordinates in, own coordinates out.
+    #[must_use]
+    pub fn mapped(&self, map: impl Fn([f64; 2]) -> [f64; 2]) -> Self {
+        let all = |samples: &Option<Vec<[f64; 2]>>| {
+            samples
+                .as_ref()
+                .map(|samples| samples.iter().map(|sample| map(*sample)).collect())
+        };
+        Self {
+            joint: self.joint.as_ref().map(|joint| {
+                let [x, y] = map([joint.x, joint.y]);
+                Joint {
+                    x,
+                    y,
+                    ..joint.clone()
+                }
+            }),
+            cut: self.cut.as_ref().map(|cut| Cut {
+                before: all(&cut.before),
+                after: all(&cut.after),
+            }),
+            acts: self.acts.clone(),
+        }
+    }
+
+    /// Writes these onto `element`, in place of the ones it has.
+    pub fn put_on(self, element: &mut DrawElement) {
+        element.joint = self.joint;
+        element.cut = self.cut;
+        element.acts = self.acts;
+    }
+}
+
+/// Gives `next` the places of `from`, each put where `map` takes it **in the world**:
+/// out of `from`'s own coordinates, through `map`, into `next`'s own. What a resize, a
+/// flip and a turn of a group do with the point they scale, mirror or turn every other
+/// point by; with a `map` that changes nothing, the places stay where they are in the
+/// world while the element's own origin moves under them — a stroke cut in pieces.
+///
+/// Nothing is done for an element with no places, which is nearly every one.
+pub fn carry_places(
+    from: &DrawElement,
+    next: &mut DrawElement,
+    map: impl Fn([f64; 2]) -> [f64; 2],
+) {
+    let places = Places::of(from);
+    if places.is_empty() {
+        return;
+    }
+    let out = element_matrix(from);
+    let Some(back) = invert(element_matrix(next)) else {
+        return;
+    };
+    places
+        .mapped(|own| apply(back, map(apply(out, own))))
+        .put_on(next);
+}
+
+/// `acts` for a thing that has been turned over — mirrored side to side (`by_x`), top
+/// to bottom (`by_y`) or both, along axes turned `angle` radians from the world's — so
+/// that what it does is the mirror image of what it did: a figure flipped to face the
+/// other way raises its arm, and does not drive it into the ground.
+///
+/// A mirror reverses the way round a turn goes, so mirrored once the turn is the other
+/// way; mirrored both ways it is half a turn of the whole thing, and a turn is as it
+/// was. The shift is a direction in the world and is mirrored as one: `R(angle) ·
+/// diag(±1, ±1) · R(−angle)`. How long, how big, seen or not, and when, are no direction.
+pub fn acts_turned_over(acts: &[Act], by_x: bool, by_y: bool, angle: f64) -> Vec<Act> {
+    if !by_x && !by_y {
+        return acts.to_vec();
+    }
+    let (sin, cos) = angle.sin_cos();
+    let (kx, ky) = (if by_x { -1.0 } else { 1.0 }, if by_y { -1.0 } else { 1.0 });
+    acts.iter()
+        .map(|act| {
+            // Into the mirror's own axes, mirrored, and out again.
+            let (dx, dy) = (act.dx(), act.dy());
+            let (along, across) = (dx * cos + dy * sin, -dx * sin + dy * cos);
+            let (along, across) = (along * kx, across * ky);
+            Act {
+                turn: act.turn.map(|turn| if by_x == by_y { turn } else { -turn }),
+                dx: Some(along * cos - across * sin),
+                dy: Some(along * sin + across * cos),
+                ..*act
+            }
+            .normalized()
+        })
+        .collect()
 }
 
 /// How an act gets where it is going, when not along a smooth step.
@@ -484,11 +742,68 @@ struct Member<'a> {
     element: &'a DrawElement,
     /// How long ago it arrived, in milliseconds; `None` while it has not.
     since: Option<f64>,
+    /// It has not arrived, and is on its way in: being drawn, fading up, sliding to its
+    /// place. It does nothing of its own yet — no act has begun, no motion is taken up —
+    /// and it **goes with what it is pinned to** all the same, from the first of it. A
+    /// forearm drawn after its upper arm has risen is drawn on the end of that arm.
+    coming: bool,
     /// Which run of siblings sharing their outermost group it is of: the scene, and where
     /// in it the run begins.
     unit: (usize, usize),
     /// The group it moves with when its group moves as one: an index into the groups.
     group: Option<usize>,
+    /// The group it **acts** with, when its acts are its group's ([`acts_as_one`]): an
+    /// index into [`Cast::acting`]. Its own acts are then not read by itself.
+    acts_with: Option<usize>,
+}
+
+/// The acts of a group that acts as one: what every member was given alike.
+struct GroupActs {
+    acts: Vec<Act>,
+    every: Option<f64>,
+    /// What the group turns and scales about, in the world: the one joint the whole
+    /// group was given, or the middle of the box round all of it.
+    pivot: [f64; 2],
+    /// What a length is multiplied by: the unit of the largest member, as for a motion.
+    unit: f64,
+    /// How long ago the last of it arrived: its acts count from then. `None` while any
+    /// of it has not.
+    since: Option<f64>,
+}
+
+/// The acts `members` — a unit, the run of siblings sharing their outermost group — do
+/// **as one**, and how often they start over: the acts every member was given, when
+/// there are two members or more and every one of them has the same. `None` otherwise:
+/// then each thing's acts are its own.
+///
+/// Acts written on a whole group selected as one are the same on every member, and that
+/// is what makes them the group's: one body, about one place, from one moment. Read
+/// member by member a group came apart — each stroke counted from its own arrival and
+/// turned about its own middle.
+pub fn acts_as_one(members: &[&DrawElement]) -> Option<(Vec<Act>, Option<f64>)> {
+    let (first, rest) = members.split_first()?;
+    if rest.is_empty() {
+        return None;
+    }
+    let read = |member: &DrawElement| {
+        let acts = stored_acts(member.acts.as_deref()?)?;
+        Some((acts, stored_every(member.acts_every)))
+    };
+    let said = read(first)?;
+    rest.iter()
+        .all(|member| read(member).as_ref() == Some(&said))
+        .then_some(said)
+}
+
+/// What a group whose acts are `acts` turns about, and what its lengths are multiplied
+/// by: the body `members` are together (`motion.rs` › `Body::of_group`).
+fn group_pivot(members: &[&DrawElement]) -> Option<([f64; 2], f64)> {
+    let body = Body::of_group(members.iter().copied())?;
+    let unit = members
+        .iter()
+        .map(|member| unit_of(member))
+        .fold(f64::MIN_POSITIVE, f64::max);
+    Some((body.pivot_or(body.centre()), unit))
 }
 
 /// A moment of the show: the clock the loops run from, and how far back from now it is —
@@ -506,6 +821,8 @@ struct Cast<'a> {
     by_id: HashMap<&'a str, usize>,
     /// Each group that moves as one, and how long ago the last of it arrived.
     groups: Vec<(GroupMotion, f64)>,
+    /// Each group that acts as one.
+    acting: Vec<GroupActs>,
     labels: Vec<&'a DrawElement>,
     /// Whether motions are read. Without them it is a **pose**: acts, and nothing else.
     motions: bool,
@@ -521,18 +838,23 @@ impl<'a> Cast<'a> {
     fn of(
         ordered: impl Iterator<Item = &'a DrawElement>,
         since: impl Fn(&DrawElement) -> Option<f64>,
+        coming: impl Fn(&DrawElement) -> bool,
         motions: bool,
     ) -> Option<Self> {
         // A scene's children, scene by scene in the order each scene first appears, and
         // the labels apart: a label is no member of a unit, it rides its shape.
         let mut scenes: Vec<Vec<&DrawElement>> = Vec::new();
-        let mut scene_of: HashMap<&str, usize> = HashMap::new();
+        let mut scene_of: HashMap<Option<&str>, usize> = HashMap::new();
         let mut labels: Vec<&DrawElement> = Vec::new();
         let mut any = false;
         for element in ordered.filter(|element| !element.is_deleted) {
-            let Some(frame) = element.frame_id.as_deref() else {
+            // Only what is in a scene is in a show. A **pose** is looked at at rest, on
+            // the board, and there a thing in no scene has its acts to look at as well:
+            // what is in none is read as one scene of its own.
+            let frame = element.frame_id.as_deref();
+            if frame.is_none() && motions {
                 continue;
-            };
+            }
             any |= has_acts(element)
                 || (motions && element.motion.as_ref().is_some_and(|list| !list.is_empty()));
             if element.container_id.is_some() {
@@ -552,6 +874,7 @@ impl<'a> Cast<'a> {
             members: Vec::new(),
             by_id: HashMap::new(),
             groups: Vec::new(),
+            acting: Vec::new(),
             labels,
             motions,
         };
@@ -575,13 +898,33 @@ impl<'a> Cast<'a> {
                         cast.groups.push(group);
                         cast.groups.len() - 1
                     });
+                // And it acts as one from then too. In a pose everything is on the board:
+                // what the moment looked at has not reached is not waited for.
+                let begun = if motions {
+                    last
+                } else {
+                    here.iter().flatten().copied().reduce(f64::min)
+                };
+                let acts_with = acts_as_one(unit).and_then(|(acts, every)| {
+                    let (pivot, scale) = group_pivot(unit)?;
+                    cast.acting.push(GroupActs {
+                        acts,
+                        every,
+                        pivot,
+                        unit: scale,
+                        since: begun,
+                    });
+                    Some(cast.acting.len() - 1)
+                });
                 for (member, ago) in unit.iter().copied().zip(here) {
                     cast.by_id.insert(member.id.as_str(), cast.members.len());
                     cast.members.push(Member {
                         element: member,
                         since: ago,
+                        coming: ago.is_none() && coming(member),
                         unit: (scene, at),
                         group,
+                        acts_with,
                     });
                 }
                 at = end;
@@ -598,15 +941,24 @@ impl<'a> Cast<'a> {
             .map_or(0.0, |since| (since - moment.back).max(0.0))
     }
 
-    /// What member `index` is pinned to: a thing of a scene that has arrived, as it has
-    /// itself. A pin to what is missing, deleted or not yet there is read as none.
+    /// Whether member `index` is in the picture: arrived, or on its way in.
+    fn there(&self, index: usize) -> bool {
+        let member = &self.members[index];
+        member.since.is_some() || member.coming
+    }
+
+    /// What member `index` is pinned to: a thing of a scene that is there — arrived, or
+    /// coming in — as it is itself. A pin to what is missing, deleted or not begun is
+    /// read as none.
     fn parent(&self, index: usize) -> Option<usize> {
         let member = &self.members[index];
-        member.since?;
+        if !self.there(index) {
+            return None;
+        }
         joint_in_world(member.element)?;
         let to = member.element.joint.as_ref()?.to.as_deref()?;
         let parent = *self.by_id.get(to)?;
-        (parent != index && self.members[parent].since.is_some()).then_some(parent)
+        (parent != index && self.there(parent)).then_some(parent)
     }
 
     /// Member `index` and what it is pinned to, and what that is pinned to, upwards: no
@@ -654,15 +1006,63 @@ impl<'a> Cast<'a> {
                 }))
     }
 
+    /// Whether anything the first of `chain` is pinned to, **however far up**, is of its
+    /// own group: then what the group does as one is in that thing's matrix already, and
+    /// has come down the chain to this one. Not only the thing it is pinned to itself: a
+    /// hand pinned to a prop pinned to the body of the hand's own group has the group's
+    /// motion through the prop.
+    fn carried_by_its_group(&self, chain: &[usize]) -> bool {
+        let unit = self.members[chain[0]].unit;
+        chain[1..]
+            .iter()
+            .any(|link| self.members[*link].unit == unit)
+    }
+
+    /// What the acts of its group do to the first of `chain` at `moment`, when its group
+    /// acts as one: one matrix for all of the group, and whether the group is hidden.
+    /// The matrix is left out — [`STILL`] — when the group has carried it here already
+    /// ([`Self::carried_by_its_group`]); hidden is said all the same.
+    fn acted_as_one(&self, chain: &[usize], moment: Moment) -> ([f64; 6], bool) {
+        let Some(group) = self.members[chain[0]].acts_with else {
+            return (STILL, false);
+        };
+        let group = &self.acting[group];
+        let Some(since) = group.since else {
+            return (STILL, false);
+        };
+        let pose = pose_at(&group.acts, group.every, (since - moment.back).max(0.0));
+        if self.carried_by_its_group(chain) {
+            return (STILL, pose.hidden);
+        }
+        (pose_matrix(&pose, group.pivot, group.unit), pose.hidden)
+    }
+
+    /// What the first of `chain` does by itself at `moment`: its own motions in front of
+    /// its own acts — and of its group's acts in place of its own, when its group acts
+    /// as one. A group that acts is one body, so its act is done first and each member's
+    /// own motion on top of it, as a wing flaps on a body that bobs.
+    fn local(&self, chain: &[usize], moment: Moment) -> Moved {
+        let member = &self.members[chain[0]];
+        let mut itself = own(
+            member.element,
+            moment.show,
+            self.since(chain[0], moment),
+            self.motions,
+            member.acts_with.is_none(),
+        );
+        let (as_one, hidden) = self.acted_as_one(chain, moment);
+        itself.matrix = mul(as_one, itself.matrix);
+        itself.hidden |= hidden;
+        itself
+    }
+
     /// What goes in front of what the first of `chain` does by itself: what it is pinned
-    /// to, in front of its group's motion. The group's is left out when what it is pinned
-    /// to is of the same group — it is in that thing's matrix already, and must not be
+    /// to, in front of its group's motion. The group's is left out when anything up its
+    /// chain is of the same group — it is in that thing's matrix already, and must not be
     /// applied twice.
     fn before(&self, chain: &[usize], moment: Moment, looks: u8) -> [f64; 6] {
         let member = &self.members[chain[0]];
-        let with_parent = chain
-            .get(1)
-            .is_some_and(|parent| self.members[*parent].unit == member.unit);
+        let with_parent = self.carried_by_its_group(chain);
         let together = match member.group {
             Some(group) if !with_parent => {
                 let (group, last) = &self.groups[group];
@@ -678,15 +1078,15 @@ impl<'a> Cast<'a> {
 
     /// Everything the show does to the first of `chain` at `moment`, as one matrix:
     /// `total(parent) · as_one' · local`.
+    ///
+    /// One still coming in has no `local` yet: it is where what it is pinned to has it.
     fn total(&self, chain: &[usize], moment: Moment, looks: u8) -> [f64; 6] {
         let member = &self.members[chain[0]];
-        let local = own(
-            member.element,
-            moment.show,
-            self.since(chain[0], moment),
-            self.motions,
-        );
-        mul(self.before(chain, moment, looks), local.matrix)
+        let before = self.before(chain, moment, looks);
+        if member.since.is_none() {
+            return before;
+        }
+        mul(before, self.local(chain, moment).matrix)
     }
 
     /// What the thing the first of `chain` is pinned to hands it: that thing's whole
@@ -724,6 +1124,8 @@ impl<'a> Cast<'a> {
         if !self.motions {
             return total;
         }
+        // A line still coming in bends nothing: it has been there for no time at all
+        // (`Self::since`), and has taken none of its motion up.
         let bent = fastened(
             self.members[chain[0]].element,
             at,
@@ -734,10 +1136,29 @@ impl<'a> Cast<'a> {
     }
 
     /// What the show does to member `index` now, when it or anything up its chain does
-    /// anything: `None` for one that has not arrived, and for one nothing moves.
+    /// anything: `None` for one that has not begun, and for one nothing moves.
+    ///
+    /// One **coming in** does nothing itself and is carried by what it is pinned to: its
+    /// matrix is that thing's, whole, and goes in front of however it is entering
+    /// (`render/reveal.rs` › `placed`).
     fn shown(&self, index: usize, show: f64) -> Option<(Moved, Vec<usize>)> {
         let member = &self.members[index];
-        let since = member.since?;
+        if member.since.is_none() {
+            if !member.coming {
+                return None;
+            }
+            let chain = self.chain(index);
+            if !chain[1..].iter().any(|link| self.moves_itself(*link)) {
+                return None;
+            }
+            let moment = Moment { show, back: 0.0 };
+            let carried = Moved {
+                matrix: self.before(&chain, moment, 0),
+                points: None,
+                hidden: false,
+            };
+            return Some((carried, chain));
+        }
         // Nearly everything: pinned to nothing, and doing nothing.
         if member.element.joint.is_none() && !self.moves_itself(index) {
             return None;
@@ -747,7 +1168,7 @@ impl<'a> Cast<'a> {
             return None;
         }
         let moment = Moment { show, back: 0.0 };
-        let itself = own(member.element, show, since, self.motions);
+        let itself = self.local(&chain, moment);
         let moved = Moved {
             matrix: mul(self.before(&chain, moment, 0), itself.matrix),
             points: itself.points,
@@ -811,6 +1232,7 @@ pub fn scene_movers<'a>(
     let Some(cast) = Cast::of(
         ordered.iter().copied(),
         |element| arrived(element).then_some(f64::INFINITY),
+        |_| false,
         true,
     ) else {
         return Vec::new();
@@ -860,7 +1282,26 @@ pub fn scene_motion_since<'a>(
     since: impl Fn(&DrawElement) -> Option<f64>,
     t_ms: f64,
 ) -> HashMap<String, Moved> {
-    let Some(cast) = Cast::of(ordered, since, true) else {
+    scene_motion_arriving(ordered, since, |_| false, t_ms)
+}
+
+/// [`scene_motion_since`], told also what is **coming in**: an element that has not
+/// arrived — `since` says `None` of it — and is on its way, part drawn, part faded up.
+/// Such a thing does nothing of its own: its acts count from its arrival and it has taken
+/// no motion up. But it is pinned to what it is pinned to from the first of it, so it is
+/// in the map with that thing's whole matrix whenever anything up its chain moves, and
+/// whatever is pinned to it is carried through it. What has not begun (`coming` says
+/// `false`) is in no picture and is not in the map.
+///
+/// Without this an arm cut at the elbow came apart as it was played: the upper piece rose
+/// the moment it was drawn, and the forearm was drawn where the arm had been.
+pub fn scene_motion_arriving<'a>(
+    ordered: impl Iterator<Item = &'a DrawElement>,
+    since: impl Fn(&DrawElement) -> Option<f64>,
+    coming: impl Fn(&DrawElement) -> bool,
+    t_ms: f64,
+) -> HashMap<String, Moved> {
+    let Some(cast) = Cast::of(ordered, since, coming, true) else {
         return HashMap::new();
     };
     cast.everything(t_ms, |_| true)
@@ -875,13 +1316,18 @@ pub fn scene_motion_since<'a>(
 /// pinned to that, all the way down. What the pose leaves exactly as it is drawn is not
 /// in the map.
 ///
+/// A pose is looked at **at rest**, where everything is on the board. So a thing `since`
+/// says has not arrived at that moment is not left behind: it is carried by what it is
+/// pinned to, as it is drawn — its own acts have not begun — exactly as one coming in is
+/// in a show ([`scene_motion_arriving`]).
+///
 /// What an act being set is previewed with, at rest (`engine/rig.rs`).
 pub fn scene_pose<'a>(
     ordered: impl Iterator<Item = &'a DrawElement>,
     since: impl Fn(&DrawElement) -> Option<f64>,
     chosen: impl Fn(&DrawElement) -> bool,
 ) -> HashMap<String, Moved> {
-    let Some(cast) = Cast::of(ordered, since, false) else {
+    let Some(cast) = Cast::of(ordered, since, |_| true, false) else {
         return HashMap::new();
     };
     let roots: HashSet<usize> = (0..cast.members.len())
@@ -909,7 +1355,7 @@ pub fn pose_lead<'a>(
     since: impl Fn(&DrawElement) -> Option<f64>,
     id: &str,
 ) -> [f64; 6] {
-    let Some(cast) = Cast::of(ordered, since, false) else {
+    let Some(cast) = Cast::of(ordered, since, |_| true, false) else {
         return STILL;
     };
     let Some(&index) = cast.by_id.get(id) else {
@@ -920,4 +1366,21 @@ pub fn pose_lead<'a>(
         back: 0.0,
     };
     cast.before(&cast.chain(index), moment, 0)
+}
+
+/// What the element `id` turns about when an **act** turns it, and what its act's
+/// lengths are multiplied by — when its acts are its group's ([`acts_as_one`]): the one
+/// place the whole group turns about. `None` for a thing whose acts are its own, which
+/// turns about its own joint or middle.
+///
+/// What an act is pointed from (`engine/rig.rs` › `aim_act_at`): a group aimed as one is
+/// aimed from where it turns.
+pub fn acting_pivot<'a>(
+    ordered: impl Iterator<Item = &'a DrawElement>,
+    id: &str,
+) -> Option<([f64; 2], f64)> {
+    let cast = Cast::of(ordered, |_| Some(0.0), |_| false, false)?;
+    let member = &cast.members[*cast.by_id.get(id)?];
+    let group = &cast.acting[member.acts_with?];
+    Some((group.pivot, group.unit))
 }

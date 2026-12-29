@@ -1671,7 +1671,8 @@ fn a_new_moment_is_a_new_picture_only_while_something_on_screen_moves() {
     );
     assert!(!engine.moving_now());
 
-    // One thing moves: each moment is its own picture, and the painter's layer is not kept.
+    // One thing moves: each moment is its own picture, and the painter's layer of the
+    // whole of it is not kept. The two it keeps round what moves are (`ci_show_layers.rs`).
     let moving_scene = with_motion(still.clone(), "a", &[Motion::new(MotionKind::Sway)]);
     let mut engine = engine_with_scene(moving_scene.clone());
     engine.set_playback(FRAME, end);

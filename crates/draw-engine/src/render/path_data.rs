@@ -19,6 +19,8 @@
 
 use std::fmt::Write;
 
+use crate::freehand::Beyond;
+
 /// How far a simplified outline may stray from the true one, in device pixels.
 ///
 /// A third of a pixel is below what antialiasing can show.
@@ -315,25 +317,53 @@ pub fn freehand_shape(
     size_scale: f64,
     detail_scale: f64,
 ) -> FreehandShape {
+    freehand_shape_cut(points, Beyond::NONE, stroke_width, size_scale, detail_scale)
+}
+
+/// [`freehand_shape`] for a stroke cut from a longer one: `beyond` are the samples that
+/// stroke had past each cut end, in the units of `points` (`freehand::stroke_outline_cut`).
+/// With none it is [`freehand_shape`].
+pub fn freehand_shape_cut(
+    points: &[[f64; 2]],
+    beyond: Beyond<'_>,
+    stroke_width: f64,
+    size_scale: f64,
+    detail_scale: f64,
+) -> FreehandShape {
     let scale = if size_scale.is_finite() && size_scale > 0.0 {
         size_scale
     } else {
         1.0
     };
+    let at_100 = |samples: &[[f64; 2]]| -> Vec<[f64; 2]> {
+        samples
+            .iter()
+            .map(|p| [p[0] / scale, p[1] / scale])
+            .collect()
+    };
     let unit: std::borrow::Cow<[[f64; 2]]> = if scale == 1.0 {
         points.into()
     } else {
-        points
-            .iter()
-            .map(|p| [p[0] / scale, p[1] / scale])
-            .collect::<Vec<_>>()
-            .into()
+        at_100(points).into()
     };
-    let (outline, corners) = crate::freehand::stroke_outline_corners(
-        &unit,
-        stroke_width / scale,
-        crate::freehand::THINNING,
-    );
+    let (outline, corners) = if beyond.is_none() {
+        crate::freehand::stroke_outline_corners(
+            &unit,
+            stroke_width / scale,
+            crate::freehand::THINNING,
+        )
+    } else {
+        let (before, after) = (at_100(beyond.before), at_100(beyond.after));
+        crate::freehand::stroke_outline_cut(
+            &unit,
+            stroke_width / scale,
+            crate::freehand::THINNING,
+            Beyond {
+                before: &before,
+                after: &after,
+            },
+        )
+    };
     if outline.len() < 3 {
         return FreehandShape {
             outline: Vec::new(),
@@ -374,7 +404,18 @@ pub fn freehand_path_data(
     size_scale: f64,
     detail_scale: f64,
 ) -> Option<String> {
-    let shape = freehand_shape(points, stroke_width, size_scale, detail_scale);
+    freehand_path_data_cut(points, Beyond::NONE, stroke_width, size_scale, detail_scale)
+}
+
+/// [`freehand_path_data`] for a stroke cut from a longer one ([`freehand_shape_cut`]).
+pub fn freehand_path_data_cut(
+    points: &[[f64; 2]],
+    beyond: Beyond<'_>,
+    stroke_width: f64,
+    size_scale: f64,
+    detail_scale: f64,
+) -> Option<String> {
+    let shape = freehand_shape_cut(points, beyond, stroke_width, size_scale, detail_scale);
     if shape.outline.len() < 3 {
         return None;
     }
@@ -399,6 +440,26 @@ pub fn freehand_key(
     } else {
         key ^ size_scale.to_bits().rotate_left(21)
     }
+}
+
+/// [`freehand_key`] for a stroke cut from a longer one: the samples past its cut ends are
+/// what its ink is made from too. With none it is [`freehand_key`], bit for bit.
+pub fn freehand_key_cut(
+    points: &[[f64; 2]],
+    beyond: Beyond<'_>,
+    stroke_width: f64,
+    size_scale: f64,
+    detail_scale: f64,
+) -> u64 {
+    let key = freehand_key(points, stroke_width, size_scale, detail_scale);
+    if beyond.is_none() {
+        return key;
+    }
+    // Each end told apart: the same samples before a stroke and after it are two inks.
+    let past = |samples: &[[f64; 2]], salt: i32| {
+        freehand_fingerprint(samples, stroke_width, salt).rotate_left(17)
+    };
+    key ^ past(beyond.before, -1) ^ past(beyond.after, -2).rotate_left(23)
 }
 
 /// A fast fingerprint of a freehand stroke's geometry at one detail level.

@@ -382,6 +382,11 @@ export interface DrawElement extends DrawElementStyle {
   acts?: Act[];
   /** Milliseconds after which its acts start over. Absent: once, and it stays. */
   actsEvery?: number;
+  /**
+   * What a freehand stroke cut in two at a joint keeps of the stroke it was. Absent on a
+   * stroke that was never cut, and on everything that is not a stroke.
+   */
+  cut?: Cut;
   /** A frame's timing as a scene; absent is the default hold and the flight. */
   scene?: SceneTiming;
   version: number;
@@ -881,8 +886,27 @@ export interface DebugSnapshot {
     p95CpuMs: number;
     lastBuildMs: number;
     lastPaintMs: number;
-    /** After culling. Against `scene.elementCount`, this says whether culling works. */
+    /**
+     * After culling: what the frame was handed, not what it painted. Against
+     * `scene.elementCount`, this says whether culling works.
+     */
     elementsRendered: number;
+    /**
+     * How many elements the last frame actually painted: none when it kept its layer, the
+     * live ones in a gesture or a show, every one on a full repaint. Against
+     * `elementsRendered`, this says whether the kept layers work.
+     */
+    elementsPainted: number;
+    /**
+     * The same, over every frame since the engine started: read it either side of a show
+     * and divide by the frames between. What an export paints is not in it.
+     */
+    elementsPaintedTotal: number;
+    /**
+     * How many board-sized offscreen canvases the painter holds: one at rest, two while a
+     * gesture or a show has something over what is live.
+     */
+    keptLayers: number;
     /**
      * How each frame was served. **Read these first.** Three caches are stacked here and
      * this is the outermost: on a `reuse` frame the static layer's bitmap is kept and no
@@ -1120,7 +1144,7 @@ export type MotionKind = (typeof MOTION_KINDS)[number];
 export const MOTION_AMOUNTS = ["small", "normal", "big"] as const;
 export type MotionAmount = (typeof MOTION_AMOUNTS)[number];
 
-/** The most motions one element is moved by: the panel sets one, a script may write three. */
+/** The most motions one element is moved by: the panel has a row for each. */
 export const MAX_MOTIONS = 3;
 
 /** One motion as it is stored: only the kind has to be said, absent is the default. */
@@ -1153,6 +1177,23 @@ export interface Joint {
   to?: string;
   /** Milliseconds it trails behind what it is pinned to, 0 to 1000. Absent is 0. */
   loose?: number;
+}
+
+/** The most samples a cut stroke keeps from past one of its cut ends. */
+export const MAX_CUT_SAMPLES = 2;
+
+/**
+ * What a freehand stroke cut in two at a joint keeps of the stroke it was: the samples
+ * that were past each cut end, in its own coordinates as its points are. The engine makes
+ * the ink at the cut from them, so the two pieces at rest are drawn as the one stroke
+ * was. Written by a cut at a joint (`setJointAt`, `cutJointAt`) and trimmed by the eraser
+ * at an end it removes; a host never works one out.
+ */
+export interface Cut {
+  /** The samples before its first point, in the order they were drawn. */
+  before?: [number, number][];
+  /** The samples after its last point. */
+  after?: [number, number][];
 }
 
 export const ACT_EASES = ["bounce"] as const;
@@ -1209,10 +1250,11 @@ export interface JointFacts {
 }
 
 /**
- * What `setJointAt` did: the selection has its joint there, a stroke was cut in two there
- * and its far piece is what is selected now, or nothing.
+ * What `setJointAt` did: the selection has its joint there (`"set"`), a stroke was cut in
+ * two there and its far piece is what is selected now (`"cut"`), the joint is on an end
+ * of a stroke that a click further along would cut (`"end"`), or nothing.
  */
-export type JointPlaced = "set" | "cut" | null;
+export type JointPlaced = "set" | "cut" | "end" | null;
 
 /** An element's entrance as it is stored: every field optional, absent the default. */
 export interface Entrance {
@@ -1240,7 +1282,7 @@ export interface EnterFacts {
   /**
    * How the selection moves once it has arrived: the kind everything selected shares.
    * `null` when nothing selected moves, and when they differ — `motionMixed` tells the two
-   * apart. The first motion of each: a second or a third is a script's, and is not shown.
+   * apart. The first motion of each: `motions` has every one of them.
    */
   motion: MotionKind | null;
   /** `null` for a selection that differs on it. What is still reads as `"normal"`. */
@@ -1258,6 +1300,16 @@ export interface EnterFacts {
   actsEvery: number | null | "mixed";
   /** Every one of its motions, not only the first. */
   motions: Motion[] | "mixed";
+  /**
+   * The scene it is in: the id of the frame that holds all of it, `null` when none of it
+   * is in a frame, `"mixed"` when it is in more than one or only partly in one.
+   */
+  scene: string | null | "mixed";
+  /**
+   * Whether a click on the selection's line cuts it in two at a joint: it is exactly one
+   * open stroke or line.
+   */
+  canCut: boolean;
 }
 
 /** The selected scenes' timing, resolved: `null` for mixed. `hold` is in milliseconds. */

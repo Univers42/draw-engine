@@ -44,12 +44,18 @@ where
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Animation {
+    /// Left out or `null`: the motions are left as they are. `[]` takes them all away.
     #[serde(default)]
-    motions: Vec<Motion>,
+    motions: Option<Vec<Motion>>,
+    /// Left out or `null`: the acts, and how often they start over, are left as they
+    /// are. `[]` takes them all away.
     #[serde(default)]
-    acts: Vec<Act>,
+    acts: Option<Vec<Act>>,
     #[serde(default)]
     acts_every: Option<f64>,
+    /// How long what is pinned trails behind; left out or `null`, each is left as it is.
+    #[serde(default)]
+    loose: Option<f64>,
 }
 
 /// An act's place in its list, from the host's number.
@@ -67,12 +73,23 @@ impl WasmEngine {
     /// Places the selection's joint where the pointer is: snapped to an end of a stroke
     /// it is near, pinned to what is under it, and — on the middle of one open stroke or
     /// line — cutting it in two there. `"set"`, `"cut"` (the far piece is selected now),
-    /// or nothing when there was nothing to give a joint to. One step.
+    /// `"end"` (set, on an end of a stroke a click further along would cut), or nothing
+    /// when there was nothing to give a joint to. One step.
     #[wasm_bindgen(js_name = setJointAt)]
     pub fn set_joint_at(&self, sx: f64, sy: f64) -> Option<String> {
         let placed = self.cell.borrow_mut().engine.set_joint_at(sx, sy);
         self.flush();
         placed.word().map(str::to_owned)
+    }
+
+    /// The next joint along the selected stroke: cuts it in two where the pointer is on
+    /// its line, and does nothing else — a click off the line moves no joint. Whether it
+    /// cut (the far piece is selected now). One step, or none.
+    #[wasm_bindgen(js_name = cutJointAt)]
+    pub fn cut_joint_at(&self, sx: f64, sy: f64) -> bool {
+        let cut = self.cell.borrow_mut().engine.cut_joint_at(sx, sy);
+        self.flush();
+        cut
     }
 
     /// Takes the joint off the selection. One step.
@@ -208,15 +225,18 @@ impl WasmEngine {
     }
 
     /// Replaces the selection's motions, acts and how often the acts start over, from a
-    /// JSON object of `motions`, `acts` and `actsEvery`: what a preset writes. One step.
-    /// A malformed one changes nothing.
+    /// JSON object of `motions`, `acts` and `actsEvery`: what a preset writes. Either of
+    /// `motions` and `acts` left out or `null` leaves that half as it is. With a `loose`,
+    /// what is pinned is also told how long it trails behind. One step. A malformed one
+    /// changes nothing.
     #[wasm_bindgen(js_name = setAnimation)]
     pub fn set_animation(&self, json: &str) {
         if let Ok(animation) = serde_json::from_str::<Animation>(json) {
-            self.cell.borrow_mut().engine.set_animation(
-                &animation.motions,
-                &animation.acts,
+            self.cell.borrow_mut().engine.set_animation_trailing(
+                animation.motions.as_deref(),
+                animation.acts.as_deref(),
                 animation.acts_every,
+                animation.loose,
             );
             self.flush();
         }

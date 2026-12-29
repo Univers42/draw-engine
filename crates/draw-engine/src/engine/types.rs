@@ -193,6 +193,10 @@ pub(crate) enum Interaction {
         /// live points every move would compound, and a drag that passes through zero
         /// would collapse the ring and never recover it.
         origin_points: Option<Vec<[f64; 2]>>,
+        /// Its joint, the samples past its cut ends and its acts when the drag began
+        /// (`scene/rig.rs` › `Places`): scaled — and turned over — from here on every
+        /// move, as the points are. Boxed: it is the one long thing a gesture holds.
+        origin_places: Box<crate::scene::rig::Places>,
         /// Where in the handle the press landed, from the edge it moves: taken off every
         /// move, so the edge goes as far as the pointer does and never leaps out to the
         /// handle drawn beyond it (`getResizeOffsetXY`,

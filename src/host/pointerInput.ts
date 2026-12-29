@@ -378,7 +378,21 @@ export function attachPointerInput(session: HostSession): () => void {
     openContextMenuAt(event);
   };
 
+  // A finger's moves on the board are the board's, and the browser is told so one event
+  // at a time. `touch-action: none` (on the container) already keeps it from scrolling
+  // under a finger — but not from reading a finger that leaves the board still moving as
+  // a **fling**, which it then "runs" for about a second on a page that scrolls nowhere.
+  // A touch that lands in that second stops the fling and is not a tap: the button under
+  // it gets its pointer down and up and no `click`. So a tool tapped straight after a
+  // quick stroke was not taken, and Undo tapped straight after one undid nothing.
+  // A cancelled touch move is no scroll and so no fling. Pointer events are untouched by
+  // it: every gesture here is read from those.
+  const onTouchMove = (event: TouchEvent) => {
+    if (event.cancelable) event.preventDefault();
+  };
+
   canvas.addEventListener("wheel", onWheel, { passive: false });
+  canvas.addEventListener("touchmove", onTouchMove, { passive: false });
   canvas.addEventListener("pointerdown", onPointerDown);
   canvas.addEventListener("pointermove", onPointerMove);
   canvas.addEventListener("pointerup", onPointerUp);
@@ -394,6 +408,7 @@ export function attachPointerInput(session: HostSession): () => void {
     allowPaste();
     pointersDown.clear();
     canvas.removeEventListener("wheel", onWheel);
+    canvas.removeEventListener("touchmove", onTouchMove);
     canvas.removeEventListener("pointerdown", onPointerDown);
     canvas.removeEventListener("pointermove", onPointerMove);
     canvas.removeEventListener("pointerup", onPointerUp);

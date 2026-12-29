@@ -60,7 +60,10 @@ pub use flowchart::LinkDirection;
 pub use frame::{NoopPainter, PaintView, Painter, PeerMark};
 pub use hover::HoverCursor;
 pub use playback::{EnterFacts, SceneFacts, ScenePlan};
-pub use rig::{ActPatch, JointFacts, JointPlaced, RigFacts, Shared, ACT_GAP_MS, JOINT_SNAP_PX};
+pub use rig::{
+    ActPatch, JointFacts, JointMark, JointPlaced, RigFacts, Shared, ACT_GAP_MS, JOINT_SNAP_PX,
+    PIN_NEAR_SNAPS,
+};
 pub use selection_style::{ArrowType, ColorDomain, Edges, SelectionStyle};
 pub use text_session::{TextEditLayout, TextEditSession};
 pub(crate) use types::{default_measure, Interaction, PointSelection};
@@ -296,6 +299,17 @@ pub struct DrawEngine {
     reveal: HashMap<String, crate::scene::playback::Reveal>,
     /// Bumped whenever `reveal` changes, for the same reason `erasing_revision` is.
     reveal_revision: u64,
+    /// Bumped whenever **what has not begun** changes — the ids `reveal` holds at no
+    /// progress — and when a show starts or ends. What the painter's kept layers are
+    /// keyed on in place of `reveal_revision`, which moves at every moment something
+    /// does: a thing that has not begun is in no picture, and nothing else of a moment
+    /// changes a thing that stands still (`playback.rs` › `show_reveal`).
+    waiting_revision: u64,
+    /// What the show changes from one moment to the next, by id: everything that moves
+    /// and everything still coming in. Live for the painter, as a gesture's elements are
+    /// (`live.rs`), so that one thing moving is not the whole board painted again — and
+    /// never a gesture, so never sent to a peer. Empty at rest with no act looked at.
+    show_live: HashSet<String>,
     /// Whether a scene is being played. Not the same as `reveal` having something in it:
     /// a flipbook cel is shown whole, so nothing of it is ever "still coming in", and it
     /// is being played all the same.
@@ -464,6 +478,8 @@ impl DrawEngine {
             pointer_at: None,
             reveal: HashMap::new(),
             reveal_revision: 0,
+            waiting_revision: 0,
+            show_live: HashSet::new(),
             playing: false,
             playback_frame: None,
             scene_clock: 0.0,
@@ -547,6 +563,9 @@ impl DrawEngine {
         self.reset_history();
         self.revalidate_editing();
         self.touch_style();
+        // A show being looked at is of this scene now: the one replaced took its live
+        // set with it.
+        self.refresh_show_live();
         self.request_draw();
     }
 
@@ -863,7 +882,31 @@ impl DrawEngine {
         eligible: impl Fn(&DrawElement) -> bool,
     ) -> Option<&DrawElement> {
         let at = self.screen_to_world(sx, sy);
-        let hits = |element: &DrawElement| crate::hit_test_element(element, at.x, at.y, tolerance);
+        // **Where it is shown.** While an act is looked at, the rig stands in its pose
+        // (`rig.rs` › `posed_now`), and a click on the raised hand is a click on the
+        // hand: each posed thing is asked about the point taken back through its pose,
+        // and a hidden one is not there. At rest, and while nothing is posed, this is
+        // the point itself — the map is empty.
+        let posed = self.posed_now();
+        let hits = |element: &DrawElement| {
+            let (x, y, reach) = match posed.get(&element.id) {
+                None => (at.x, at.y, tolerance),
+                Some(moved) if moved.hidden => return false,
+                Some(moved) => {
+                    let Some(back) = crate::scene::motion::invert(moved.matrix) else {
+                        return false;
+                    };
+                    let [x, y] = crate::scene::motion::apply(back, [at.x, at.y]);
+                    // A pose can make a thing bigger: the reach of a click is in pixels.
+                    let grown = (moved.matrix[0] * moved.matrix[3]
+                        - moved.matrix[1] * moved.matrix[2])
+                        .abs()
+                        .sqrt();
+                    (x, y, tolerance / grown.max(f64::MIN_POSITIVE))
+                }
+            };
+            crate::hit_test_element(element, x, y, reach)
+        };
         self.scene.iter_ordered().rev().find(|element| {
             if !eligible(element)
                 || (element.kind == crate::scene::DrawElementType::Text

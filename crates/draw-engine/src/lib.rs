@@ -33,8 +33,9 @@ pub use edit::{
 };
 pub use engine::EditOutcome;
 pub use engine::{
-    ActPatch, EnterFacts, JointFacts, JointPlaced, OnionGhost, RigFacts, SceneFacts, ScenePlan,
-    Shared, ACT_GAP_MS, CEL_GAP, CEL_HOLD_MS, JOINT_SNAP_PX, ONION_OPACITY,
+    ActPatch, EnterFacts, JointFacts, JointMark, JointPlaced, OnionGhost, RigFacts, SceneFacts,
+    ScenePlan, Shared, ACT_GAP_MS, CEL_GAP, CEL_HOLD_MS, JOINT_SNAP_PX, ONION_OPACITY,
+    PIN_NEAR_SNAPS,
 };
 pub use engine::{
     ConvertTo, DrawEngine, EmbedFrame, EngineEvents, EraserMode, FrameRenameRequest, HoverCursor,
@@ -74,13 +75,14 @@ pub use render::{
     TEXT_LINE_HEIGHT,
 };
 pub use scene::motion::{
-    group_motion, moved, moved_since, period_ms, rigid_matrix, scene_motion, scene_motion_since,
-    scene_movers, stiff, taken_up, Body, GroupMotion, Motion, MotionAmount, MotionKind, Moved,
-    MAX_MOTIONS, MOTION_AMOUNTS, MOTION_KINDS,
+    group_motion, moved, moved_since, period_ms, rigid_matrix, scene_motion, scene_motion_arriving,
+    scene_motion_since, scene_movers, stiff, taken_up, Body, GroupMotion, Motion, MotionAmount,
+    MotionKind, Moved, MAX_MOTIONS, MOTION_AMOUNTS, MOTION_KINDS,
 };
 pub use scene::rig::{
-    acts_period, aim_turn, bounce_step, nearest_turn, pose_at, pose_matrix, reach_turns,
-    scene_pose, smooth_step, Act, ActEase, Joint, Pose, MAX_ACTS,
+    acting_pivot, acts_as_one, acts_period, acts_turned_over, aim_turn, bounce_step, nearest_turn,
+    pose_at, pose_matrix, reach_turns, scene_pose, smooth_step, Act, ActEase, Cut, Joint, Places,
+    Pose, MAX_ACTS, MAX_CUT_SAMPLES,
 };
 pub use scene::{
     apply_style_patch, attach_point, bindable_at, bump_version, create_element,

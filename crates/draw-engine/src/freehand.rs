@@ -19,6 +19,8 @@
 //! All pure functions over slices, so they are tested on the host. The painter is
 //! `wasm/paint.rs` and needs a canvas, which is why none of this lives there.
 
+use std::f64::consts::PI;
+
 /// How hard each sample is pulled toward the previous one, 0 to 1.
 ///
 /// `perfect-freehand`'s own default is 0.5, which Excalidraw keeps for freedraw. Higher
@@ -157,6 +159,217 @@ pub fn stroke_outline_corners(
     left.extend(right);
     marks.extend(back);
     (left, marks)
+}
+
+/// The samples a stroke had **past its ends** before it was cut there: the ones before
+/// its first point in the order they were drawn, and the ones after its last. Both empty
+/// for a stroke that was never cut. In the units of its points.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Beyond<'a> {
+    pub before: &'a [[f64; 2]],
+    pub after: &'a [[f64; 2]],
+}
+
+impl Beyond<'_> {
+    /// Nothing past either end: a stroke as it was drawn.
+    pub const NONE: Beyond<'static> = Beyond {
+        before: &[],
+        after: &[],
+    };
+
+    pub fn is_none(&self) -> bool {
+        self.before.is_empty() && self.after.is_empty()
+    }
+}
+
+/// How many straight steps the half turn round a cut end is drawn in.
+///
+/// ponytail: a half circle as twelve chords strays from the circle by under a hundredth
+/// of its radius — a fiftieth of a unit on a line four wide. It is seen only where two
+/// pieces are bent apart at a joint, and at a zoom where a line is hundreds of pixels
+/// wide the elbow is a polygon of twenty-four sides.
+pub const CUT_CAP_STEPS: usize = 12;
+
+/// How far along the step from `from` to `to` the place `at` is, from 0 to 1.
+pub(crate) fn share_along(from: [f64; 2], to: [f64; 2], at: [f64; 2]) -> f64 {
+    let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+    let length = dx * dx + dy * dy;
+    if length < f64::EPSILON {
+        return 0.0;
+    }
+    (((at[0] - from[0]) * dx + (at[1] - from[1]) * dy) / length).clamp(0.0, 1.0)
+}
+
+fn between(from: [f64; 2], to: [f64; 2], share: f64) -> [f64; 2] {
+    [
+        from[0] + (to[0] - from[0]) * share,
+        from[1] + (to[1] - from[1]) * share,
+    ]
+}
+
+/// The half turn round `centre` that closes a cut end: from `side`, a point of the
+/// outline beside the centre, round the way `ahead` points to the point opposite it —
+/// the points in between, neither end.
+fn cut_cap(centre: [f64; 2], side: [f64; 2], ahead: [f64; 2]) -> Vec<[f64; 2]> {
+    let (vx, vy) = (side[0] - centre[0], side[1] - centre[1]);
+    if vx.hypot(vy) < f64::EPSILON {
+        return Vec::new();
+    }
+    // A quarter turn of `side` one way or the other: the way that goes `ahead`.
+    let sense = if -vy * ahead[0] + vx * ahead[1] >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    (1..CUT_CAP_STEPS)
+        .map(|step| {
+            let (sin, cos) = (sense * PI * step as f64 / CUT_CAP_STEPS as f64).sin_cos();
+            [
+                centre[0] + vx * cos - vy * sin,
+                centre[1] + vx * sin + vy * cos,
+            ]
+        })
+        .collect()
+}
+
+/// One cut end of a stroke's outline: its two places at the cut, where the cut is, and
+/// which way is out of the piece.
+struct CutEnd {
+    left: [f64; 2],
+    right: [f64; 2],
+    centre: [f64; 2],
+    out: [f64; 2],
+}
+
+/// How near a sample a cut is taken to be on it, as a share of the step it is in.
+const ON_A_SAMPLE: f64 = 1e-9;
+
+/// [`stroke_outline_corners`] for a stroke that was **cut** from a longer one: `beyond`
+/// are the samples the longer stroke had past each cut end (`scene/rig.rs` › `Cut`).
+/// With none it is [`stroke_outline_corners`], point for point.
+///
+/// A piece drawn by itself starts over at the cut: its first sample has no speed, so it
+/// is as wide as the pen ever is, and its end leans along its own last step and is drawn
+/// to a point. Two pieces of one stroke then meet at a step. So the ink of a piece is
+/// the ink **the whole stroke had**:
+///
+/// - the sides are laid from the samples of the whole stroke — the piece's own, less the
+///   one a cut made, with the ones from beyond in their places — so each has the
+///   direction and the width it had before the cut;
+/// - the outline stops at the cut, at the place on each side of the line that far along
+///   the step the cut is in. Both pieces work out the same two places;
+/// - and the end is closed by a half turn round the cut, as wide as the line is there
+///   ([`cut_cap`]). At rest it lies inside the other piece's ink and nothing of it shows;
+///   bent at the joint, the two half turns are a round elbow.
+///
+/// What it gets wrong: the outline is smoothed through its half-way points
+/// (`render/path_data.rs`), and the two places a cut adds are gone straight through, so
+/// where the whole stroke's side curved between two samples a piece's runs straight to
+/// the cut. On a line drawn by hand that is a hundredth of a unit; on one written with
+/// its samples thirteen units apart round a curve 220 across, four hundredths
+/// (`ci_rig.rs` holds each). And a piece is simplified for the zoom from its own first
+/// point (`render/path_data.rs`), which is not the whole stroke's: a tip far from the cut
+/// can differ by a tenth of a unit, as any stroke's does from one zoom to the next.
+pub fn stroke_outline_cut(
+    points: &[[f64; 2]],
+    size: f64,
+    thinning: f64,
+    beyond: Beyond<'_>,
+) -> (Vec<[f64; 2]>, Vec<bool>) {
+    if beyond.is_none() || points.len() < 2 {
+        return stroke_outline_corners(points, size, thinning);
+    }
+    let (lead, trail) = (!beyond.before.is_empty(), !beyond.after.is_empty());
+    // The whole stroke's samples about here: the cut made the piece's end, not the pen.
+    let own = &points[usize::from(lead)..points.len() - usize::from(trail)];
+    let samples: Vec<[f64; 2]> = beyond
+        .before
+        .iter()
+        .chain(own)
+        .chain(beyond.after)
+        .copied()
+        .collect();
+    let turns = corners(&samples);
+    let (left, right, of) = sides(&samples, size, thinning, false);
+    let slot = |sample: usize| of.iter().position(|&at| at == sample);
+    // The cut at `at`, in the step from sample `step` to the next.
+    let end_at = |step: usize, at: [f64; 2], outward: f64| -> Option<(CutEnd, usize, usize, f64)> {
+        let (from, to) = (slot(step)?, slot(step + 1)?);
+        let share = share_along(samples[step], samples[step + 1], at);
+        let ahead = [
+            (samples[step + 1][0] - samples[step][0]) * outward,
+            (samples[step + 1][1] - samples[step][1]) * outward,
+        ];
+        Some((
+            CutEnd {
+                left: between(left[from], left[to], share),
+                right: between(right[from], right[to], share),
+                centre: between(samples[step], samples[step + 1], share),
+                out: ahead,
+            },
+            from,
+            to,
+            share,
+        ))
+    };
+    // The sides kept: from the first sample past the start's cut to the last before the
+    // end's. A cut on a sample has that sample's two places already.
+    let (mut first, mut past) = (0, left.len());
+    let mut start = None;
+    if lead {
+        let Some((end, _, to, share)) = end_at(beyond.before.len() - 1, points[0], -1.0) else {
+            return stroke_outline_corners(points, size, thinning);
+        };
+        first = if share >= 1.0 - ON_A_SAMPLE {
+            to + 1
+        } else {
+            to
+        };
+        start = Some(end);
+    }
+    let mut finish = None;
+    if trail {
+        let step = beyond.before.len() + own.len() - 1;
+        let Some((end, from, _, share)) = end_at(step, points[points.len() - 1], 1.0) else {
+            return stroke_outline_corners(points, size, thinning);
+        };
+        past = if share <= ON_A_SAMPLE { from } else { from + 1 };
+        finish = Some(end);
+    }
+    let kept = first.min(past)..past;
+    let mut outline: Vec<[f64; 2]> = Vec::with_capacity(2 * kept.len() + 4 * CUT_CAP_STEPS);
+    let mut marks: Vec<bool> = Vec::with_capacity(outline.capacity());
+    let mut put = |outline: &mut Vec<[f64; 2]>, place: [f64; 2], corner: bool| {
+        outline.push(place);
+        marks.push(corner);
+    };
+    // Down one side, round the far end, back up the other, round the near end.
+    if let Some(end) = &start {
+        put(&mut outline, end.left, true);
+    }
+    for at in kept.clone() {
+        put(&mut outline, left[at], turns[of[at]]);
+    }
+    if let Some(end) = &finish {
+        put(&mut outline, end.left, true);
+        for place in cut_cap(end.centre, end.left, end.out) {
+            put(&mut outline, place, true);
+        }
+        put(&mut outline, end.right, true);
+    }
+    for at in kept.rev() {
+        put(&mut outline, right[at], turns[of[at]]);
+    }
+    if let Some(end) = &start {
+        put(&mut outline, end.right, true);
+        for place in cut_cap(end.centre, end.right, end.out) {
+            put(&mut outline, place, true);
+        }
+    }
+    if outline.len() < 3 {
+        return (Vec::new(), Vec::new());
+    }
+    (outline, marks)
 }
 
 /// How far a line has to turn at one sample for that sample to be a corner, in degrees.
