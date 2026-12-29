@@ -60,3 +60,9 @@ Recorded on this machine after the WASM cutover. These are not a speedup claim v
 | `src/host/**/*.test.ts` (node:test) | ~0.3s |
 
 `quality.sh --with-tests --no-audit` is green (rustfmt, clippy, shellcheck, `make test`). `npm audit` is skipped: this package is pnpm-only and has no `package-lock.json`. Paint vs the deleted TS engine is not measured here: a naive WASM `stroke`/`fill` is a hop into JS, so runtime can be slower until profiled on a canvas. Do not advertise “faster” without that artifact.
+
+## Licence
+
+MIT: see [`LICENSE`](LICENSE). The rough.js transcription keeps its upstream notice in
+`crates/draw-rough/NOTICE`, and the fonts keep their own licences, recorded in
+`crates/draw-engine/assets/fonts/LICENSES.md`.
