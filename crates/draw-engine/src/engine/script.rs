@@ -1,0 +1,177 @@
+//! A script made into scenes, on the engine: the frames, their captions, and the two
+//! edits of a scene's sentence and of its length.
+//!
+//! **No oracle** — Excalidraw has no scenes and no script. The sizes, the grid and the
+//! estimate are `scene/script.rs`, pure; the rule that turns the estimate into a length is
+//! `scene/length.rs`. This is what writes: each a single step of undo, synced and saved
+//! like any edit.
+
+use crate::engine::DrawEngine;
+use crate::scene::script::{
+    scene_places, target_ms, within_units, SceneShape, ScriptLine, CAPTION_FONT_SIZE, CAPTION_FOOT,
+    CAPTION_WIDTH, MAX_NOTE_UNITS, MAX_SCENE_NAME_CHARS, MAX_SCRIPT_SCENES, SCENE_GAP,
+};
+use crate::scene::{
+    create_element, default_frame_name, frame_style, is_frame, scene_bounds, DrawElement,
+    DrawElementType, Geometry, TextAlign,
+};
+use crate::text::layout;
+
+/// A sentence as it is kept: trimmed, and no longer than a text may be.
+fn kept(note: &str) -> &str {
+    within_units(note.trim(), MAX_NOTE_UNITS)
+}
+
+impl DrawEngine {
+    /// Makes one scene of `shape` for each line of a script, and selects them. Each is a
+    /// frame of that shape holding its sentence as a text — a caption she can keep, move
+    /// or delete — with the sentence as its note and its length estimated from its words
+    /// (`scene/script.rs` › `target_ms`). **One step**: one undo takes all of it away.
+    ///
+    /// The scenes are laid as a sheet (`scene_places`) under whatever is on the board
+    /// already, and played after whatever scenes it already has. A line with nothing in
+    /// it makes no scene; at most [`MAX_SCRIPT_SCENES`] are made. Their ids, in order.
+    pub fn add_scenes(&mut self, shape: SceneShape, lines: &[ScriptLine]) -> Vec<String> {
+        let lines: Vec<&ScriptLine> = lines
+            .iter()
+            .filter(|line| !line.note.trim().is_empty())
+            .take(MAX_SCRIPT_SCENES)
+            .collect();
+        if lines.is_empty() {
+            return Vec::new();
+        }
+        // Under everything there is, from its left edge: nothing new lies on anything.
+        let (left, top) = scene_bounds(self.scene.iter_ordered())
+            .map_or((0.0, 0.0), |all| (all.min_x, all.max_y + SCENE_GAP));
+        // After every scene the path has placed. With no path, array order is the order
+        // (`scene/playback.rs` › `scene_order`) and the new frames are simply last.
+        let mut step = self
+            .scene
+            .iter_ordered()
+            .filter(|element| !element.is_deleted && is_frame(element))
+            .filter_map(|frame| frame.path_step)
+            .max()
+            .map(|last| last + 1);
+
+        let mut made: Vec<String> = Vec::with_capacity(lines.len());
+        let places = scene_places(lines.len(), shape, left, top);
+        for (line, place) in lines.into_iter().zip(places) {
+            let note = kept(&line.note);
+            let mut frame =
+                create_element(DrawElementType::Frame, place, frame_style(), self.now_ms);
+            frame.name = Some(
+                line.name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map_or_else(
+                        || default_frame_name(self.scene.iter_ordered()),
+                        |name| name.chars().take(MAX_SCENE_NAME_CHARS).collect(),
+                    ),
+            );
+            frame.path_step = step;
+            step = step.map(|at| at + 1);
+            let timing = frame.scene.get_or_insert_with(Default::default);
+            timing.note = Some(note.to_owned());
+            timing.target = Some(target_ms(line.words));
+
+            let caption = self.caption(note, &frame);
+            made.push(frame.id.clone());
+            self.scene.add(frame);
+            self.scene.add(caption);
+        }
+        self.set_selection(made.clone());
+        self.push_history();
+        self.request_draw();
+        made
+    }
+
+    /// The sentence as a text in its scene: across the foot of the frame, centred, wrapped
+    /// to most of its width, in the style the next text would take. A child of the frame,
+    /// so it is written in when the scene is played, as any text is.
+    fn caption(&self, note: &str, frame: &DrawElement) -> DrawElement {
+        let mut text = self.new_text_element(
+            Geometry {
+                x: frame.x,
+                y: frame.y,
+                width: 0.0,
+                height: 0.0,
+            },
+            None,
+        );
+        // A caption is sized by its scene, not by the size the last text was typed at.
+        text.font_size = Some(CAPTION_FONT_SIZE);
+        let font = layout::font_of(&text);
+        let line_height = crate::scene::resolved_line_height(&text);
+        let width = frame.width * CAPTION_WIDTH;
+        let (drawn, height) = self.with_measure(|measure| {
+            let drawn = measure.wrap(note, width, font);
+            let (_, height) = measure.size(&drawn, font, line_height);
+            (drawn, height)
+        });
+        text.text = Some(drawn);
+        text.original_text = Some(note.to_owned());
+        // A fixed width: its lines are centred on the scene's middle, and it wraps to the
+        // same width again when she edits it.
+        text.auto_resize = Some(false);
+        text.text_align = Some(TextAlign::Center);
+        text.width = width;
+        text.height = height;
+        text.x = frame.x + (frame.width - width) / 2.0;
+        text.y = frame.y + frame.height * (1.0 - CAPTION_FOOT) - height;
+        text.frame_id = Some(frame.id.clone());
+        text
+    }
+
+    /// Sets the sentence of the scene `frame_id` and, with it, the length its `words`
+    /// come to. An empty sentence takes both away. One step; whether anything changed.
+    ///
+    /// The caption is not touched: it is a text on the board like any other, hers to
+    /// reword or delete.
+    pub fn set_scene_note(&mut self, frame_id: &str, note: &str, words: u32) -> bool {
+        let Some(frame) = self
+            .scene
+            .get(frame_id)
+            .filter(|element| !element.is_deleted && is_frame(element))
+        else {
+            return false;
+        };
+        let note = kept(note);
+        let mut timing = frame.scene.clone().unwrap_or_default();
+        if note.is_empty() {
+            timing.note = None;
+            timing.target = None;
+        } else {
+            timing.note = Some(note.to_owned());
+            timing.target = Some(target_ms(words));
+        }
+        let next = (!timing.is_default()).then_some(timing);
+        if next == frame.scene {
+            return false;
+        }
+        let mut patched = frame.clone();
+        patched.scene = next;
+        self.apply_patches(vec![patched]);
+        true
+    }
+
+    /// Lets the selected scenes' typed hold go, so each lasts what its voice or its words
+    /// say again (`scene/length.rs`). One step.
+    pub fn clear_scene_hold(&mut self) {
+        let changed: Vec<DrawElement> = self
+            .panel_selection()
+            .into_iter()
+            .filter(|element| is_frame(element))
+            .filter_map(|frame| {
+                let mut timing = frame.scene.clone()?;
+                timing.hold.take()?;
+                let mut patched = frame.clone();
+                patched.scene = (!timing.is_default()).then_some(timing);
+                Some(patched)
+            })
+            .collect();
+        if !changed.is_empty() {
+            self.apply_patches(changed);
+        }
+    }
+}

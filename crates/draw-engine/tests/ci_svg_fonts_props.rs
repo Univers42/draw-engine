@@ -60,6 +60,18 @@ const ORACLE_STACKS: [(u8, &str); 8] = [
     (9, "Liberation Sans, sans-serif, Segoe UI Emoji"),
 ];
 
+/// The two families this project ships that the oracle has no id for: Oswald and League
+/// Gothic, taken from the top of the contract's range so the oracle's next id never meets
+/// them (a fresh design, 2026-12-29). There is no oracle string to hold them to, so these
+/// are **ours**, written the way the oracle writes a sans-serif family:
+/// `${name}, ${generic}, ${WINDOWS_EMOJI_FALLBACK_FONT}` (`utils.ts@1118751f:123-136`). The
+/// oracle itself writes `Segoe UI Emoji` alone for both ids, as for every id it has no key
+/// for.
+const OWN_STACKS: [(u8, &str); 2] = [
+    (60, "Oswald, sans-serif, Segoe UI Emoji"),
+    (61, "League Gothic, sans-serif, Segoe UI Emoji"),
+];
+
 /// The reachable ids the oracle names and we deliberately do not, with what it writes for each.
 ///
 /// `getFontFamilyString` walks `FONT_FAMILY` and falls through to
@@ -157,7 +169,8 @@ fn the_generated_oracle_declarations_have_our_shape() {
 // Every reachable id
 // ---------------------------------------------------------------------------
 
-/// Every id the contract accepts, both size paths, emits **the oracle's own stack**.
+/// Every id the contract accepts, both size paths, emits **the oracle's own stack**, or,
+/// for the two ids that are this project's, the stack `OWN_STACKS` writes down.
 ///
 /// For the eight families this app can produce the two are **equal, character for
 /// character**. That is the answer to the question the whole task turns on, and it is
@@ -173,6 +186,7 @@ fn every_reachable_id_emits_the_oracles_own_stack() {
             assert_eq!(stacks.len(), 1, "id {id}, size {size:?}");
             let expected = ORACLE_STACKS
                 .iter()
+                .chain(&OWN_STACKS)
                 .find(|(known, _)| *known == id)
                 .map_or(LEGACY_CSS, |(_, stack)| *stack);
             assert_eq!(stacks[0], expected, "id {id}, size {size:?}");
@@ -183,8 +197,8 @@ fn every_reachable_id_emits_the_oracles_own_stack() {
 /// Where we differ from the oracle, named, with what each side writes, on purpose.
 ///
 /// **`getFontFamilyString` never answers with a name our engine does not draw.** Ids 4, 10 and
-/// 11..=64 are the ones the contract accepts (`element.ts:226` clamps to 1..=64) that our
-/// `FAMILIES` table does not carry. The oracle answers `Segoe UI Emoji` for the key it does
+/// 11..=64 less this project's own two (`OWN_STACKS`) are the ones the contract accepts
+/// (`element.ts:226` clamps to 1..=64) that our `FAMILIES` table does not carry. The oracle answers `Segoe UI Emoji` for the key it does
 /// not reach from a text element and `Assistant, …` for the one it does; we answer with the
 /// legacy system stack.
 ///
@@ -211,7 +225,7 @@ fn the_ids_we_answer_differently_from_the_oracle_are_named_and_deliberate() {
         // register 4 or 10, and we ship no file for either.
         assert!(!svg.contains("@font-face"), "id {id}");
     }
-    for id in 11..=64u8 {
+    for id in (11..=64u8).filter(|id| OWN_STACKS.iter().all(|(own, _)| own != id)) {
         assert_eq!(
             text_font_families(&svg_of_elements(&[text_in(Some(id))])),
             [LEGACY_CSS],

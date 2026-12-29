@@ -421,6 +421,8 @@ impl Scene {
             // every deleted image went on counting against the board's 16MB for good.
             // Undo does not need it — it restores from its own copy of the element.
             element.data_url = None;
+            // Nor a voice: the sound is most of a narrated frame's size.
+            element.sound = None;
         });
     }
 

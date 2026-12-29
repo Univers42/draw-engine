@@ -636,6 +636,11 @@ pub struct DrawElement {
         with = "crate::scene::draw_plan::stored"
     )]
     pub draw_plan: Option<std::sync::Arc<crate::scene::draw_plan::DrawPlan>>,
+    /// A frame's voice as a scene, as a `data:audio/…` URL: the bytes of the take its
+    /// `scene.voice` names (`scene/voice.rs`). Big bytes, carried as a picture is: sent
+    /// once and stored once, and kept by whoever has it for an edit that arrives without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<String>,
     /// The page an embed frames.
     ///
     /// The **resolved** embed URL, not the one that was pasted: a YouTube watch page in
@@ -869,6 +874,7 @@ pub fn create_element(
         cut: None,
         data_url: None,
         draw_plan: None,
+        sound: None,
         embed_url: None,
         locked: None,
         base_height: None,

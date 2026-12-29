@@ -403,3 +403,145 @@ fn the_files_the_engine_names_are_the_files_the_document_declares() {
         assert_eq!(family.name, face.family, "{path}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// The two condensed faces, which are this project's and not the oracle's
+// ---------------------------------------------------------------------------
+
+/// The Latin Extended and the Latin shard of a family, by the size each file is on disk.
+///
+/// A size and not a path, because the question is which **bytes** came out of the document,
+/// read back by `tests/common/svg.rs`: the path is the table's own word for it. The four
+/// numbers are the files' own, as Google Fonts served them on 2026-12-29
+/// (`assets/fonts/LICENSES.md`); `ci_svg_fonts_bytes.rs` pins the same files by CRC-32.
+const LEAGUE_GOTHIC_SHARDS: [usize; 2] = [6_792, 10_436];
+const OSWALD_SHARDS: [usize; 2] = [23_952, 28_488];
+
+/// The bytes of every face `svg` declares, in the order it declares them.
+fn shard_sizes(svg: &str) -> Vec<usize> {
+    faces_of(svg)
+        .into_iter()
+        .map(|face| {
+            let payload = face
+                .payload
+                .strip_prefix("data:font/woff2;base64,")
+                .unwrap_or_else(|| panic!("`{}` should carry a woff2 data url", face.family));
+            let bytes = decode_base64(payload).expect("a base64 payload");
+            assert_eq!(&bytes[..4], b"wOF2", "{} is not a woff2", face.family);
+            bytes.len()
+        })
+        .collect()
+}
+
+/// A text in League Gothic exports its two shards, under the face's own name.
+///
+/// Id 61 is not Excalidraw's: its ids stop at 10
+/// (`packages/common/src/constants.ts@1118751f:137-148`), and this one is taken from the top
+/// of the contract's range so the oracle's next id never meets it. A fresh design of
+/// 2026-12-29, in the oracle's own mechanism: the same declaration text, the same two bare
+/// rules for a family shipped in two shards, the same fallbacks on the `<text>`.
+///
+/// "League Gothic" is a Reserved Font Name, so the name is the file's own and the file is
+/// whole: a `+`, a quote or a shortened name would each name a family nobody has.
+#[test]
+fn a_text_in_league_gothic_exports_its_two_shards() {
+    let scene = [text_in(Some(61), 10.0)];
+    let svg = svg_of_elements(&scene);
+    assert_eq!(
+        family_names(&svg),
+        ["League Gothic", "League Gothic"],
+        "{}",
+        clipped(&svg)
+    );
+    // Latin Extended first, then Latin: the order the app's stylesheet declares them in.
+    assert_eq!(shard_sizes(&svg), LEAGUE_GOTHIC_SHARDS);
+    for face in faces_of(&svg) {
+        let declaration = format!(
+            "@font-face {{ font-family: League Gothic; src: url({}); }}",
+            face.payload
+        );
+        assert!(svg.contains(&declaration), "declared exactly as the oracle");
+    }
+    assert_eq!(
+        text_font_families(&svg),
+        ["League Gothic, sans-serif, Segoe UI Emoji"],
+        "{}",
+        clipped(&svg)
+    );
+    for wrong in [
+        "League+Gothic",
+        "League_Gothic",
+        "LeagueGothic,",
+        // Quoted, as a stylesheet would write it: the oracle interpolates the name bare.
+        "League Gothic\"",
+        "'League Gothic",
+    ] {
+        assert!(!svg.contains(wrong), "{wrong:?}");
+    }
+    // And what the engine says it is carrying is what the document declares.
+    let borrowed: Vec<&DrawElement> = scene.iter().collect();
+    let named = font_face_files(&borrowed);
+    assert_eq!(named.len(), 2, "{named:?}");
+    assert!(
+        named
+            .iter()
+            .all(|path| path.starts_with("/fonts/LeagueGothic/LeagueGothic-Regular-")),
+        "{named:?}"
+    );
+}
+
+/// A text in Oswald exports its two shards, and the declaration names no weight.
+///
+/// The two files are one variable face, `wght` 200 to 700. A declaration with no
+/// `font-weight` descriptor is a face of weight 400, and a variable file asked for 400 draws
+/// its own 400: what the board draws until a text can carry a weight. The app's stylesheet
+/// says `font-weight: 200 700`; that is the app's, and the file format has no field for it
+/// (`a_face_names_one_family_and_nothing_else`).
+#[test]
+fn a_text_in_oswald_exports_its_two_shards_and_names_no_weight() {
+    let svg = svg_of_elements(&[text_in(Some(60), 10.0)]);
+    assert_eq!(
+        family_names(&svg),
+        ["Oswald", "Oswald"],
+        "{}",
+        clipped(&svg)
+    );
+    assert_eq!(shard_sizes(&svg), OSWALD_SHARDS);
+    assert_eq!(
+        text_font_families(&svg),
+        ["Oswald, sans-serif, Segoe UI Emoji"],
+        "{}",
+        clipped(&svg)
+    );
+    let (_, style) = font_face_style(&svg).expect("a style element");
+    for banned in ["font-weight", "font-variation-settings", "format("] {
+        assert!(!style.contains(banned), "{banned:?} in a declaration");
+    }
+}
+
+/// The two faces beside one of the oracle's, in the order the texts appear.
+///
+/// Each family is whole and in its place: a writer that put this project's faces after the
+/// oracle's, or sorted by id, would declare the same six files in another order.
+#[test]
+fn the_condensed_faces_take_their_place_among_the_oracles() {
+    let svg = svg_of_elements(&[
+        text_in(Some(61), 0.0),
+        text_in(Some(6), 60.0),
+        text_in(Some(60), 120.0),
+        text_in(Some(61), 180.0),
+    ]);
+    assert_eq!(
+        family_names(&svg),
+        [
+            "League Gothic",
+            "League Gothic",
+            "Nunito",
+            "Nunito",
+            "Oswald",
+            "Oswald"
+        ],
+        "{}",
+        clipped(&svg)
+    );
+}

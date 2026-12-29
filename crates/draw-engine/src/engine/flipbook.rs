@@ -111,6 +111,8 @@ impl DrawEngine {
         let made = frame.id.clone();
         frame.name = next_name(source.name.as_deref());
         frame.scene = Some(cel(Some(source.id.clone())));
+        // A cel is the next picture, not the scene said again: the copy keeps no voice.
+        frame.sound = None;
         // On the path, the cel comes right after the frame it follows.
         frame.path_step = source.path_step.map(|step| step + 1);
 

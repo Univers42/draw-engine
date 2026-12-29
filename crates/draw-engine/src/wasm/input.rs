@@ -74,6 +74,10 @@ struct DebugRendering {
     path_cache_hits: u64,
     path_cache_misses: u64,
     path_cache_len: usize,
+    /// How many times a picture's faint box was painted in place of the picture, by a
+    /// frame or by an export, since the page loaded. A played scene and a picture of the
+    /// board never should: read it either side of one (`wasm/pictures.rs`).
+    picture_placeholders: u64,
     /// Rough geometry, the layer *behind* the path cache. Consulted only when that one
     /// misses, so `shapeCacheHits` is normally zero however well things are going and
     /// `shapeCacheMisses` settles at the number of distinct shapes ever drawn. Reported
@@ -683,6 +687,7 @@ impl WasmEngine {
                 path_cache_hits: path_hits,
                 path_cache_misses: path_misses,
                 path_cache_len: crate::wasm::paint::path_cache_len(),
+                picture_placeholders: crate::wasm::pictures::placeholders_painted(),
                 canvas_width: cell.surface.as_ref().map_or(0, |s| s.canvas.width()),
                 canvas_height: cell.surface.as_ref().map_or(0, |s| s.canvas.height()),
                 dirty: cell.engine.needs_frame(),
@@ -1100,7 +1105,10 @@ impl WasmEngine {
         let engine = self.cell.borrow();
         let mut scope = engine.engine.export_scope(false, &options);
         scope.frame = crate::export::fit_thumbnail(scope.frame);
-        super::export::export_png(&engine.engine, &scope, &options)
+        let picture = super::export::export_png(&engine.engine, &scope, &options);
+        // Painted: the pictures `picturesReady` kept for it are the cache's to drop.
+        super::pictures::release_board();
+        picture
     }
 
     /// One clipboard copy: whether the host may make it, what to write it as, of what, and

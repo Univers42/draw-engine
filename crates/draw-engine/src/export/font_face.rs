@@ -27,8 +27,8 @@
 //! WASM harfbuzz build (`subset/subset-main.ts`); harfbuzz is a new dependency this crate
 //! may not take (§3.2), so a declaration here is the entire file. Same glyphs, same sizes,
 //! same rendering — a larger file. One Virgil text costs 75KB of base64 where the oracle's
-//! costs about 2KB, and a scene using all six shipped families carries ~307KB, and
-//! 230KB more in the WASM module itself. That is the price of the smallest thing that works
+//! costs about 2KB, and a scene using all eight shipped families carries ~400KB, and
+//! 300KB more in the WASM module itself. That is the price of the smallest thing that works
 //! and it is recorded rather than hidden: the alternative is a `needs <package>` and no
 //! fonts at all.
 //!
@@ -64,7 +64,7 @@ use crate::scene::DrawElement;
 /// One family this build can carry, with the shards it ships.
 ///
 /// `files` is in the order `apps/web/src/lib/draw-chrome/fonts.css` declares the family —
-/// Latin-Ext first for the four families that split that way, Latin first for Comic Shanns,
+/// Latin-Ext first for the families that split that way, Latin first for Comic Shanns,
 /// which is the order that app has, so a family means the same shards here as it does on
 /// screen.
 pub struct ShippedFace {
@@ -121,6 +121,25 @@ pub const SHIPPED_FONT_FACES: &[ShippedFace] = &[
         files: &[
             "/fonts/ComicShanns/ComicShanns-Regular-279a7b317d12eb88de06167bd672b4b4.woff2",
             "/fonts/ComicShanns/ComicShanns-Regular-fcb0fc02dcbee4c9846b3e2508668039.woff2",
+        ],
+    },
+    // The two condensed faces, which are this project's and not the oracle's
+    // (`text/font.rs`). Oswald's two files are one variable face: a declaration names no
+    // weight, as the oracle's names none, and a face declared so draws its 400.
+    ShippedFace {
+        id: 60,
+        name: "Oswald",
+        files: &[
+            "/fonts/Oswald/Oswald-TK3iWkUHHAIjg752Fz8Ghe4.woff2",
+            "/fonts/Oswald/Oswald-TK3iWkUHHAIjg752GT8G.woff2",
+        ],
+    },
+    ShippedFace {
+        id: 61,
+        name: "League Gothic",
+        files: &[
+            "/fonts/LeagueGothic/LeagueGothic-Regular-qFdR35CBi4tvBz81xy7WG7ep-BQAY7Krj7feObpH_9avg9UKQw.woff2",
+            "/fonts/LeagueGothic/LeagueGothic-Regular-qFdR35CBi4tvBz81xy7WG7ep-BQAY7Krj7feObpH_9ahg9U.woff2",
         ],
     },
 ];
@@ -187,6 +206,24 @@ fn bytes_of(path: &str) -> Option<&'static [u8]> {
         "/fonts/ComicShanns/ComicShanns-Regular-fcb0fc02dcbee4c9846b3e2508668039.woff2" => {
             include_bytes!(
                 "../../assets/fonts/ComicShanns/ComicShanns-Regular-fcb0fc02dcbee4c9846b3e2508668039.woff2"
+            )
+            .as_slice()
+        }
+        "/fonts/Oswald/Oswald-TK3iWkUHHAIjg752Fz8Ghe4.woff2" => {
+            include_bytes!("../../assets/fonts/Oswald/Oswald-TK3iWkUHHAIjg752Fz8Ghe4.woff2").as_slice()
+        }
+        "/fonts/Oswald/Oswald-TK3iWkUHHAIjg752GT8G.woff2" => {
+            include_bytes!("../../assets/fonts/Oswald/Oswald-TK3iWkUHHAIjg752GT8G.woff2").as_slice()
+        }
+        "/fonts/LeagueGothic/LeagueGothic-Regular-qFdR35CBi4tvBz81xy7WG7ep-BQAY7Krj7feObpH_9avg9UKQw.woff2" => {
+            include_bytes!(
+                "../../assets/fonts/LeagueGothic/LeagueGothic-Regular-qFdR35CBi4tvBz81xy7WG7ep-BQAY7Krj7feObpH_9avg9UKQw.woff2"
+            )
+            .as_slice()
+        }
+        "/fonts/LeagueGothic/LeagueGothic-Regular-qFdR35CBi4tvBz81xy7WG7ep-BQAY7Krj7feObpH_9ahg9U.woff2" => {
+            include_bytes!(
+                "../../assets/fonts/LeagueGothic/LeagueGothic-Regular-qFdR35CBi4tvBz81xy7WG7ep-BQAY7Krj7feObpH_9ahg9U.woff2"
             )
             .as_slice()
         }

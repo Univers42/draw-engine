@@ -72,15 +72,18 @@ pub(super) fn inherit_picture(copy: &mut DrawElement, existing: &DrawElement) {
     {
         copy.draw_plan.clone_from(&existing.draw_plan);
     }
+    // A scene's voice is carried the same way (`voice.rs`).
+    super::voice::inherit_sound(copy, existing);
 }
 
-/// Whether the only thing to take from `incoming` is its picture: the same edit as the
-/// scene's, which arrived without one — an edit that overtook the picture's first
-/// arrival. The stamps tie, so the merge alone would never take it.
+/// Whether the only thing to take from `incoming` is its picture: a copy the merge would
+/// not take — the same edit as the scene's, or an older one — that has the picture the
+/// scene's lacks. An edit overtook the picture's first arrival; or the picture was too
+/// big for the live link and comes later, from the stored copy, by when the image here
+/// may have been moved again. A picture never changes once an image has one, so an older
+/// copy's picture is the picture.
 fn brings_picture(incoming: &DrawElement, existing: &DrawElement) -> bool {
-    lacks_picture(existing, incoming)
-        && incoming.version == existing.version
-        && incoming.version_nonce == existing.version_nonce
+    lacks_picture(existing, incoming) && !remote_wins(incoming, existing)
 }
 
 impl DrawEngine {
@@ -267,6 +270,18 @@ impl DrawEngine {
                 let picture = element.data_url.take();
                 self.scene
                     .update(&element.id, |ours| ours.data_url = picture);
+                changed = true;
+                continue;
+            }
+            // The same for a scene's sound, which arrives after the edit that named it
+            // whenever it is too big for the live link and comes by the stored copy.
+            if self
+                .scene
+                .get(&element.id)
+                .is_some_and(|existing| super::voice::brings_sound(&element, existing))
+            {
+                let sound = element.sound.take();
+                self.scene.update(&element.id, |ours| ours.sound = sound);
                 changed = true;
                 continue;
             }

@@ -695,6 +695,33 @@ mod families {
         assert_eq!(engine.get_font_family(), 8);
     }
 
+    /// The two condensed faces are this project's, not the oracle's (ids 61 and 60, a fresh
+    /// design of 2026-12-29). Each brings the line height its own file asks for: ascender
+    /// less descender over the units per em, 2,400 / 2,000 and 1,482 / 1,000. At the 1.25
+    /// the hand-drawn faces use, Oswald's accents would stand outside the line box.
+    #[test]
+    fn a_condensed_face_brings_the_line_height_of_its_own_file() {
+        for (id, line_height) in [(61u8, 1.2), (60, 1.48)] {
+            let rect = box_at(0.0, 0.0, 300.0, 100.0);
+            let rect_id = rect.id.clone();
+            let (mut engine, label_id) = labelled(rect, "one\ntwo");
+            engine.select(vec![rect_id]);
+            engine.set_font_family(id);
+            let label = element(&engine, &label_id);
+            assert_eq!(label.font_family, Some(id), "family {id}");
+            assert_eq!(label.line_height, Some(line_height), "family {id}");
+            assert_close(label.height, 2.0 * 20.0 * line_height);
+            assert_close(label.y, 5.0 + (90.0 - label.height) / 2.0);
+            assert_eq!(engine.get_font_family(), id);
+            // And it is the next text's family once nothing is selected.
+            engine.clear_selection();
+            engine.handle_double_click(600.0, 300.0);
+            let request = engine.drain_events().text_edit.unwrap();
+            assert_eq!(request.font_family, id);
+            assert_close(request.line_height, line_height);
+        }
+    }
+
     /// Measured per family: the layout asks the measurer with the text's own font.
     #[test]
     fn the_measurer_is_asked_in_the_texts_font() {

@@ -43,7 +43,9 @@ mod pointer_end;
 mod pointer_move;
 mod present_path;
 mod radius;
+mod ready;
 mod rig;
+mod script;
 mod selection_style;
 mod stamp;
 mod style;
@@ -51,6 +53,7 @@ mod text;
 mod text_session;
 mod types;
 pub mod vectorize;
+mod voice;
 
 pub use convert::{ConvertTo, LinearType};
 pub use debug::{DebugInteraction, DebugScene, DebugState, DebugViewport};

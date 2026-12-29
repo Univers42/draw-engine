@@ -346,6 +346,7 @@ impl DrawEngine {
                     let mut tombstone = stamped((*now).clone(), now.version + 1, clock);
                     tombstone.is_deleted = true;
                     tombstone.data_url = None;
+                    tombstone.sound = None;
                     self.scene.put(tombstone);
                     replayed.insert(id.clone());
                 }

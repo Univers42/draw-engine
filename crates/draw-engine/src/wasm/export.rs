@@ -75,7 +75,10 @@ pub fn export_png(
 /// **`toBlob` throwing rejects rather than being swallowed**, which is the difference
 /// between a caller that learns the export failed and a caller that waits forever. The
 /// oracle's `canvasToBlob` rejects for the same reason (`blob.ts:240-256`).
-fn png_blob(canvas: web_sys::HtmlCanvasElement, scene: Option<String>) -> js_sys::Promise {
+pub(super) fn png_blob(
+    canvas: web_sys::HtmlCanvasElement,
+    scene: Option<String>,
+) -> js_sys::Promise {
     js_sys::Promise::new(&mut |resolve, reject| {
         let resolve: JsValue = resolve.into();
         // A local the inner `move` closure can take: the outer one is `FnMut`, and moving a
