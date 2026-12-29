@@ -33,9 +33,9 @@ pub use edit::{
 };
 pub use engine::EditOutcome;
 pub use engine::{
-    ActPatch, EnterFacts, JointFacts, JointMark, JointPlaced, OnionGhost, PosedSelection, RigFacts,
-    SceneFacts, ScenePlan, Shared, ACT_GAP_MS, CEL_GAP, CEL_HOLD_MS, JOINT_SNAP_PX, ONION_OPACITY,
-    PIN_NEAR_SNAPS,
+    ActPatch, EnterFacts, FilmFacts, JointFacts, JointMark, JointPlaced, OnionGhost,
+    PosedSelection, RigFacts, SceneFacts, ScenePlan, Shared, ACT_GAP_MS, CEL_GAP, CEL_HOLD_MS,
+    JOINT_SNAP_PX, ONION_OPACITY, PIN_NEAR_SNAPS,
 };
 pub use engine::{
     ConvertTo, DrawEngine, EmbedFrame, EngineEvents, EraserMode, FrameRenameRequest, HoverCursor,
@@ -135,6 +135,10 @@ pub use scene::{
     embed_link, embed_src_of, is_allowed_embed_host, parse_timestamp, EmbedKind, EmbedLink,
     ALLOWED_EMBED_HOSTS, DEFAULT_EMBED_HEIGHT, DEFAULT_EMBED_WIDTH, HOST_PANEL_HEIGHT,
     HOST_PANEL_SCHEME, HOST_PANEL_WIDTH, VIDEO_EMBED_HEIGHT, VIDEO_EMBED_WIDTH,
+};
+pub use scene::{
+    film_bars, film_fit, film_paper, film_size, film_window, window_between, FilmShape, FilmSize,
+    FILM_RATES, MAX_FILM_SIDE,
 };
 pub use scene::{
     is_sound, voice_of, voice_plan, SceneVoice, VoiceFacts, VoicePlan, ENV_STEP_MS, MAX_GAIN,

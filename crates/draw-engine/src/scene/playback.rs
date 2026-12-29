@@ -244,6 +244,15 @@ pub struct SceneTiming {
     /// trimmed to where. The sound itself is the frame's `sound`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<super::voice::SceneVoice>,
+    /// How many pictures a second the film is shown and exported at: 24, 25, 30 or 60
+    /// (`scene/film.rs`). The film's, not the scene's: written on every frame by one call
+    /// (`engine/film.rs` › `set_film`). `None`: [`PICTURES_A_SECOND`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate: Option<u32>,
+    /// The paper the film is played and exported on, as `#rrggbb`: the film's too, written
+    /// as the rate is. `None`: whatever paper the board has on this screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper: Option<String>,
 }
 
 impl SceneTiming {
@@ -270,6 +279,8 @@ impl SceneTiming {
             && self.note.is_none()
             && self.target.is_none()
             && self.voice.is_none()
+            && self.rate.is_none()
+            && self.paper.is_none()
             && self.timing_is_default()
             && self.step().is_none()
             && self.enter() == EnterKind::Draw
@@ -350,22 +361,24 @@ pub const MAX_STAY_MS: u32 = 600_000;
 // export: a step of 80 ms in a video of 30 pictures a second is two pictures and three by
 // turns (`docs/reference/playback.md` › "The rhythm").
 
-/// How many pictures of the video are shown a second, when nothing says: what a scene's
-/// step is counted in. **It is the export's own rate** (`apps/web/src/lib/export/
-/// boardExport.ts` › `EXPORT_FPS.webm`), so a step is a whole number of an exported
-/// video's pictures; a test on the web's side holds the two together.
+/// How many pictures of the video are shown a second, when nobody chose a rate for the
+/// film (`scene/film.rs` › `FILM_RATES`): what a scene's step is counted in. The export
+/// asks the engine for the film's rate (`engine/film.rs` › `film_facts`), so a step is a
+/// whole number of an exported video's pictures at every one of them.
 pub const PICTURES_A_SECOND: f64 = 30.0;
 /// The most pictures one step lasts: at 25 a second, about half a second.
 pub const MAX_SCENE_STEP: u32 = 12;
 
 /// How many pictures a second the scene `frame` is shown at: what its step is counted in.
-///
-/// One place, on purpose. Today it is [`PICTURES_A_SECOND`] for every scene. A rate a
-/// board can choose (`scene.rate`: 24, 25, 30 or 60) is read **here** when it exists, and
-/// nowhere else has to change: 25 then makes a step of two pictures the 80 ms a cut-out
-/// film moves on.
-pub fn scene_rate(_frame: &DrawElement) -> f64 {
-    PICTURES_A_SECOND
+/// The film's rate (`SceneTiming::rate`), and [`PICTURES_A_SECOND`] when nobody chose one
+/// or what is stored is no rate a film has.
+pub fn scene_rate(frame: &DrawElement) -> f64 {
+    frame
+        .scene
+        .as_ref()
+        .and_then(|timing| timing.rate)
+        .filter(|rate| super::film::FILM_RATES.contains(rate))
+        .map_or(PICTURES_A_SECOND, f64::from)
 }
 
 /// How long a step of `pictures` lasts at `rate` pictures a second, in milliseconds.

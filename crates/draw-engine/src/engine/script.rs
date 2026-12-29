@@ -74,6 +74,7 @@ impl DrawEngine {
             let timing = frame.scene.get_or_insert_with(Default::default);
             timing.note = Some(note.to_owned());
             timing.target = Some(target_ms(line.words));
+            self.join_film(&mut frame);
 
             let caption = self.caption(note, &frame);
             made.push(frame.id.clone());

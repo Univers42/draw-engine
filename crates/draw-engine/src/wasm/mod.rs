@@ -13,6 +13,7 @@ mod camera_api;
 mod convert_api;
 mod edit_api;
 pub(crate) mod export;
+mod film_api;
 mod flowchart_api;
 mod input;
 mod paint;
@@ -464,6 +465,11 @@ fn paint_frame(cell: &Rc<RefCell<EngineCell>>) {
     let painted_before = paint::elements_painted();
     let paths_before = paint::path_cache_stats();
     CanvasPainter { ctx: &surface.ctx }.paint(&view);
+    film_api::paint_bars(
+        &surface.ctx,
+        &view.theme.background,
+        &cell.engine.film_bars(),
+    );
     let painted = now_ms();
     let painted_elements = paint::elements_painted() - painted_before;
     let paths_after = paint::path_cache_stats();
