@@ -37,6 +37,16 @@ pub enum PictureState {
     Loading,
     /// There to be painted.
     Ready,
+    /// Handed over, and the browser could not read it. It never will be there: its faint
+    /// box is what is painted, and nothing waits for it.
+    Broken,
+}
+
+impl PictureState {
+    /// Whether what will be painted of it is there: nothing it is worth waiting for.
+    pub fn is_settled(self) -> bool {
+        matches!(self, Self::Ready | Self::Broken)
+    }
 }
 
 /// Whether `element` is a picture there is something to decode for.
@@ -123,10 +133,13 @@ pub fn next_scene_pictures<'a>(
 }
 
 /// Which of `wanted` to hand to the browser now: the first that have not been, in order,
-/// and only as many as leave `at_once` decoding at one moment.
+/// and only as many as leave `at_once` decoding at one moment. `elsewhere` is how many
+/// pictures **not** in `wanted` are still being decoded: begun for a scene nobody waits for
+/// any more, or by the painter. The page's thread decodes those too.
 pub fn pictures_to_start<'a>(
     wanted: &[&'a DrawElement],
     state: impl Fn(&DrawElement) -> PictureState,
+    elsewhere: usize,
     at_once: usize,
 ) -> Vec<&'a DrawElement> {
     let states: Vec<PictureState> = wanted.iter().map(|one| state(one)).collect();
@@ -139,6 +152,6 @@ pub fn pictures_to_start<'a>(
         .zip(&states)
         .filter(|(_, state)| **state == PictureState::Missing)
         .map(|(one, _)| *one)
-        .take(at_once.saturating_sub(under_way))
+        .take(at_once.saturating_sub(under_way + elsewhere))
         .collect()
 }

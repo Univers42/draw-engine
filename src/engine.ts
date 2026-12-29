@@ -1337,7 +1337,7 @@ export class DrawEngine {
 
   /**
    * Whether the scene `frameId` can be shown whole: every picture on show in it has been
-   * decoded. **A poll**, to be asked once a frame — the engine has no promise to give.
+   * decoded, or cannot be read and never will be. **A poll**, to be asked once a frame — the engine has no promise to give.
    * Each call begins the decoding of a few more pictures, this scene's first and then
    * those of the scene after it on the path, and keeps them decoded until `clearPlayback`
    * or until another scene is asked for. The player and the exporter hold a scene's clock
@@ -1350,7 +1350,7 @@ export class DrawEngine {
 
   /**
    * Whether a picture of the whole board can be painted whole: every picture on it has
-   * been decoded. A poll like `sceneReady`, for `exportThumbnail`: asked in idle time, a
+   * been decoded, or cannot be read. A poll like `sceneReady`, for `exportThumbnail`: asked in idle time, a
    * few pictures are begun at each call, so a board of hundreds never stops the page to
    * decode them all at once. They are kept until `exportThumbnail` has painted them.
    */
@@ -1387,7 +1387,8 @@ export class DrawEngine {
   /**
    * Sets the sentence of the scene `frameId`, and with it the length its `words` come to.
    * An empty sentence takes both away. One step. The caption on the board is a text like
-   * any other and is not touched. Whether anything changed.
+   * any other and is not touched. Whether anything changed: nothing
+   * does while someone else in the room holds the scene.
    */
   setSceneNote(frameId: string, note: string, words: number): boolean {
     return this.inner.setSceneNote(frameId, note, Math.max(0, Math.round(words)));
@@ -1416,7 +1417,7 @@ export class DrawEngine {
    * The scene then lasts as long as the voice is heard and 0.3 s more, never less than its
    * drawing, unless a hold is typed (`scenePlan`). Whether anything was written: nothing
    * is for a sound that is not one, a voice with no id or no length, or a frame that is
-   * not there.
+   * not there or that someone else in the room holds — as for the two writers below.
    *
    * The sound is big bytes, carried as an image's picture is: the host sends it and stores
    * it once, and an edit of the frame that arrives without it keeps the one here when it
@@ -1444,8 +1445,9 @@ export class DrawEngine {
 
   /**
    * Puts back the sound of the scene `frameId` where the frame has its voice and not its
-   * sound — an older page edited the frame and dropped it. One step. Whether it was put
-   * back.
+   * sound — an older page edited the frame and dropped it. **No step of undo**: the page
+   * does it by itself. Whether it was put back: not while someone else holds the scene or
+   * something is being changed here; ask again after.
    */
   restoreSceneSound(frameId: string, sound: string): boolean {
     return this.inner.restoreSceneSound(frameId, sound);
@@ -1663,8 +1665,9 @@ export class DrawEngine {
    * about `budgetMs` and answers `null` — not yet — until the picture is whole, when it
    * answers the promise of its PNG. For idle time: a board of hundreds of pictures is a
    * third of a second to paint in one call, and every picture has to be decoded first
-   * (`picturesReady`, which this asks). The thumbnail never holds a picture's faint box.
-   * An edit part-way starts it again.
+   * (`picturesReady`, which this asks). The thumbnail never holds the faint box of a
+   * picture that is still to come. An edit, a font's arrival or another theme part-way
+   * starts it again.
    */
   thumbnailStep(budgetMs: number, options: ThumbnailExport = {}): Promise<Blob | null> | null {
     const pending = this.inner.thumbnailStep(options.darkMode, budgetMs);

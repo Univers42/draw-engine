@@ -48,7 +48,7 @@ pub use export::{
     restore, scene_payload, scene_to_json, scene_to_svg, thumbnail_options, thumbnail_scale,
     ClipboardCopy, ClipboardFormat, ClipboardHost, ClipboardRefusal, ExportFrame, ExportOptions,
     ExportPalette, ExportScopeKind, OsidrawFile, PngError, Restore, RestoreRefusal, ShippedFace,
-    DEFAULT_EXPORT_PADDING, SCENE_FORMAT, SCENE_PAYLOAD_VERSION, SHIPPED_FONT_FACES,
+    ThumbnailOf, DEFAULT_EXPORT_PADDING, SCENE_FORMAT, SCENE_PAYLOAD_VERSION, SHIPPED_FONT_FACES,
     THUMBNAIL_MAX_SIDE,
 };
 pub use freehand::points_bounds;

@@ -95,7 +95,7 @@ use std::rc::Rc;
 
 use crate::engine::DrawEngine;
 use crate::scene::element::rand_int;
-use crate::scene::DrawElement;
+use crate::scene::{bump_version, DrawElement};
 
 /// One element's part in a step: as it was before, and as the step left it. `None`
 /// means absent — created by the step, or discarded by it.
@@ -249,6 +249,23 @@ impl DrawEngine {
             .cloned()
             .collect();
         self.set_selection(live);
+    }
+
+    /// Whether something here is changed and not committed yet, or a gesture is under way.
+    pub(super) fn is_mid_change(&self) -> bool {
+        self.scene.has_pending() || self.interaction.is_some()
+    }
+
+    /// Puts `element` as a change that is stamped, saved and sent, and **nobody's step of
+    /// undo**: what the page itself gives an element, not what a person did to it — a
+    /// picture's plan, a sound put back. Only while nothing else is pending
+    /// ([`Self::is_mid_change`]), or that would be taken for told and recorded.
+    pub(super) fn put_as_no_step(&mut self, element: DrawElement) {
+        self.scene.put(bump_version(element, self.now_ms));
+        let _ = self.scene.take_baseline();
+        self.emit_scene_change();
+        self.touch_style();
+        self.request_draw();
     }
 
     /// Gives up this client's uncommitted change to `id`, as if it had not been made: the

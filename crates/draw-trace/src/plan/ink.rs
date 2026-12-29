@@ -121,12 +121,14 @@ fn histogram_of(lum: &[u8]) -> [u32; 256] {
     histogram
 }
 
-/// The picture over what it is seen on: white, as the board's own sheet is — unless
-/// nothing in it is dark, when its marks are light ones that only a dark ground shows.
+/// The picture over what it is seen on: white, as the board's own sheet is — unless it is
+/// see-through and nothing in it is dark, when its marks are light ones that only a dark
+/// ground shows. A picture with hardly a clear pixel — a corner rounded off, a nick —
+/// brings its own ground, and is no such thing; its clear pixels are still clear, and the
+/// colour stored in them is nobody's.
 fn composite(rgba: &[u8]) -> Vec<[u8; 3]> {
     let pixels = rgba.as_chunks::<4>().0;
-    let clear = pixels.iter().filter(|p| p[3] < 128).count();
-    if clear * 50 < pixels.len() {
+    if pixels.iter().all(|p| p[3] == 255) {
         return pixels.iter().map(|p| [p[0], p[1], p[2]]).collect();
     }
     // Dark marks among what is there: a hundredth of it is enough to say so.
@@ -135,7 +137,12 @@ fn composite(rgba: &[u8]) -> Vec<[u8; 3]> {
         there += 1;
         darks += usize::from(luminance([p[0], p[1], p[2]]) < 128);
     }
-    let back: u32 = if darks * 100 >= there { 255 } else { 0 };
+    let see_through = (pixels.len() - there) * 50 >= pixels.len();
+    let back: u32 = if see_through && darks * 100 < there {
+        0
+    } else {
+        255
+    };
     pixels
         .iter()
         .map(|p| {
@@ -326,15 +333,18 @@ impl Ink {
         let own = own.map(|sum| ((sum + of / 2) / of.max(1)) as u8);
         let ground =
             (!evened && own.iter().any(|&c| i32::from(c) < 255 - OWN_GROUND)).then_some(own);
-        // On a ground of its own, what is see-through is neither the ground nor a mark
-        // on it — the board shows there — and what is partly see-through and the ground's
-        // colour is the ground's own soft edge. (On white paper both are paper already.)
+        // What is see-through is neither the ground nor a mark on it: the board shows
+        // there. On paper that is nearly white only what is wholly clear is — seen on white
+        // it is a little off a cream sheet, and was laid on it as a white patch — since a
+        // mark may be see-through there. What is partly see-through and the ground's colour
+        // is the ground's own soft edge.
+        let clear = if ground.is_some() { SEE_THROUGH } else { 1 };
         let nothing_at = |at: usize| {
-            let (Some(ground), Some(pixel)) = (ground, rgba.get(4 * at..4 * at + 4)) else {
+            let Some(pixel) = rgba.get(4 * at..4 * at + 4) else {
                 return false;
             };
-            pixel[3] < SEE_THROUGH
-                || (pixel[3] < 255 && (0..3).all(|c| pixel[c].abs_diff(ground[c]) <= SAME_GROUND))
+            pixel[3] < clear
+                || (pixel[3] < 255 && (0..3).all(|c| pixel[c].abs_diff(own[c]) <= SAME_GROUND))
         };
 
         // How far each pixel is from the paper: in colour, and in darkness alone.
@@ -579,7 +589,9 @@ fn settle(own: &mut [u8], other: &mut [u8], w: usize, h: usize, smallest: usize)
     gone
 }
 
-/// Fills the holes of `mask` smaller than `smallest` pixels that are not `other`'s.
+/// Fills the holes of the paper smaller than `smallest` pixels that lie in `mask`: those
+/// with at least half their edge on it, the rest of it being `other`'s. A hole in `other`
+/// is left for `other` to fill.
 fn fill_pinholes(mask: &mut [u8], other: &[u8], w: usize, h: usize, smallest: usize) {
     let mut open: Vec<u8> = mask
         .iter()
@@ -592,13 +604,24 @@ fn fill_pinholes(mask: &mut [u8], other: &[u8], w: usize, h: usize, smallest: us
             let (x, y) = (at as usize % w, at as usize / w);
             x == 0 || y == 0 || x + 1 == w || y + 1 == h
         });
-        if !edge && pixels.len() < smallest {
+        if edge || pixels.len() >= smallest {
+            return Flood::Keep;
+        }
+        let (mut round, mut own) = (0u32, 0u32);
+        for &at in pixels {
+            let at = at as usize;
+            for to in [at - 1, at + 1, at - w, at + w] {
+                // What is beside a hole and not in it is one mark's or the other's.
+                let (ours, theirs) = (mask[to] != 0, other[to] != 0);
+                round += u32::from(ours || theirs);
+                own += u32::from(ours);
+            }
+        }
+        if own * 2 >= round {
             holes.extend_from_slice(pixels);
         }
         Flood::Keep
     });
-    // A hole of the paper inside a mark, not a gap between two marks: every pixel round
-    // it is the mark's.
     for at in holes {
         mask[at as usize] = 1;
     }

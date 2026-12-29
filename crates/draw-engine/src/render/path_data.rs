@@ -20,6 +20,7 @@
 use std::fmt::Write;
 
 use crate::freehand::{Beyond, Ink, Pressed};
+use crate::render::reveal::Uncovered;
 
 /// How far a simplified outline may stray from the true one, in device pixels.
 ///
@@ -241,6 +242,72 @@ pub fn smooth_closed_corners_at(outline: &[[f64; 2]], corners: &[bool], decimals
     }
     out.push('Z');
     out
+}
+
+/// The straight-sided closed outline through `corners`, written after what `out` has.
+fn closed(out: &mut String, corners: &[[f64; 2]], decimals: u32) {
+    for (index, corner) in corners.iter().enumerate() {
+        out.push(if index == 0 { 'M' } else { 'L' });
+        point(out, *corner, decimals);
+    }
+    if !corners.is_empty() {
+        out.push('Z');
+    }
+}
+
+/// A disc of radius `r` about `centre`, clockwise: two half turns, since an arc cannot be
+/// a whole one.
+fn disc(out: &mut String, [x, y, r]: [f64; 3], decimals: u32) {
+    out.push('M');
+    point(out, [x + r, y], decimals);
+    for side in [x - r, x + r] {
+        out.push('A');
+        point(out, [r, r], decimals);
+        out.push_str(" 0 1 1 ");
+        point(out, [side, y], decimals);
+    }
+    out.push('Z');
+}
+
+/// What of a picture is uncovered (`render/reveal.rs` › `Uncovered`) as the clips that cut
+/// the picture to it, one inside the other: none when nothing is, one path most of the
+/// time, and two while a colour is being brushed in. `device_scale` is how many device
+/// pixels one of the picture's own units is drawn over: what the coordinates are written
+/// finely enough for ([`decimals_for`]). In hundredths whatever the zoom, a picture brought
+/// in at 1,000,000% — a thousandth of a unit wide — was cut to nothing until it was all
+/// there.
+///
+/// Every piece is closed and wound clockwise, as `Uncovered` hands them over, so the
+/// canvas's non-zero rule reads each path as one region. The area being brushed in is the
+/// picture where its outline **and** the marker's bands both are. That is not a region a
+/// path can say, but it is what two clips leave: the lines with the outline, then the lines
+/// with the bands — what is in both is the lines, and the outline where the marker has been.
+pub fn uncovered_clips(uncovered: &Uncovered, device_scale: f64) -> Vec<String> {
+    let decimals = decimals_for(lod_level(device_scale));
+    let mut lines = String::with_capacity(64 * (uncovered.quads.len() + uncovered.discs.len()));
+    for quad in &uncovered.quads {
+        closed(&mut lines, quad, decimals);
+    }
+    for piece in &uncovered.discs {
+        disc(&mut lines, *piece, decimals);
+    }
+    for area in &uncovered.areas {
+        closed(&mut lines, area, decimals);
+    }
+    let Some(brushing) = &uncovered.brushing else {
+        return if lines.is_empty() {
+            Vec::new()
+        } else {
+            vec![lines]
+        };
+    };
+    let mut with_outline = lines.clone();
+    closed(&mut with_outline, &brushing.outline, decimals);
+    let mut with_bands = lines;
+    for band in &brushing.bands {
+        closed(&mut with_bands, band, decimals);
+    }
+    vec![with_outline, with_bands]
 }
 
 /// One move, line or cubic of rough's output.

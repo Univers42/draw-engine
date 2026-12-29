@@ -168,6 +168,8 @@ pub(crate) struct EngineCell {
     pub(crate) on_frame_rename: Option<js_sys::Function>,
     pub(crate) on_scene: Option<js_sys::Function>,
     pub(crate) on_notice: Option<js_sys::Function>,
+    /// The gallery's picture of this board, part-way (`thumbnail.rs`).
+    pub(crate) thumbnail: RefCell<Option<thumbnail::Job>>,
 }
 
 #[wasm_bindgen(js_name = DrawEngine)]
@@ -258,6 +260,7 @@ impl WasmEngine {
             on_frame_rename: None,
             on_scene: None,
             on_notice: None,
+            thumbnail: RefCell::new(None),
         }));
         let wasm = WasmEngine { cell: cell.clone() };
         LIVE.with(|live| live.borrow_mut().push(Rc::downgrade(&cell)));
@@ -338,6 +341,7 @@ impl WasmEngine {
         cell.on_frame_rename = None;
         cell.on_scene = None;
         cell.on_notice = None;
+        cell.thumbnail = RefCell::new(None);
     }
 }
 

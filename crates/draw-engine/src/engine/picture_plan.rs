@@ -20,7 +20,7 @@ use serde::Serialize;
 use crate::engine::DrawEngine;
 use crate::scene::draw_plan::{DrawOrder, DrawPlan, TraceLines};
 use crate::scene::playback::{scene_cues, EnterKind};
-use crate::scene::{bump_version, DrawElement, DrawElementType};
+use crate::scene::{DrawElement, DrawElementType};
 
 /// Why a picture was not given a plan. An answer for the host, which tries again later
 /// or not at all; nothing is shown to anybody.
@@ -127,7 +127,7 @@ impl DrawEngine {
         else {
             return Err(PlanRefusal::NotAPicture);
         };
-        if self.scene.has_pending() || self.is_playing() || self.interaction.is_some() {
+        if self.is_mid_change() || self.is_playing() {
             return Err(PlanRefusal::Busy);
         }
         let plan = match lines {
@@ -136,12 +136,7 @@ impl DrawEngine {
         };
         let mut planned = image.clone();
         planned.draw_plan = Some(Arc::new(plan));
-        self.scene.put(bump_version(planned, self.now_ms));
-        // Nothing else was pending: what is taken here is this, and it is nobody's step.
-        let _ = self.scene.take_baseline();
-        self.emit_scene_change();
-        self.touch_style();
-        self.request_draw();
+        self.put_as_no_step(planned);
         Ok(())
     }
 

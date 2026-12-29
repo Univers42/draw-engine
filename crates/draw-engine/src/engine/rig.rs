@@ -249,13 +249,12 @@ fn with_act(acts: &[Act], index: usize, change: impl FnOnce(Act) -> Act) -> (Vec
 
 impl DrawEngine {
     /// What of the selection can be rigged, in the order of the scene — so "the first"
-    /// is the same one every time: everything selected but the frames and the labels
-    /// their shapes carry.
+    /// is the same one every time: everything selected but the frames, a label being its
+    /// shape ([`Self::entering_selection`]).
     fn rigged(&self) -> Vec<DrawElement> {
         let ids: HashSet<&str> = self
-            .panel_selection()
+            .entering_selection()
             .into_iter()
-            .filter(|element| !is_frame(element))
             .map(|element| element.id.as_str())
             .collect();
         if ids.is_empty() {

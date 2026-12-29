@@ -205,6 +205,7 @@ impl WasmEngine {
     pub fn clear_playback(&self) {
         // The pictures kept for the show are the cache's to drop again (`pictures.rs`).
         super::pictures::release();
+        super::paint::forget_coming_up();
         self.cell.borrow_mut().engine.clear_playback();
         self.flush();
     }

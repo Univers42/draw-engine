@@ -967,7 +967,7 @@ export interface DebugSnapshot {
     /**
      * How many times a picture's faint box was painted in place of the picture, by a frame
      * or by an export, since the page loaded. A played scene and a picture of the board
-     * never should: read it either side of one.
+     * never should, but for a picture the browser cannot read: read it either side of one.
      */
     picturePlaceholders: number;
     /**
@@ -1482,9 +1482,10 @@ export interface ScriptLine {
 
 /**
  * Which line of the length rule gives a scene its length: a hold that was typed, the
- * voice on it, the words of its sentence, or nothing said (the default hold).
+ * voice on it, the words of its sentence, or nothing said (the default hold). `"acts"`:
+ * that would have cut off something a thing in it does, and the scene waits for it.
  */
-export type LengthFrom = "hold" | "voice" | "words" | "default";
+export type LengthFrom = "hold" | "voice" | "words" | "default" | "acts";
 
 /** The selection's entrance, resolved: a value everything shares, or `null` for mixed. */
 export interface EnterFacts {
@@ -1563,12 +1564,15 @@ export interface EnterFacts {
 
 /** The selected scenes' timing, resolved: `null` for mixed. `hold` is in milliseconds. */
 export interface SceneFacts {
-  /** How long each stays once drawn, as it is played: typed, or what the rule comes to. */
+  /**
+   * How long each stays once drawn: as it was typed, or with nothing typed as it is played
+   * (`ScenePlan.holdMs`).
+   */
   hold: number | null;
   transition: SceneTransition | null;
   /** Whether what they hold is there at once: a flipbook's cels. */
   instant: boolean | null;
-  /** How long each lasts, its drawing and its hold. */
+  /** How long each lasts as it is played, its drawing and its hold. */
   length: number | null;
   /** Which line of the length rule that is. */
   from: LengthFrom | null;

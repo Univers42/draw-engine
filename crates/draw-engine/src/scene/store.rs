@@ -360,6 +360,17 @@ impl Scene {
         }
     }
 
+    /// [`Self::update`] for what an element was only waiting for — its picture's bytes, its
+    /// voice's — and not an edit of it: what it was at the last commit is given it too, so
+    /// a gesture put back, or one that came to nothing, does not take it away again. `f`
+    /// sees the two one at a time and judges each.
+    pub(crate) fn fill_in(&mut self, id: &str, f: impl Fn(&mut DrawElement)) -> bool {
+        if let Some(Some(before)) = self.baseline.get_mut(id) {
+            f(Rc::make_mut(before));
+        }
+        self.update(id, f)
+    }
+
     pub fn size(&self) -> usize {
         self.iter_ordered().count()
     }

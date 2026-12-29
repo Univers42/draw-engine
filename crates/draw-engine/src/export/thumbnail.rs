@@ -10,6 +10,8 @@
 //! vanishing, so such a thumbnail is a little taller or wider than the scene is.
 
 use super::png::{ExportFrame, ExportOptions};
+use crate::engine::DrawEngine;
+use crate::render::DrawTheme;
 
 /// The longest side a thumbnail may have, in pixels.
 pub const THUMBNAIL_MAX_SIDE: f64 = 480.0;
@@ -55,4 +57,32 @@ pub fn fit_thumbnail(mut frame: ExportFrame) -> ExportFrame {
 
 fn is_under_a_pixel(side_in_pixels: f64) -> bool {
     !side_in_pixels.is_finite() || side_in_pixels < 1.0
+}
+
+/// Everything a thumbnail made over several calls (`wasm/thumbnail.rs`) is painted from: a
+/// picture part-way is gone on with only while all of it is the same, and begun again when
+/// any of it is not.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThumbnailOf {
+    /// The scene, as of its last edit.
+    revision: u64,
+    /// The fonts that have arrived: one changes what is painted and not the scene.
+    fonts: u64,
+    /// The paper, and the ink on it.
+    theme: DrawTheme,
+    dark: bool,
+    size: (u32, u32),
+}
+
+impl ThumbnailOf {
+    /// What a thumbnail of `engine`'s board would be painted from now.
+    pub fn now(engine: &DrawEngine, dark: bool, size: (u32, u32)) -> Self {
+        Self {
+            revision: engine.scene_revision(),
+            fonts: engine.fonts_epoch(),
+            theme: engine.theme().clone(),
+            dark,
+            size,
+        }
+    }
 }

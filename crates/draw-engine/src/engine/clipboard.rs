@@ -76,12 +76,12 @@ pub(super) fn inherit_picture(copy: &mut DrawElement, existing: &DrawElement) {
     super::voice::inherit_sound(copy, existing);
 }
 
-/// Whether the only thing to take from `incoming` is its picture: a copy the merge would
-/// not take — the same edit as the scene's, or an older one — that has the picture the
-/// scene's lacks. An edit overtook the picture's first arrival; or the picture was too
-/// big for the live link and comes later, from the stored copy, by when the image here
-/// may have been moved again. A picture never changes once an image has one, so an older
-/// copy's picture is the picture.
+/// Whether the only thing to take from `incoming` is its picture, and the plan read off
+/// it: a copy the merge would not take — the same edit as the scene's, or an older one —
+/// that has the picture the scene's lacks. An edit overtook the picture's first arrival; or
+/// the picture was too big for the live link and comes later, from the stored copy, by when
+/// the image here may have been moved again. A picture never changes once an image has one,
+/// so an older copy's picture is the picture.
 fn brings_picture(incoming: &DrawElement, existing: &DrawElement) -> bool {
     lacks_picture(existing, incoming) && !remote_wins(incoming, existing)
 }
@@ -262,30 +262,29 @@ impl DrawEngine {
 
         let mut changed = false;
         for mut element in incoming {
-            if self
-                .scene
-                .get(&element.id)
-                .is_some_and(|existing| brings_picture(&element, existing))
-            {
-                let picture = element.data_url.take();
+            // Only the bytes ours lacks: a picture, with the plan read off it, or a scene's
+            // sound, which arrives after the edit that named it whenever it is too big for
+            // the live link and comes by the stored copy. Taken while ours is being dragged
+            // too, and kept if the drag is not (`Scene::fill_in`).
+            if self.scene.get(&element.id).is_some_and(|existing| {
+                brings_picture(&element, existing) || super::voice::brings_sound(&element, existing)
+            }) {
                 self.scene
-                    .update(&element.id, |ours| ours.data_url = picture);
-                changed = true;
-                continue;
-            }
-            // The same for a scene's sound, which arrives after the edit that named it
-            // whenever it is too big for the live link and comes by the stored copy.
-            if self
-                .scene
-                .get(&element.id)
-                .is_some_and(|existing| super::voice::brings_sound(&element, existing))
-            {
-                let sound = element.sound.take();
-                self.scene.update(&element.id, |ours| ours.sound = sound);
+                    .fill_in(&element.id, |ours| inherit_picture(ours, &element));
                 changed = true;
                 continue;
             }
             if pending.contains(&element.id) {
+                // The bytes it brings are the picture's and the take's own, whoever's edit
+                // wins: refused with the rest, they were gone from here once ours did.
+                if self.scene.get(&element.id).is_some_and(|existing| {
+                    lacks_picture(existing, &element)
+                        || super::voice::lacks_sound(existing, &element)
+                }) {
+                    self.scene
+                        .fill_in(&element.id, |ours| inherit_picture(ours, &element));
+                    changed = true;
+                }
                 // Kept, not dropped: see `stamp.rs` for what the commit does with it.
                 match self.remote_refused.get(&element.id) {
                     Some(kept) if !remote_wins(&element, kept) => {}

@@ -1258,7 +1258,7 @@ fn a_stroke_longer_than_an_element_may_be_is_thinned_out_its_pressures_with_it()
         .unwrap();
     let stroke = element(&engine, &ids[0]);
     let count = stroke.points.as_ref().unwrap().len();
-    assert!(count <= 1001 && count > 500, "{count}");
+    assert!(count <= 1000 && count > 500, "{count}");
     assert_eq!(stroke.pressures.as_ref().unwrap().len(), count);
     let last = stroke.points.as_ref().unwrap()[count - 1];
     assert!(

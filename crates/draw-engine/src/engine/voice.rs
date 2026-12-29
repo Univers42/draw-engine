@@ -13,7 +13,7 @@ use crate::scene::{is_frame, is_sound, voice_of, voice_plan, DrawElement, SceneV
 
 /// Whether `copy` is a live frame whose voice is the take the scene's `existing` has the
 /// sound of, missing only that sound.
-fn lacks_sound(copy: &DrawElement, existing: &DrawElement) -> bool {
+pub(super) fn lacks_sound(copy: &DrawElement, existing: &DrawElement) -> bool {
     !copy.is_deleted
         && !existing.is_deleted
         && copy.sound.is_none()
@@ -53,10 +53,18 @@ impl DrawEngine {
             .filter(|element| !element.is_deleted && is_frame(element))
     }
 
+    /// [`Self::live_frame`], for writing on it: `None` too while someone else holds it,
+    /// when nobody here may touch it (`peers.rs`).
+    pub(super) fn writable_frame(&self, frame_id: &str) -> Option<&DrawElement> {
+        self.live_frame(frame_id)
+            .filter(|frame| !self.is_held(&frame.id))
+    }
+
     /// Gives the scene `frame_id` a voice: `sound`, the take's bytes as a `data:audio/…`
     /// URL, and `voice`, what was measured of it. Whatever voice it had is replaced. One
-    /// step; whether anything was written — nothing is for a frame that is not there, a
-    /// sound that is not one (`is_sound`), or a voice with no id or no length.
+    /// step; whether anything was written — nothing is for a frame that is not there or
+    /// that someone else holds, a sound that is not one (`is_sound`), or a voice with no id
+    /// or no length.
     pub fn set_scene_voice(&mut self, frame_id: &str, sound: &str, voice: SceneVoice) -> bool {
         let Some(voice) = voice.kept() else {
             return false;
@@ -64,7 +72,7 @@ impl DrawEngine {
         if !is_sound(sound) {
             return false;
         }
-        let Some(frame) = self.live_frame(frame_id) else {
+        let Some(frame) = self.writable_frame(frame_id) else {
             return false;
         };
         let mut patched = frame.clone();
@@ -80,7 +88,7 @@ impl DrawEngine {
     /// Takes the voice of the scene `frame_id` away, sound and all: the scene lasts what
     /// its words say again, or the default. One step; whether it had one.
     pub fn clear_scene_voice(&mut self, frame_id: &str) -> bool {
-        let Some(frame) = self.live_frame(frame_id) else {
+        let Some(frame) = self.writable_frame(frame_id) else {
             return false;
         };
         if voice_of(frame).is_none() && frame.sound.is_none() {
@@ -100,7 +108,7 @@ impl DrawEngine {
     /// milliseconds of the take; `None` is the take's own start, or end. The take is not
     /// cut: its ends can be moved out again. One step; whether anything changed.
     pub fn trim_scene_voice(&mut self, frame_id: &str, from: Option<u32>, to: Option<u32>) -> bool {
-        let Some(frame) = self.live_frame(frame_id) else {
+        let Some(frame) = self.writable_frame(frame_id) else {
             return false;
         };
         let Some(mut voice) = voice_of(frame).cloned() else {
@@ -122,21 +130,26 @@ impl DrawEngine {
 
     /// Puts back the sound of the scene `frame_id` — the take its voice names, kept by
     /// this browser — where the frame has the voice and not the sound: an older page that
-    /// does not know the field edited the frame and dropped it. One step; whether it was
-    /// put back. Nothing is for a scene with no voice, or one that has its sound.
+    /// does not know the field edited the frame and dropped it. Whether it was put back:
+    /// nothing is for a scene with no voice, one that has its sound, or one someone else
+    /// holds, nor while something is being changed — the host asks again once it is still.
+    ///
+    /// **No step of undo**, as a picture's plan is none (`picture_plan.rs`): the page does
+    /// it by itself, and an undo keeps a sound the scene still names ([`inherit_sound`]),
+    /// so a step would be one that undoes nothing. Stamped, to be saved and sent.
     pub fn restore_scene_sound(&mut self, frame_id: &str, sound: &str) -> bool {
         if !is_sound(sound) {
             return false;
         }
-        let Some(frame) = self.live_frame(frame_id) else {
+        let Some(frame) = self.writable_frame(frame_id) else {
             return false;
         };
-        if voice_of(frame).is_none() || frame.sound.is_some() {
+        if voice_of(frame).is_none() || frame.sound.is_some() || self.is_mid_change() {
             return false;
         }
         let mut patched = frame.clone();
         patched.sound = Some(sound.to_owned());
-        self.apply_patches(vec![patched]);
+        self.put_as_no_step(patched);
         true
     }
 

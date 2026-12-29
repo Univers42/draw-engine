@@ -275,10 +275,11 @@ impl SceneTiming {
             && self.enter() == EnterKind::Draw
     }
 
+    /// A hold is always said, one of [`DEFAULT_HOLD_MS`] too: typed, it comes before a
+    /// voice and the words (`scene/length.rs`), where no hold leaves the length to them.
+    /// `DrawEngine::clear_scene_hold` is what takes one away.
     fn timing_is_default(&self) -> bool {
-        self.hold
-            .is_none_or(|hold| f64::from(hold) == DEFAULT_HOLD_MS)
-            && self.transition.is_none_or(|t| t == SceneTransition::Fly)
+        self.hold.is_none() && self.transition.is_none_or(|t| t == SceneTransition::Fly)
     }
 }
 

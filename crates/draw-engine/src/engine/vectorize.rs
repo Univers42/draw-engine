@@ -386,11 +386,13 @@ impl DrawEngine {
             });
             halves.push(halves[0]);
         }
-        if points.len() > max_points.max(2) {
+        let most = max_points.max(2);
+        if points.len() > most {
             // Every so-manieth point, its ends kept: a line this long is this finely
-            // sampled nowhere a person would see.
-            let step = points.len().div_ceil(max_points.max(2));
+            // sampled nowhere a person would see. The last is one of the `most`, which
+            // leaves one fewer to step to.
             let last = points.len() - 1;
+            let step = last.div_ceil(most - 1);
             let keep = |index: &usize| index.is_multiple_of(step) || *index == last;
             points = (0..=last).filter(keep).map(|index| points[index]).collect();
             halves = (0..=last).filter(keep).map(|index| halves[index]).collect();
