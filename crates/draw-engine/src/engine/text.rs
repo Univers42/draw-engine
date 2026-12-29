@@ -253,21 +253,32 @@ impl DrawEngine {
     /// (`App.tsx@1118751f:1524-1539`, `:7008-7021`) — otherwise `x` unmoved and the first
     /// line centred on the pointer, as one starts from a point cursor
     /// (`App.tsx@1118751f:7019-7027`).
+    ///
+    /// That point is where the text's **anchor** goes, not its left edge: the middle of a
+    /// centred text, the end of a right-aligned one — `x: opts.x - offsets.x`
+    /// (`newElement.ts@1118751f:303-333`, `:361-377`), `offsets.x` being that share of
+    /// the empty text's own width. Ours is born a few units wide (the caller sets
+    /// `text.width` first), and typing grows it about its anchor (`layout::edit_anchor`).
+    /// With the left edge on the click, a centred line's middle sat half that box to the
+    /// right of where she clicked, and a right-aligned line ended the whole box past it
+    /// (`ci_text_click_anchor.rs`).
     pub(crate) fn text_creation_point(
         &self,
         text: &DrawElement,
         world: crate::camera::Point,
     ) -> crate::camera::Point {
         use crate::camera::Point;
+        let anchor =
+            crate::render::text_anchor_x(crate::scene::resolved_text_align(text), text.width);
         if self.grid.enabled && self.grid.snap {
             let size = self.grid_here().size;
             return Point {
-                x: (world.x / size).floor() * size,
+                x: (world.x / size).floor() * size - anchor,
                 y: (world.y / size).floor() * size,
             };
         }
         Point {
-            x: world.x,
+            x: world.x - anchor,
             y: world.y
                 - layout::font_size_of(text) * crate::scene::resolved_line_height(text) / 2.0,
         }

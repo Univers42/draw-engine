@@ -634,17 +634,26 @@ fn the_colour_of_a_cornered_loop_stays_inside_its_line() {
         reach[0] > -1.0 && reach[1] > -1.0 && reach[2] < 121.0 && reach[3] < 121.0,
         "the hatching reaches {reach:?}"
     );
-    // Sketchy, as a marker is, it strays by what rough strays by and no further: a few
-    // units, where the spline's bulge was twelve.
-    house.fill_style = FillStyle::Solid;
+    // Sketchy, as a marker is, a hatching strays by what rough strays by and no further: a
+    // few units, where the spline's bulge was twelve.
     house.roughness = 1.0;
-    let reach = reach_of(&house, OpSetKind::FillPath);
+    let reach = reach_of(&house, OpSetKind::FillSketch);
     assert!(
         reach[0] > -5.0 && reach[1] > -5.0 && reach[2] < 125.0 && reach[3] < 125.0,
-        "the sketched colour reaches {reach:?}"
+        "the sketched hatching reaches {reach:?}"
     );
+    // A solid colour is not sketched, whatever the Sloppiness (`render/shape.rs` ›
+    // `unit_drawable`, `ci_freehand_fill_covers.rs`): its reach is still the square's own.
+    house.fill_style = FillStyle::Solid;
+    let reach = reach_of(&house, OpSetKind::FillPath);
+    for (got, want) in reach.iter().zip([0.0, 0.0, 120.0, 120.0]) {
+        assert!(
+            (got - want).abs() < 0.01,
+            "at Sloppiness 1 the colour reaches {reach:?}, round a square from 0 to 120"
+        );
+    }
     // One path, merged as rough merges a shape it fills: no move after the first, and no
-    // line joining one run to the next — each corner strays once, not twice.
+    // line joining one run to the next.
     let drawable = element_drawable(&house).expect("a fill");
     let ops = &drawable.sets[0].ops;
     assert!(matches!(ops[0], Op::Move(_)));
@@ -654,23 +663,90 @@ fn the_colour_of_a_cornered_loop_stays_inside_its_line() {
     );
 }
 
-/// A loop with no corner is filled exactly as the oracle fills it, and as it was: rough's
-/// curve through the points simplified to 0.75 (`shape.ts@1118751f:580-581, 978-989`).
+/// A pattern in a loop with no corner is laid exactly as the oracle lays it, and as it
+/// was: rough's hatching of the curve through the points simplified to 0.75
+/// (`shape.ts@1118751f:580-581, 978-989`), from the element's seed.
 #[test]
-fn the_colour_of_a_loop_with_no_corner_is_laid_as_it_was() {
+fn a_pattern_in_a_loop_with_no_corner_is_laid_as_it_was() {
+    for fill_style in [FillStyle::Hachure, FillStyle::CrossHatch, FillStyle::Zigzag] {
+        for count in [6, 12, 60] {
+            let mut blob = loop_of(circle(40.0, count));
+            blob.fill_style = fill_style;
+            let points = simplify(blob.points.as_deref().expect("points"), 0.75);
+            let mut as_it_was = draw_rough::generator::curve(
+                &points,
+                draw_engine::render::opts::generate_rough_options(&blob, false),
+            );
+            as_it_was.sets.retain(|set| set.kind != OpSetKind::Path);
+            let now = element_drawable(&blob).expect("a fill");
+            assert_eq!(now.sets.len(), as_it_was.sets.len());
+            for (got, want) in now.sets.iter().zip(&as_it_was.sets) {
+                assert_eq!(got.kind, OpSetKind::FillSketch);
+                assert_eq!(got.kind, want.kind);
+                assert_eq!(
+                    got.ops, want.ops,
+                    "{fill_style:?} in a circle of {count} samples"
+                );
+            }
+        }
+    }
+}
+
+/// The solid colour of a loop with no corner is the same curve, **not sketched**: rough's
+/// curve through the points simplified to 0.75, at roughness 0 whatever the element's
+/// Sloppiness. This test pinned the oracle's sketched curve (`shape.ts@1118751f:980-988`)
+/// until 2026-12-29; `ci_freehand_fill_covers.rs` is why it no longer does. So the curve
+/// goes through every point it is given, and nothing of it comes from the seed.
+#[test]
+fn the_solid_colour_of_a_loop_with_no_corner_is_roughs_curve_unsketched() {
     for count in [6, 12, 60] {
         let blob = loop_of(circle(40.0, count));
+        assert_eq!(blob.fill_style, FillStyle::Solid);
+        assert_eq!(blob.roughness, 1.0, "the pen's own Sloppiness");
         let points = simplify(blob.points.as_deref().expect("points"), 0.75);
-        let mut as_it_was = draw_rough::generator::curve(
-            &points,
-            draw_engine::render::opts::generate_rough_options(&blob, false),
-        );
-        as_it_was.sets.retain(|set| set.kind != OpSetKind::Path);
+        let mut options = draw_engine::render::opts::generate_rough_options(&blob, false);
+        options.roughness = 0.0;
+        let mut unsketched = draw_rough::generator::curve(&points, options);
+        unsketched.sets.retain(|set| set.kind != OpSetKind::Path);
         let now = element_drawable(&blob).expect("a fill");
-        assert_eq!(now.sets.len(), as_it_was.sets.len());
-        for (got, want) in now.sets.iter().zip(&as_it_was.sets) {
-            assert_eq!(got.kind, want.kind);
-            assert_eq!(got.ops, want.ops, "a circle of {count} samples");
+        assert_eq!(now.sets.len(), 1);
+        assert_eq!(now.sets[0].kind, OpSetKind::FillPath);
+        assert_eq!(
+            now.sets[0].ops, unsketched.sets[0].ops,
+            "a circle of {count} samples"
+        );
+        // Through the points: it begins on the first, and each curve ends on the next.
+        let ends: Vec<[f64; 2]> = now.sets[0]
+            .ops
+            .iter()
+            .map(|op| match op {
+                Op::Move(p) | Op::LineTo(p) => *p,
+                Op::BCurveTo(d) => [d[4], d[5]],
+            })
+            .collect();
+        assert_eq!(ends.len(), points.len(), "a circle of {count} samples");
+        for (end, point) in ends.iter().zip(&points) {
+            assert!(
+                (end[0] - point[0]).abs() < 1e-9 && (end[1] - point[1]).abs() < 1e-9,
+                "the colour goes through {end:?} where the loop goes through {point:?}"
+            );
+        }
+        // Nothing from the seed: another stroke of the same shape is coloured the same.
+        let mut other = blob.clone();
+        other.seed = 20_261_229;
+        assert_eq!(
+            element_drawable(&other).expect("a fill").sets[0].ops,
+            now.sets[0].ops
+        );
+        // And a Sloppiness of 0 or 2 lays it no differently.
+        for roughness in [0.0, 2.0] {
+            let mut other = blob.clone();
+            other.roughness = roughness;
+            assert_eq!(
+                element_drawable(&other).expect("a fill").sets[0].ops,
+                now.sets[0].ops,
+                "Sloppiness {roughness}"
+            );
         }
     }
 }
