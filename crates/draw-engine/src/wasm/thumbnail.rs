@@ -63,6 +63,14 @@ impl WasmEngine {
         let started = js_sys::Date::now();
         let dark = dark_mode.unwrap_or(false);
         let options = crate::export::thumbnail_options(dark);
+        // Each run is painted on nothing and laid over the sheet: its ink is that sheet's,
+        // or a board that draws every colour as its theme does (`dark_ink`) has a gallery
+        // picture in the stored colours.
+        let sheet = super::paint::Sheet::of(options.background);
+        let beneath = match sheet {
+            super::paint::Sheet::Painted => super::paint::Sheet::Beneath,
+            other => other,
+        };
         let cell = self.cell.borrow();
         let engine = &cell.engine;
         let mut scope = engine.export_scope(false, &options);
@@ -80,7 +88,7 @@ impl WasmEngine {
             let mut view = engine.export_view_of(&scope.frame, &[]);
             view.frame_names.clear();
             super::paint::dark_export(dark && !view.theme.dark_ink);
-            super::paint::paint_static(&ctx, &view, None, options.background);
+            super::paint::paint_static(&ctx, &view, None, sheet);
             super::paint::dark_export(false);
             job = Some(Job {
                 revision,
@@ -104,7 +112,7 @@ impl WasmEngine {
                 view.frame_names.clear();
             }
             super::paint::dark_export(dark && !view.theme.dark_ink);
-            super::paint::paint_static(&job.run_ctx, &view, None, false);
+            super::paint::paint_static(&job.run_ctx, &view, None, beneath);
             super::paint::dark_export(false);
             let _ = job.ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
             job.ctx.set_global_alpha(1.0);

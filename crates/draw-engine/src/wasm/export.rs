@@ -48,7 +48,12 @@ pub fn export_png(
     // A theme that stores its ink for a light sheet is already the dark picture, as in
     // `ExportPalette::of`: the switch decides nothing there.
     super::paint::dark_export(options.dark_mode && !view.theme.dark_ink);
-    super::paint::paint_static(&ctx, &view, None, options.background);
+    super::paint::paint_static(
+        &ctx,
+        &view,
+        None,
+        super::paint::Sheet::of(options.background),
+    );
     super::paint::dark_export(false);
     let scene = options
         .embed_scene
