@@ -57,12 +57,13 @@ const ORACLE_FACE: &str = include_str!("fixtures/oracle-font-face.b64");
 /// §12.2 one — **not** `cksum(1)`, which is a different polynomial with a different seed and
 /// would agree with nothing).
 ///
-/// The seven shipped files, by size, largest first. A person reading this can check one with
+/// The oracle's ten files, by size, largest first, then the four of the two condensed faces
+/// this project adds (`assets/fonts/LICENSES.md`). A person reading this can check one with
 /// `python3 -c "import zlib;print(hex(zlib.crc32(open(p,'rb').read())))"` and see the same
 /// number; the test cannot, because the engine's test container has no `apps/web` and no
 /// Python. What it *can* do is prove the engine embedded these exact bytes, and
 /// `fontFiles.test.ts` on the other side proves the two trees hold the same files.
-const SHIPPED_CRC32: [(&str, u32); 10] = [
+const SHIPPED_CRC32: [(&str, u32); 14] = [
     ("Cascadia/CascadiaCode-Regular.woff2", 0xf07e_d426),
     ("Virgil/Virgil-Regular.woff2", 0xbf49_114e),
     (
@@ -96,6 +97,16 @@ const SHIPPED_CRC32: [(&str, u32); 10] = [
     (
         "Lilita/Lilita-Regular-i7dPIFZ9Zz-WBtRtedDbYE98RXi4EwSsbg.woff2",
         0xda05_848c,
+    ),
+    ("Oswald/Oswald-TK3iWkUHHAIjg752GT8G.woff2", 0x462d_d470),
+    ("Oswald/Oswald-TK3iWkUHHAIjg752Fz8Ghe4.woff2", 0x56bc_ae31),
+    (
+        "LeagueGothic/LeagueGothic-Regular-qFdR35CBi4tvBz81xy7WG7ep-BQAY7Krj7feObpH_9ahg9U.woff2",
+        0x5fdd_b224,
+    ),
+    (
+        "LeagueGothic/LeagueGothic-Regular-qFdR35CBi4tvBz81xy7WG7ep-BQAY7Krj7feObpH_9avg9UKQw.woff2",
+        0xc487_b7bf,
     ),
 ];
 
@@ -296,6 +307,22 @@ fn the_document_carries_the_shipped_file_and_nothing_else() {
                         "../assets/fonts/ComicShanns/ComicShanns-Regular-fcb0fc02dcbee4c9846b3e2508668039.woff2"
                     )
                 }
+                "/fonts/Oswald/Oswald-TK3iWkUHHAIjg752GT8G.woff2" => {
+                    include_bytes!("../assets/fonts/Oswald/Oswald-TK3iWkUHHAIjg752GT8G.woff2")
+                }
+                "/fonts/Oswald/Oswald-TK3iWkUHHAIjg752Fz8Ghe4.woff2" => {
+                    include_bytes!("../assets/fonts/Oswald/Oswald-TK3iWkUHHAIjg752Fz8Ghe4.woff2")
+                }
+                "/fonts/LeagueGothic/LeagueGothic-Regular-qFdR35CBi4tvBz81xy7WG7ep-BQAY7Krj7feObpH_9ahg9U.woff2" => {
+                    include_bytes!(
+                        "../assets/fonts/LeagueGothic/LeagueGothic-Regular-qFdR35CBi4tvBz81xy7WG7ep-BQAY7Krj7feObpH_9ahg9U.woff2"
+                    )
+                }
+                "/fonts/LeagueGothic/LeagueGothic-Regular-qFdR35CBi4tvBz81xy7WG7ep-BQAY7Krj7feObpH_9avg9UKQw.woff2" => {
+                    include_bytes!(
+                        "../assets/fonts/LeagueGothic/LeagueGothic-Regular-qFdR35CBi4tvBz81xy7WG7ep-BQAY7Krj7feObpH_9avg9UKQw.woff2"
+                    )
+                }
                 other => panic!("{other} is not a path this test can read"),
             };
             assert_eq!(
@@ -313,12 +340,12 @@ fn the_document_carries_the_shipped_file_and_nothing_else() {
 /// reader does not have to run anything to know what the file should hash to, and that a
 /// change to a font shows up as a **number** rather than as a file that quietly got bigger.
 ///
-/// `include_bytes!` wants a literal and a table of pairs cannot hold one, so the seven
-/// files are named here. That is the trade for the check being about the bytes and not
+/// `include_bytes!` wants a literal and a table of pairs cannot hold one, so the files are
+/// named here. That is the trade for the check being about the bytes and not
 /// about a path: a renamed file is a compile error naming it.
 #[test]
 fn the_shipped_files_hash_to_the_recorded_values() {
-    let files: [(&[u8], u32); 10] = [
+    let files: [(&[u8], u32); 14] = [
         (
             include_bytes!("../assets/fonts/Cascadia/CascadiaCode-Regular.woff2"),
             0xf07e_d426,
@@ -367,6 +394,26 @@ fn the_shipped_files_hash_to_the_recorded_values() {
         (
             include_bytes!("../assets/fonts/Lilita/Lilita-Regular-i7dPIFZ9Zz-WBtRtedDbYE98RXi4EwSsbg.woff2"),
             0xda05_848c,
+        ),
+        (
+            include_bytes!("../assets/fonts/Oswald/Oswald-TK3iWkUHHAIjg752GT8G.woff2"),
+            0x462d_d470,
+        ),
+        (
+            include_bytes!("../assets/fonts/Oswald/Oswald-TK3iWkUHHAIjg752Fz8Ghe4.woff2"),
+            0x56bc_ae31,
+        ),
+        (
+            include_bytes!(
+                "../assets/fonts/LeagueGothic/LeagueGothic-Regular-qFdR35CBi4tvBz81xy7WG7ep-BQAY7Krj7feObpH_9ahg9U.woff2"
+            ),
+            0x5fdd_b224,
+        ),
+        (
+            include_bytes!(
+                "../assets/fonts/LeagueGothic/LeagueGothic-Regular-qFdR35CBi4tvBz81xy7WG7ep-BQAY7Krj7feObpH_9avg9UKQw.woff2"
+            ),
+            0xc487_b7bf,
         ),
     ];
     for (bytes, expected) in &files {
