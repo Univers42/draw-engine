@@ -385,6 +385,25 @@ mod picture {
         }
     }
 
+    /// Nor does one with no space between its letters slide along as each is added: it is
+    /// begun where the whole line begins, and ends on the very run it is drawn as at rest.
+    #[test]
+    fn a_plain_aligned_line_is_begun_where_it_will_stand() {
+        for (align, second, at_rest) in [("center", 6.0, 18.0), ("right", 12.0, 36.0)] {
+            let text = laid(serde_json::json!({ "textAlign": align }), "abc\nde");
+            assert_eq!(runs(&text, "ab"), [run(0.0, "ab")], "{align}");
+            assert_eq!(
+                runs(&text, "abc\nd"),
+                [run(0.0, "abc"), run(second, "d")],
+                "{align}"
+            );
+            assert_eq!(runs(&text, "abc\nde")[0], run(at_rest, "abc"), "{align}");
+        }
+        // What runs right to left begins at its right end, which is where it is held.
+        let hebrew = laid(serde_json::json!({ "textAlign": "right" }), "שלום");
+        assert_eq!(runs(&hebrew, "של"), [run(48.0, "של")]);
+    }
+
     /// 0.045 em for Nunito at 800, three steps past the only weight it has: 0.9 at size 20.
     /// Made zoomed out, the text is set at its size at 100 % and the stroke with it.
     #[test]
