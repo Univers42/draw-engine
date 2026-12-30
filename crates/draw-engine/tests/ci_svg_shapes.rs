@@ -782,3 +782,23 @@ fn a_picture_keeps_its_own_shapes_as_its_plan_like_any_other() {
         "asked again later, whatever it holds"
     );
 }
+
+/// A few characters of SVG must not cost a billion steps.
+#[test]
+fn a_line_that_runs_a_billion_units_past_the_picture_is_read_at_once() {
+    let far = "M-1000000000 50H1000000000";
+    let mut broken = lined(far, 4.0);
+    broken.dashes = vec![1.0, 1.0];
+    let shapes = picture_of(vec![
+        lined(far, 4.0),
+        filled("M20 20H80V80H20Z", "rgb(200, 0, 0)"),
+        broken,
+        lined(far, 4.0),
+    ]);
+    let began = std::time::Instant::now();
+    let pieces = shapes.pieces();
+    let _ = shapes.lines();
+    assert!((4..100).contains(&pieces.len()), "{} pieces", pieces.len());
+    let took = began.elapsed();
+    assert!(took.as_secs() < 5, "it took {took:?}");
+}

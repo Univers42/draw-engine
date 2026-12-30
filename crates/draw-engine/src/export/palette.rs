@@ -51,6 +51,19 @@ pub struct ExportPalette<'a> {
     ink: bool,
 }
 
+/// `color` as it may stand in an attribute of the file. A board's colours are strings that
+/// nothing checks as it is loaded, and a file opened by itself runs what is written in it:
+/// one that closes its attribute would put a script in a drawing somebody only exported.
+/// Every colour of every SVG comes through here, so none has to be escaped where it is
+/// written; a colour that is one has none of these in it and is not copied.
+fn written(color: Cow<'_, str>) -> Cow<'_, str> {
+    if color.contains(['&', '<', '>', '"', '\'']) {
+        Cow::Owned(super::svg::escape_xml(&color).replace('\'', "&#39;"))
+    } else {
+        color
+    }
+}
+
 impl<'a> ExportPalette<'a> {
     /// The palette an export painted in `theme` is drawn with.
     pub fn of(theme: &'a DrawTheme, options: &crate::export::ExportOptions) -> Self {
@@ -76,11 +89,11 @@ impl<'a> ExportPalette<'a> {
     /// A colour that is the theme's own — its sheet — as this export paints it: through
     /// the dark filter when the export asked for the dark picture, and never as ink.
     fn sheet<'c>(&self, color: &'c str) -> Cow<'c, str> {
-        if self.dark {
+        written(if self.dark {
             Cow::Owned(dark_mode_filter(color))
         } else {
             Cow::Borrowed(color)
-        }
+        })
     }
 
     /// The theme's own background colour, whether or not it ends up on the page.
@@ -105,7 +118,7 @@ impl<'a> ExportPalette<'a> {
     /// from paying for a string it will not use.
     pub fn color<'c>(&self, color: &'c str) -> Cow<'c, str> {
         if self.ink {
-            self.theme.ink(color)
+            written(self.theme.ink(color))
         } else {
             self.sheet(color)
         }

@@ -567,3 +567,44 @@ fn it_is_the_frame_s_size_with_its_paper_and_is_nothing_for_what_is_no_frame() {
         None
     );
 }
+
+/// A board is a file somebody sent, and nothing checks its colours as it is loaded.
+#[test]
+fn a_colour_that_is_not_one_cannot_write_into_the_file() {
+    let bad = "red\"/><script>alert(1)</script><path fill=\"red";
+    let mut shapes = vec![frame()];
+    for (id, kind) in [
+        ("box", DrawElementType::Rectangle),
+        ("oval", DrawElementType::Ellipse),
+        ("head", DrawElementType::Arrow),
+        ("pen", DrawElementType::Freedraw),
+        ("word", DrawElementType::Text),
+        ("note", DrawElementType::StickyNote),
+    ] {
+        let mut element = told(id, box_at(10.0, 10.0, 80.0, 50.0), EnterKind::Draw);
+        element.kind = kind;
+        element.points = Some(vec![[0.0, 0.0], [40.0, 10.0], [80.0, 50.0]]);
+        element.text = Some("a".into());
+        element.fill_style = FillStyle::Solid;
+        element.stroke_color = bad.into();
+        element.background_color = bad.into();
+        shapes.push(element);
+    }
+    let engine = engine_with_scene(shapes);
+    for background in [true, false] {
+        for dark_mode in [true, false] {
+            let options = ExportOptions {
+                background,
+                dark_mode,
+                ..ExportOptions::default()
+            };
+            let film = engine.export_scene_svg(FRAME, &options).expect("a scene");
+            let scope = engine.export_scope(false, &options);
+            let picture = engine.export_svg_of(&scope, &options).expect("a picture");
+            for (what, svg) in [("film", film), ("picture", picture)] {
+                assert!(svg.contains("<path"), "setup: {what} has something in it");
+                assert!(!svg.contains("<script"), "{what}: {background} {dark_mode}");
+            }
+        }
+    }
+}

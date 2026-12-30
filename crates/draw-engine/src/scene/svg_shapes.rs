@@ -310,10 +310,15 @@ fn from_line(p: Pt, a: Pt, b: Pt) -> f64 {
     apart(p, [a[0] + d[0] * t, a[1] + d[1] * t])
 }
 
+/// The most places one straight piece is looked at: more than cross any picture a person
+/// would draw at [`LOOK_EVERY`]. A piece that runs a billion units past the picture's edge
+/// is looked at this often and no oftener.
+const MOST_LOOKS: f64 = 1024.0;
+
 /// The points from `a` to `b`, `b` the last of them and `a` not among them.
 fn between(a: Pt, b: Pt) -> impl Iterator<Item = Pt> {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let count = (apart(a, b) / LOOK_EVERY).ceil().max(1.0) as usize;
+    let count = (apart(a, b) / LOOK_EVERY).ceil().clamp(1.0, MOST_LOOKS) as usize;
     #[allow(clippy::cast_precision_loss)]
     (1..=count).map(move |i| {
         if i == count {
@@ -1029,13 +1034,23 @@ fn pattern(dashes: &[f64], grown: f64) -> Vec<f64> {
     dashes
 }
 
-/// `points` cut into `line`'s dashes — or as they are, for one that is not broken. A dash
-/// of no length is a dot, and is there only for a line with round ends.
+/// The most dashes one line is cut into. One that asks for more — a line that runs a
+/// billion units past the picture's edge does — is taken as whole: what it would come to is
+/// more than a board holds, and counting it out would stop the page.
+const MOST_DASHES: f64 = 20_000.0;
+
+/// `points` cut into `line`'s dashes — or as they are, for one that is not broken, or that
+/// is broken into too many ([`MOST_DASHES`]). A dash of no length is a dot, and is there
+/// only for a line with round ends.
 fn dashed(points: &[Pt], line: &Line) -> Vec<Vec<Pt>> {
-    if line.dashes.is_empty() {
+    let whole: f64 = line.dashes.iter().sum();
+    let long: f64 = points.windows(2).map(|pair| apart(pair[0], pair[1])).sum();
+    #[allow(clippy::cast_precision_loss)]
+    let count = long / whole * line.dashes.len() as f64;
+    // Said this way round, a length that is not a number is too many as well.
+    if line.dashes.is_empty() || !(count <= MOST_DASHES) {
         return vec![points.to_vec()];
     }
-    let whole: f64 = line.dashes.iter().sum();
     let mut into = line.dash_from.rem_euclid(whole);
     let mut index = 0;
     while into >= line.dashes[index] && index + 1 < line.dashes.len() {
