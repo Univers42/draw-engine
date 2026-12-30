@@ -1094,7 +1094,8 @@ impl<'a> Cast<'a> {
         let mut scene_of: HashMap<Option<&str>, usize> = HashMap::new();
         let mut labels: Vec<&DrawElement> = Vec::new();
         let mut any = false;
-        for element in ordered.filter(|element| !element.is_deleted) {
+        // A tracing picture is in no show: it does nothing, and a pin to it is a pin to nothing.
+        for element in ordered.filter(|element| !element.is_deleted && !element.is_underlay()) {
             // Only what is in a scene is in a show. A **pose** is looked at at rest, on
             // the board, and there a thing in no scene has its acts to look at as well:
             // what is in none is read as one scene of its own.

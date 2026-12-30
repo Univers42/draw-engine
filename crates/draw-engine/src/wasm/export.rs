@@ -261,10 +261,13 @@ pub fn sample_colour(engine: &DrawEngine, sx: f64, sy: f64) -> Option<Sampled> {
         view.elements = vec![element];
         // On nothing: its colours are the stored ones, and what it does not cover is clear.
         super::paint::paint_static(&ctx, &view, None, super::paint::Sheet::None);
-        let pixels = ctx
-            .get_image_data(0.0, 0.0, f64::from(side), f64::from(side))
-            .ok()?
-            .data();
+        let Ok(pixels) = ctx.get_image_data(0.0, 0.0, f64::from(side), f64::from(side)) else {
+            // A picture from another site makes a canvas unreadable for good: the next colour
+            // is read off a new one.
+            SAMPLE.with(|kept| kept.borrow_mut().take());
+            return None;
+        };
+        let pixels = pixels.data();
         let own: Vec<&str> = own.iter().map(String::as_str).collect();
         if let Some(colour) = crate::engine::sampled_colour(&pixels, &own) {
             return Some(Sampled {

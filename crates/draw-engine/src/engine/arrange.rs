@@ -3,7 +3,7 @@ use crate::edit::{
     is_single_group, reorder_positions, toggle_polygon, ungroup_patches, AlignMode, FlipAxis,
     ZOrderMode,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::engine::DrawEngine;
 use crate::scene::frame::{union, FrameOwners};
@@ -62,21 +62,31 @@ impl DrawEngine {
     /// of a moving frame come too, even one a peer holds: the stack is not stamped, so it
     /// takes nothing from their edit.
     ///
-    /// A tracing picture in hand stays under her drawing: over it, it is no use to her.
+    /// A tracing picture stays under her drawing, one in hand too: over it, it is no use to
+    /// her. So the drawing is restacked without it, and no press is spent on stepping past it.
     pub fn reorder_selection(&mut self, mode: ZOrderMode) {
         let carried = self.carried_selection();
-        if carried.is_empty() || self.adjusting_underlay.is_some() {
+        if carried.is_empty() || self.underlay_in_hand().is_some() {
             return;
         }
         let next: Vec<DrawElement> = {
             let live = self.scene.ordered_refs();
-            let order = reorder_positions(&live, &carried, mode, self.editing_group_id.as_deref());
+            let drawn: Vec<&DrawElement> = live
+                .iter()
+                .copied()
+                .filter(|el| !el.is_underlay())
+                .collect();
+            let order = reorder_positions(&drawn, &carried, mode, self.editing_group_id.as_deref());
             // Nothing moved, so nothing to record or send — the oracle's store records no
             // step for unchanged elements either.
             if order.iter().enumerate().all(|(at, &was)| at == was) {
                 return;
             }
-            order.into_iter().map(|i| live[i].clone()).collect()
+            let restacked = order.into_iter().map(|i| drawn[i]).collect();
+            with_underlays(&live, restacked, &carried)
+                .into_iter()
+                .cloned()
+                .collect()
         };
         // No element's content changes, only where it stands, so the host hears a delta
         // carrying the order rather than the whole scene (`Scene::reorder_live`).
@@ -451,4 +461,54 @@ impl DrawEngine {
             .cloned()
             .collect()
     }
+}
+
+/// `drawn`, a new stack of what of `live` is no tracing picture, with those pictures put
+/// back in it: each over what of its scene it lay over and `carried` has not moved — its
+/// ground — and under the rest of its scene. One whose whole scene moved goes along.
+fn with_underlays<'a>(
+    live: &[&'a DrawElement],
+    mut drawn: Vec<&'a DrawElement>,
+    carried: &HashSet<String>,
+) -> Vec<&'a DrawElement> {
+    if drawn.len() == live.len() {
+        return drawn;
+    }
+    let by_id: HashMap<&str, &DrawElement> = live.iter().map(|el| (el.id.as_str(), *el)).collect();
+    // A label is where its shape is, and may name no frame of its own.
+    let shape = |el: &'a DrawElement| -> &'a DrawElement {
+        let container = el.container_id.as_deref();
+        container
+            .and_then(|id| by_id.get(id).copied())
+            .unwrap_or(el)
+    };
+    let frame = |el: &'a DrawElement| {
+        let of = shape(el).frame_id.as_deref();
+        of.filter(|id| by_id.contains_key(id))
+    };
+    let moved = |el: &'a DrawElement| {
+        carried.contains(&el.id)
+            || carried.contains(&shape(el).id)
+            || frame(el).is_some_and(|id| carried.contains(id))
+    };
+    for (at, picture) in live.iter().enumerate().filter(|(_, el)| el.is_underlay()) {
+        let scene = frame(picture);
+        let of_it = |el: &'a DrawElement| {
+            scene.is_none_or(|scene| el.id == scene || frame(el) == Some(scene))
+        };
+        let along = scene.is_some_and(|scene| carried.contains(scene));
+        let under: HashSet<&str> = live[..at]
+            .iter()
+            .filter(|el| of_it(el) && (along || !moved(el)))
+            .map(|el| el.id.as_str())
+            .collect();
+        let to = drawn
+            .iter()
+            .rposition(|el| under.contains(el.id.as_str()))
+            .map(|top| top + 1)
+            .or_else(|| drawn.iter().position(|el| of_it(el)))
+            .unwrap_or(drawn.len());
+        drawn.insert(to, picture);
+    }
+    drawn
 }

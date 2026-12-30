@@ -790,12 +790,13 @@ impl DrawEngine {
             .cloned()
             .collect();
         // But not its tracing picture, which was only ever for drawing in it: left, it would
-        // be a faint picture no click can take away.
+        // be a faint picture no click can take away. One somebody else holds is theirs, and
+        // is left as it is: "Remove all" finds it once they let go.
         let (traced, kept): (HashSet<String>, HashSet<String>) = kept
             .into_iter()
             .partition(|id| self.scene.get(id).is_some_and(DrawElement::is_underlay));
         let mut doomed: HashSet<String> = doomed_selected.iter().cloned().collect();
-        doomed.extend(traced);
+        doomed.extend(traced.into_iter().filter(|id| !self.is_held(id)));
         for id in &doomed_selected {
             if let Some(element) = self.scene.get(id) {
                 if let Some(bound) = &element.bound_text_id {
