@@ -81,17 +81,23 @@ fn wave() -> Vec<[f64; 2]> {
 }
 
 /// What a hand draws: the engine's own pencil, streamlined as it goes, round a box — the
-/// corners of it spread over a few samples, as a hand's are.
+/// corners of it spread over a few samples, as a hand's are. Begun half way along a side.
 fn drawn_by_hand() -> Vec<[f64; 2]> {
-    let mut engine = engine_with_scene(vec![]);
-    engine.set_tool(DrawTool::Freedraw);
-    engine.begin_pointer(100.0, 100.0, false, false);
-    let path = runs(&[
-        [100.0, 100.0],
+    drawn_round(&[
+        [200.0, 100.0],
         [300.0, 100.0],
         [300.0, 260.0],
         [100.0, 260.0],
-    ]);
+        [100.0, 100.0],
+    ])
+}
+
+/// The engine's pencil round `places`, back to the first.
+fn drawn_round(places: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let mut engine = engine_with_scene(vec![]);
+    engine.set_tool(DrawTool::Freedraw);
+    engine.begin_pointer(places[0][0], places[0][1], false, false);
+    let path = runs(places);
     for point in &path[1..] {
         engine.move_pointer(point[0], point[1], false, false);
     }
@@ -147,6 +153,24 @@ fn path_as_it_was(points: &[[f64; 2]], width: f64, detail: f64) -> String {
         outline
     };
     smooth_closed_outline_at(&shape, decimals_for(level))
+}
+
+/// A loop ends on the very point it began at (`ci_freehand_loop.rs`), so where the hand
+/// began at a corner of the thing drawn, that one is a corner of the stroke as well.
+#[test]
+fn a_box_begun_at_its_corner_has_that_corner_and_no_other() {
+    let points = drawn_round(&[
+        [100.0, 100.0],
+        [300.0, 100.0],
+        [300.0, 260.0],
+        [100.0, 260.0],
+    ]);
+    let found: Vec<usize> = corners(&points)
+        .iter()
+        .enumerate()
+        .filter_map(|(index, corner)| corner.then_some(index))
+        .collect();
+    assert_eq!(found, vec![0, points.len() - 1]);
 }
 
 #[test]

@@ -2,6 +2,7 @@ use crate::camera::Point;
 use crate::engine::{DrawEngine, Interaction};
 use crate::freehand::points_bounds;
 use crate::interaction::DrawTool;
+use crate::scene::is_path_a_loop_within;
 use crate::selection::{elements_in_marquee_among, marquee_rect, LassoMode};
 
 /// World units the pointer must travel before a drag counts as a marquee rather than a
@@ -607,8 +608,19 @@ impl DrawEngine {
 
     fn end_freedraw(&mut self, id: &str) {
         if let Some(mut element) = self.scene.get(id).cloned() {
-            if let Some(points) = element.points.clone() {
+            if let Some(mut points) = element.points.clone() {
                 if points.len() > 1 {
+                    // Back where it began, the stroke is shut exactly, as a line is
+                    // (`multi_linear.rs`): its colour is painted while its ends are 8
+                    // units apart or nearer, and a gap of three is nine once the loop is
+                    // made three times as large (`actionFinalize.tsx@1118751f:310-334`).
+                    // Not the stroke auto-shape is about to read: it judges the drawing.
+                    if self.get_tool() == DrawTool::Freedraw
+                        && is_path_a_loop_within(&points, self.confirm_tolerance())
+                    {
+                        let first = points[0];
+                        *points.last_mut().expect("checked non-empty") = first;
+                    }
                     let [min_x, min_y, max_x, max_y] = points_bounds(&points);
                     let shifted: Vec<[f64; 2]> = points
                         .iter()

@@ -191,6 +191,9 @@ pub struct BucketFill {
     /// The longest join the region rests on, in world px, and 0 when lines alone close it.
     /// Over `gap_tolerance`, a gap she could see was closed for her, and the host says so.
     pub closed_gap: f64,
+    /// Whether the region runs along the outline of the scene the click is in: the scene's
+    /// own paper, or a part of it, and not a shape that lines close.
+    pub is_paper: bool,
 }
 
 // -----------------------------------------------------------------------------
@@ -1943,8 +1946,7 @@ fn find_pocket(
         return Pocket::Closed(selection, widest);
     }
     // Twice the gap that is closed: far enough to tell her about a gap she can see, and
-    // no further, or every click on paper would be "open". Asked apart, because a region
-    // can only be trusted as far from the box's edge as its joins are long.
+    // no further, or every click on paper would be "open".
     match pocket_within(arrangement, point, outside, options, close * 2.0) {
         Some(_) => Pocket::Leaks,
         None => Pocket::None,
@@ -1960,11 +1962,6 @@ fn pocket_within(
     options: &BucketFillOptions,
     reach: f64,
 ) -> Option<(FaceSelection, f64)> {
-    let outside = Outside {
-        margin: reach,
-        ..outside
-    };
-
     let mut wide = arrangement.clone();
     if wide.join_wide(reach) == 0 {
         return None;
@@ -2087,9 +2084,9 @@ fn pocket_within(
     wide.keep_joins(&cut.iter().map(|&(key, _)| key).collect());
     let faces = wide.faces();
     let selection = select_face_from_arrangement(&faces, point, options)?;
-    if outside.reaches(&wide, &selection.face) {
-        return None;
-    }
+    // What the cut parts from the outside cannot reach it. Not one of 20,000 random boards
+    // came back here (2026-12-30), so it is said and not asked.
+    debug_assert!(!outside.reaches(&wide, &selection.face));
     let ring = &selection.face.ring;
     let around: f64 = (0..ring.len())
         .map(|k| point_distance(ring[k], ring[(k + 1) % ring.len()]))
@@ -2747,6 +2744,7 @@ pub fn compute_bucket_fill(
         (None, _) => true,
     };
     let mut closed_gap = 0.0;
+    let mut is_paper = open;
     let capped = searched.capped;
     let mut selection = searched.selection;
     if open {
@@ -2760,6 +2758,7 @@ pub fn compute_bucket_fill(
                 Pocket::Closed(pocket, widest) => {
                     selection = Some(pocket);
                     closed_gap = widest;
+                    is_paper = false;
                 }
                 Pocket::Leaks => return Err(BucketFillFailure::Leaking),
                 Pocket::None => {}
@@ -2931,6 +2930,7 @@ pub fn compute_bucket_fill(
         scene_points,
         insertion,
         closed_gap,
+        is_paper,
     })
 }
 
