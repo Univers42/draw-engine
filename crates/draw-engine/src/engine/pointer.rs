@@ -490,6 +490,12 @@ impl DrawEngine {
     /// selection — because this runs on every hover move over a multi-selection, and a
     /// walk of the whole board there cost the size of the board per move.
     pub(crate) fn carried_selection(&self) -> std::collections::HashSet<String> {
+        // The tracing picture in hand is stored locked, and is what this hand moves.
+        if let Some(id) = self.adjusting_underlay.as_ref() {
+            if self.is_adjusting(id) {
+                return std::collections::HashSet::from([id.clone()]);
+            }
+        }
         crate::edit::carried_by(
             self.selected_ids.iter().filter_map(|id| self.scene.get(id)),
             &self.selected_ids,
@@ -632,7 +638,7 @@ impl DrawEngine {
             .single_selected()
             .filter(|_| self.selection_framed() && !posed)
         {
-            if !single.locked() {
+            if !self.locked_here(&single) {
                 // Radius handles first. They sit *inside* the shape, so a press on one of
                 // a filled rectangle would otherwise pick the whole shape up and move it.
                 if let Some(corner) = self.radius_handle_at(press) {
@@ -886,8 +892,14 @@ impl DrawEngine {
     /// shields what is behind it (`hitElementMightBeLocked`, `App.tsx@1118751f:9488-9525`);
     /// reaching through, a press on a locked outline or text picked up whatever lay behind
     /// it. Shared with the hover cursor, so the cursor promises what a press does.
+    ///
+    /// The tracing picture in hand comes before anything over it: it is under her whole
+    /// drawing, and pressing where a stroke lies would let go of it.
     pub(crate) fn pressed_at(&self, sx: f64, sy: f64) -> Option<&DrawElement> {
         let tolerance = self.collision_tolerance();
+        if let Some(held) = self.element_at(sx, sy, tolerance, |el| self.is_adjusting(&el.id)) {
+            return Some(held);
+        }
         let top = self.element_at(sx, sy, tolerance, |_| true)?;
         if !self.untouchable(top) {
             return Some(top);
@@ -937,7 +949,7 @@ impl DrawEngine {
                 .filter(|el| !el.is_deleted)
         };
         // Also true of an empty selection.
-        if selected().all(|el| el.locked()) {
+        if selected().all(|el| self.locked_here(el)) {
             return false;
         }
         let mut live = selected();

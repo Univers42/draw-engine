@@ -129,6 +129,7 @@ impl DrawEngine {
         // A pose being previewed is of the scene as it was: any edit ends it.
         self.end_act_preview();
         self.judge_created_frame_membership(given);
+        self.note_where_made();
         // Only a step that changed something is recorded. A click that selected, or a
         // commit after a peer's patch and nothing of ours, used to push an entry anyway —
         // one that undid nothing and threw the redo stack away.
@@ -782,7 +783,13 @@ impl DrawEngine {
             })
             .cloned()
             .collect();
+        // But not its tracing picture, which was only ever for drawing in it: left, it would
+        // be a faint picture no click can take away.
+        let (traced, kept): (HashSet<String>, HashSet<String>) = kept
+            .into_iter()
+            .partition(|id| self.scene.get(id).is_some_and(DrawElement::is_underlay));
         let mut doomed: HashSet<String> = doomed_selected.iter().cloned().collect();
+        doomed.extend(traced);
         for id in &doomed_selected {
             if let Some(element) = self.scene.get(id) {
                 if let Some(bound) = &element.bound_text_id {

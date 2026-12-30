@@ -170,6 +170,10 @@ pub struct Target<'a> {
 impl<'a> Target<'a> {
     /// `isBindableElement`: `None` for anything an arrow cannot bind to.
     pub fn of(element: &'a DrawElement) -> Option<Self> {
+        // A tracing picture is drawn over, and nothing is routed to it or hidden by it.
+        if element.is_underlay() {
+            return None;
+        }
         let outline = match element.kind {
             DrawElementType::Diamond => Outline::Diamond,
             DrawElementType::Ellipse => Outline::Ellipse,

@@ -234,3 +234,41 @@ fn set_optional(out: &js_sys::Object, name: &str, value: Option<JsValue>) {
         let _ = js_sys::Reflect::set(out, &JsValue::from_str(name), &value);
     }
 }
+
+thread_local! {
+    /// The few pixels a colour is read off, kept: a swatch that rides beside the pointer
+    /// asks once a frame.
+    static SAMPLE: std::cell::RefCell<
+        Option<(web_sys::HtmlCanvasElement, web_sys::CanvasRenderingContext2d)>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
+/// The colour at a screen point: of the topmost thing with ink there, and of the paper where
+/// nothing has (`engine/sample.rs`, which says how it is chosen). `None` where the browser
+/// gives no canvas.
+pub fn sample_colour(engine: &DrawEngine, sx: f64, sy: f64) -> Option<String> {
+    let side = crate::engine::SAMPLE_SIDE;
+    let (_, ctx) = SAMPLE.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if kept.is_none() {
+            *kept = super::paint::make_layer(side, side);
+        }
+        kept.clone()
+    })?;
+    let under = engine.sampled_at(sx, sy);
+    let mut view = engine.sample_view(sx, sy);
+    for (element, own) in &under {
+        view.elements = vec![element];
+        // On nothing: its colours are the stored ones, and what it does not cover is clear.
+        super::paint::paint_static(&ctx, &view, None, super::paint::Sheet::None);
+        let pixels = ctx
+            .get_image_data(0.0, 0.0, f64::from(side), f64::from(side))
+            .ok()?
+            .data();
+        let own: Vec<&str> = own.iter().map(String::as_str).collect();
+        if let Some(colour) = crate::engine::sampled_colour(&pixels, &own) {
+            return Some(colour);
+        }
+    }
+    Some(engine.paper_colour())
+}

@@ -29,7 +29,7 @@ impl DrawEngine {
             .scene
             .ordered_cloned()
             .into_iter()
-            .filter(|e| !e.is_deleted)
+            .filter(|e| !e.is_deleted && !e.is_underlay())
             .collect();
         let refs: Vec<&DrawElement> = live.iter().collect();
         let fill = compute_bucket_fill(point, &refs, &options)?;

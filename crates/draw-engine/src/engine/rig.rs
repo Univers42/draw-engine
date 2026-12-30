@@ -373,6 +373,7 @@ impl DrawEngine {
         let mut nearest: Option<(f64, &DrawElement)> = None;
         for candidate in self.scene.iter_ordered().rev() {
             if is_frame(candidate)
+                || self.out_of_reach(candidate)
                 || selected.contains(&candidate.id)
                 || (candidate.kind == DrawElementType::Text
                     && self.container_of(candidate).is_some())

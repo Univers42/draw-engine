@@ -111,6 +111,8 @@ pub fn is_bindable_element(element: &DrawElement) -> bool {
 /// to judge.
 pub fn is_target_kind(element: &DrawElement) -> bool {
     match element.kind {
+        // Drawn over, never pointed at, and nothing under it is hidden by it.
+        _ if element.is_underlay() => false,
         DrawElementType::Rectangle
         | DrawElementType::StickyNote
         | DrawElementType::Diamond

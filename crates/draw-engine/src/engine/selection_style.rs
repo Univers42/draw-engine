@@ -200,6 +200,8 @@ pub struct SelectionStyle {
     pub enter: Option<super::EnterFacts>,
     /// The selection's timing as scenes: `None` unless it is frames and nothing else.
     pub scene: Option<super::SceneFacts>,
+    /// The tracing pictures (`underlay.rs`): what their rows show, whatever is selected.
+    pub tracing: super::TracingFacts,
     /// Whose colours a stroke pick sets: the notes', the other shapes', or both — which
     /// palette the panel offers and what it calls the row (`resolveColorTarget`,
     /// `actions/colorTargets.ts@1118751f:89-176`).
@@ -355,12 +357,14 @@ impl DrawEngine {
     }
 
     /// The selection as the panel reads it: live, less the labels its shapes carry
-    /// ([`Self::is_carried_label`]).
+    /// ([`Self::is_carried_label`]), and less a tracing picture in hand, which has rows of
+    /// its own: its Opacity here would be the pen's too (`underlay.rs`).
     pub(super) fn panel_selection(&self) -> Vec<&DrawElement> {
         self.selected_ids
             .iter()
             .filter_map(|id| self.scene.get(id))
-            .filter(|element| !element.is_deleted && !self.is_carried_label(element))
+            .filter(|element| !element.is_deleted && !element.is_underlay())
+            .filter(|element| !self.is_carried_label(element))
             .collect()
     }
 
@@ -544,6 +548,7 @@ impl DrawEngine {
             figure_has_ratio: figure_kind.is_some_and(figure::has_ratio),
             enter: self.enter_facts(),
             scene: self.scene_facts(),
+            tracing: self.tracing_facts(),
             stroke_domain: self.color_domain(false),
             background_domain: self.color_domain(true),
         }
@@ -611,6 +616,7 @@ impl DrawEngine {
             figure_has_ratio: figure::has_ratio(self.next_figure.kind),
             enter: None,
             scene: None,
+            tracing: self.tracing_facts(),
             stroke_domain: domain,
             background_domain: domain,
         }

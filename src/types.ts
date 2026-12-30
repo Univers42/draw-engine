@@ -1084,6 +1084,8 @@ export interface SelectionStyle {
   enter: EnterFacts | null;
   /** The selection's timing as scenes: `null` unless it is frames and nothing else. */
   scene: SceneFacts | null;
+  /** The tracing pictures, whatever is selected: what their rows show. */
+  tracing: TracingFacts;
   /**
    * Whose colours a stroke pick sets: sticky notes' (their own palette, no transparent,
    * the row reads "Text color"), the other elements', or both.
@@ -1093,11 +1095,55 @@ export interface SelectionStyle {
   backgroundDomain: ColorDomain;
 }
 
+/** One tracing picture: a picture to draw over (`docs/reference/tracing.md` in the app). */
+export interface TracingPicture {
+  id: string;
+  /** How strongly it shows, in percent. Its own: never the pen's opacity. */
+  strength: number;
+}
+
+/** What the tracing rows show, wherever they are. */
+export interface TracingFacts {
+  /** How many there are on the board. */
+  count: number;
+  /** Whether they are shown: `setUnderlaysShown`. */
+  shown: boolean;
+  /** Whether they are off the board all the same, while it is presented or recorded. */
+  hushed: boolean;
+  /**
+   * The scene the rows are about: the one frame selected, or the scene the next stroke is
+   * taken to belong to. `null` when she is looking at none.
+   */
+  scene: string | null;
+  /** That scene's tracing picture, or with no scene one that lies in none. */
+  picture: TracingPicture | null;
+  /** The one being moved or resized: `adjustUnderlay`. */
+  adjusting: string | null;
+}
+
+/** Where `insertUnderlay` put a picture. */
+export interface UnderlayPlaced {
+  id: string;
+  frameId: string;
+  /** Whether the scene was made for it: there was none on the board. */
+  madeScene: boolean;
+}
+
 /** A colour pick's domain: sticky notes keep colours of their own. */
 export type ColorDomain = "regular" | "sticky" | "mixed";
 
 /** The arrow types the engine draws: Excalidraw's `ARROW_TYPE`. */
 export type ArrowType = "sharp" | "round" | "elbow";
+
+/** No tracing picture, on a board with none. */
+export const NO_TRACING: TracingFacts = {
+  count: 0,
+  shown: true,
+  hushed: false,
+  scene: null,
+  picture: null,
+  adjusting: null,
+};
 
 /** What a panel shows before an engine exists: the default style, nothing selected. */
 export const EMPTY_SELECTION_STYLE: SelectionStyle = {
@@ -1139,6 +1185,7 @@ export const EMPTY_SELECTION_STYLE: SelectionStyle = {
   figureHasRatio: false,
   enter: null,
   scene: null,
+  tracing: NO_TRACING,
   strokeDomain: "regular",
   backgroundDomain: "regular",
 };

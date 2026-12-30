@@ -768,7 +768,10 @@ pub fn scene_cues_at<'a>(
             if element.id == frame_id {
                 frame = Some(*element);
             }
-            !element.is_deleted && element.frame_id.as_deref() == Some(frame_id)
+            // Nor has a tracing picture: it is for drawing over, and is never played.
+            !element.is_deleted
+                && element.frame_id.as_deref() == Some(frame_id)
+                && !element.is_underlay()
         })
         .collect();
     let timing = frame.and_then(|frame| frame.scene.as_ref());

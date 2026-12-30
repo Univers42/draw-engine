@@ -31,7 +31,8 @@ fn contains(outer: WorldBounds, inner: WorldBounds) -> bool {
 ///
 /// Measured against the element's **rotated** box, which is where it actually is.
 fn taken_by(element: &DrawElement, rect: WorldBounds) -> bool {
-    if element.is_deleted {
+    // Nor a tracing picture: a box round her drawing is a box round what is drawn.
+    if element.is_deleted || element.is_underlay() {
         return false;
     }
     // A label belongs to its container and is carried by it. Selecting one on its own

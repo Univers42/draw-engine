@@ -33,6 +33,10 @@ pub use edit::{
 };
 pub use engine::EditOutcome;
 pub use engine::{
+    sampled_colour, TracingFacts, TracingPicture, UnderlayPlaced, SAMPLE_SIDE, UNDERLAY_STRENGTH,
+    UNDERLAY_STRENGTH_MIN,
+};
+pub use engine::{
     ActPatch, EnterFacts, FilmFacts, JointFacts, JointMark, JointPlaced, OnionGhost,
     PosedSelection, RigFacts, SceneFacts, ScenePlan, Shared, ACT_GAP_MS, CEL_GAP, CEL_HOLD_MS,
     JOINT_SNAP_PX, ONION_OPACITY, PIN_NEAR_SNAPS,

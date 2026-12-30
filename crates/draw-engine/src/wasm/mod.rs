@@ -22,6 +22,7 @@ mod playback_api;
 mod rig_api;
 mod script_api;
 mod thumbnail;
+mod underlay_api;
 mod vectorize_api;
 mod voice_api;
 

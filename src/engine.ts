@@ -9,6 +9,7 @@ import {
   DEFAULT_FIGURE_PARAMS,
   DEFAULT_GRID,
   EMPTY_SELECTION_STYLE,
+  NO_TRACING,
   Scene,
 } from "./types";
 import { parseJson, wireCallbacks } from "./wasmLoad";
@@ -62,6 +63,8 @@ import type {
   TextAlign,
   TextEditLayout,
   ThumbnailExport,
+  TracingFacts,
+  UnderlayPlaced,
   VerticalAlign,
   VoiceFacts,
   ZOrderMode,
@@ -572,6 +575,98 @@ export class DrawEngine {
     screenY: number,
   ): string | null {
     return this.inner.insertImage(dataUrl, naturalWidth, naturalHeight, screenX, screenY) ?? null;
+  }
+
+  /**
+   * Puts a picture under the pen: faint, in no export and no play, never picked. In the
+   * scene `frameId`, or with none given in the scene she draws in; on a board with no scene
+   * at all, in one made for it, of the video's shape. One step of undo; nothing is left
+   * selected. `null` for a picture that could not be measured.
+   */
+  insertUnderlay(
+    dataUrl: string,
+    naturalWidth: number,
+    naturalHeight: number,
+    frameId: string | null = null,
+  ): UnderlayPlaced | null {
+    const placed = this.inner.insertUnderlayJson(
+      dataUrl,
+      naturalWidth,
+      naturalHeight,
+      frameId ?? undefined,
+    );
+    return placed ? parseJson<UnderlayPlaced | null>(placed, null) : null;
+  }
+
+  /** Makes the picture `id` a tracing picture of the scene it lies in, or an ordinary one
+   *  again. One step; whether anything changed. */
+  setUnderlay(id: string, on: boolean): boolean {
+    return this.inner.setUnderlay(id, on);
+  }
+
+  /** Shows a tracing picture at `percent` without committing it: the slider in motion. */
+  previewUnderlayStrength(id: string, percent: number): void {
+    this.inner.previewUnderlayStrength(id, percent);
+  }
+
+  /** Sets how strongly a tracing picture shows, 10 to 100. One step. Its own setter: the
+   *  pen's opacity is never touched. */
+  setUnderlayStrength(id: string, percent: number): void {
+    this.inner.setUnderlayStrength(id, percent);
+  }
+
+  /** Takes one tracing picture away. One step. */
+  removeUnderlay(id: string): boolean {
+    return this.inner.removeUnderlay(id);
+  }
+
+  /** Takes every tracing picture of a scene away — of the whole board, with no scene.
+   *  One step; how many went. */
+  removeUnderlays(frameId: string | null = null): number {
+    return this.inner.removeUnderlays(frameId ?? undefined);
+  }
+
+  /** Takes a tracing picture in hand, to be moved and resized by the ordinary handles until
+   *  something else, or nothing, is selected. Leaves the Select tool out. */
+  adjustUnderlay(id: string): boolean {
+    return this.inner.adjustUnderlay(id);
+  }
+
+  /** Lets go of the one in hand. */
+  endAdjusting(): void {
+    this.inner.endAdjusting();
+  }
+
+  /** Shows the tracing pictures, or hides them to see the drawing alone. A way of looking,
+   *  like the onion skin: nothing is written. */
+  setUnderlaysShown(shown: boolean): void {
+    this.inner.setUnderlaysShown(shown);
+  }
+
+  /** Keeps them off the board while it is presented or recorded, beside her own Show or
+   *  Hide, which is what comes back after. */
+  setUnderlaysHushed(hushed: boolean): void {
+    this.inner.setUnderlaysHushed(hushed);
+  }
+
+  getUnderlaysShown(): boolean {
+    return this.inner.underlaysShown();
+  }
+
+  /** What `selectionStyle().tracing` says, asked alone: the camera moves the scene she is
+   *  looking at, and the rest of the panel does not follow it. */
+  tracingFacts(): TracingFacts {
+    return parseJson<TracingFacts>(this.inner.tracingFactsJson(), NO_TRACING);
+  }
+
+  /**
+   * The colour at a screen point: of the topmost thing with ink there, word for word as it
+   * is stored; of a picture, the mean of the few pixels round the point — a tracing picture
+   * at full strength; of bare paper, the paper. Writes nothing. `null` where the browser
+   * gives no canvas.
+   */
+  sampleColour(screenX: number, screenY: number): string | null {
+    return this.inner.sampleColour(screenX, screenY) ?? null;
   }
 
   setNextStyle(style: StylePatch): void {

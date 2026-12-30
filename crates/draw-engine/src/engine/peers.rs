@@ -166,9 +166,10 @@ impl DrawEngine {
                 .is_some_and(|container| self.held.contains_key(container))
     }
 
-    /// Whether an element may not be touched here: locked, or held by someone else.
+    /// Whether an element may not be touched here: locked, a tracing picture nobody is
+    /// adjusting, or held by someone else.
     pub(crate) fn untouchable(&self, element: &DrawElement) -> bool {
-        element.locked() || self.held.contains_key(&element.id)
+        self.locked_here(element) || self.held.contains_key(&element.id)
     }
 
     /// The peer holding the topmost element under a screen point, if one does — so a
