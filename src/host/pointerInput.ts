@@ -317,9 +317,14 @@ export function attachPointerInput(session: HostSession): () => void {
    * own, a drag it starts for itself. Forgets it, so the count it belongs to cannot stay
    * raised and decline every right press after it, and ends what it had open: no
    * pointerup follows a cancel.
+   *
+   * What it had drawn is kept, as it always was, but a press it never moved is no tap: a
+   * palm that rested on the glass with the pen in hand left a dot. Not the engine's
+   * `cancelPointer`, which is Escape and puts the pen away with the press.
    */
   const onPointerCancel = (event: PointerEvent) => {
     pointersDown.delete(event.pointerId);
+    if (session.down && event.pointerId === gesturePointer) engine.pressOnlyCloses();
     settleMissedRelease(event);
   };
 

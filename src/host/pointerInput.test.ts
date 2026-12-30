@@ -41,6 +41,7 @@ interface PanEngine {
   setCtrlHeld(held: boolean): void;
   setPointerPressure(pressure: number): void;
   setPointerKind(kind: string): void;
+  pressOnlyCloses(): void;
   setTool(tool: string): void;
   getTool(): string;
   linearInProgress(): boolean;
@@ -121,6 +122,7 @@ function stubEngine(
     setCtrlHeld: () => {},
     setPointerPressure: (pressure) => void pressed.push(String(pressure)),
     setPointerKind: (kind) => void kinds.push(kind),
+    pressOnlyCloses: () => void gesture.push("pressOnlyCloses"),
     setTool: () => {},
     getTool: () => "select",
     linearInProgress: () => false,
@@ -415,7 +417,26 @@ describe("a release the canvas never hears of", () => {
     fire("pointercancel", left({ buttons: 0 }));
     fire("pointermove", left({ button: -1, buttons: 0 }));
     runFrames();
-    assert.deepEqual(engine.gesture, ["beginPointer", "endPointer", "hoverPointer"]);
+    assert.deepEqual(engine.gesture, [
+      "beginPointer",
+      "pressOnlyCloses",
+      "endPointer",
+      "hoverPointer",
+    ]);
+  });
+
+  it("says a press the platform takes away was no tap, and only of that press", () => {
+    // A palm on the glass goes down and is cancelled where it lay. With the pen in hand a
+    // tap is a dot, and nobody tapped: the engine is told before the gesture ends. Of a
+    // cancel that is not this press's own there is nothing to say.
+    const engine = stubEngine();
+    const { fire } = bound(engine);
+    fire("pointerdown", left({ pointerType: "touch" }));
+    fire("pointercancel", left({ pointerId: 9, buttons: 0 }));
+    assert.deepEqual(engine.gesture, ["beginPointer"]);
+    fire("pointerup", left({ buttons: 0 }));
+    fire("pointercancel", left({ buttons: 0 }));
+    assert.deepEqual(engine.gesture, ["beginPointer", "endPointer"]);
   });
 
   it("ends the gesture when the capture is lost, and only once", () => {

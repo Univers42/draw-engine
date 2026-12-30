@@ -1,10 +1,10 @@
 use crate::engine::multi_linear::is_double_tap;
-use crate::engine::{DrawEngine, TextEditRequest};
+use crate::engine::{Counted, DrawEngine, TextEditRequest};
 use crate::interaction::DrawTool;
 use crate::scene::binding::linear_endpoints;
 use crate::scene::{
-    bindable_at, create_element, default_element_style, is_bindable_element, is_linear_element,
-    merge_style, DrawElement, DrawElementType, Geometry, TextAlign,
+    bindable_at, create_element, is_bindable_element, is_linear_element, DrawElement,
+    DrawElementType, Geometry, TextAlign,
 };
 use crate::text::layout::{self, Laid, Measure};
 use crate::text::{FontKey, TextMetrics};
@@ -162,38 +162,33 @@ impl DrawEngine {
     /// A new, empty text in the next style: the family chosen last, Excalifont until one
     /// is, with that family's line height (`newTextElement`,
     /// `packages/element/src/newElement.ts@1118751f:330-390`).
-    pub(crate) fn new_text_element(
-        &self,
-        geometry: Geometry,
-        size_scale: Option<f64>,
-    ) -> DrawElement {
-        let mut style = merge_style(&default_element_style(), &self.next_style);
+    pub(crate) fn new_text_element(&self, geometry: Geometry, made: Counted) -> DrawElement {
+        let mut style = self.next_style_made(made);
         // Stored multiplied, as every element's is (`docs/reference/dynamic-size.md`): a
         // text paints no outline, but the width is the key the style panel reads back and
         // what the text keeps if it is ever given a box.
-        style.stroke_width *= size_scale.unwrap_or(1.0);
+        style.stroke_width *= made.scale;
         let mut element = create_element(DrawElementType::Text, geometry, style, self.now_ms);
         element.text = Some(String::new());
         element.original_text = Some(String::new());
-        let font_size = self.next_font_size;
-        element.font_size = Some(if let Some(scale) = size_scale {
-            font_size * scale
-        } else {
-            font_size
-        });
+        element.font_size = Some(self.next_font_size_in(made.unit) * made.scale);
         element.font_family = Some(self.next_font_family);
         element.line_height =
             crate::text::font::family(self.next_font_family).map(|family| family.line_height);
         self.next_lettering.write(&mut element);
         element.text_align = self.next_text_align;
         element.vertical_align = self.next_vertical_align;
-        element.size_scale = size_scale;
+        element.size_scale = made.size_scale;
         element
     }
 
     fn create_label(&mut self, container: &DrawElement) -> DrawElement {
-        // A label takes its container's sizeScale so it matches its shape.
-        let size_scale = container.size_scale;
+        // A label takes its container's sizeScale so it matches its shape, and its size is
+        // counted as its shape's is: on the board as it is now, for the scene that has it.
+        let made = Counted {
+            size_scale: container.size_scale,
+            ..self.counted(self.scene.get(&container.id).unwrap_or(container))
+        };
         let mut label = self.new_text_element(
             Geometry {
                 x: container.x,
@@ -201,7 +196,7 @@ impl DrawEngine {
                 width: 0.0,
                 height: 0.0,
             },
-            size_scale,
+            made,
         );
         // As big as an empty line, and placed by `apply_bindings` below. Not laid out:
         // that could grow the shape for a label that is then abandoned untyped.
@@ -472,7 +467,7 @@ impl DrawEngine {
             }
         }
         let font_size = self.next_font_size;
-        let size_scale = self.size_scale_made_at(world);
+        let made = self.made_at(world);
         let mut element = self.new_text_element(
             Geometry {
                 x: world.x,
@@ -480,7 +475,7 @@ impl DrawEngine {
                 width: 4.0,
                 height: font_size,
             },
-            size_scale,
+            made,
         );
         let at = self.text_creation_point(&element, world);
         element.x = at.x;

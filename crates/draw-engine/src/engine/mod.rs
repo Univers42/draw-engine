@@ -71,6 +71,7 @@ pub use rig::{
     ActPatch, JointFacts, JointMark, JointPlaced, PosedSelection, RigFacts, Shared, ACT_GAP_MS,
     JOINT_SNAP_PX, PIN_NEAR_SNAPS,
 };
+pub(crate) use selection_style::Counted;
 pub use selection_style::{ArrowType, ColorDomain, Edges, SelectionStyle, WidthUnit};
 pub use text_session::{TextEditLayout, TextEditSession};
 pub(crate) use types::{default_measure, Interaction, PointSelection};
@@ -150,6 +151,12 @@ pub struct DrawEngine {
     next_sticky_stroke: String,
     next_sticky_background: String,
     next_font_size: f64,
+    /// Whether that size, and the next stroke's width, were **picked by name** and not typed.
+    /// A name goes with her from the board into a scene and stands for more there
+    /// ([`crate::scene::SCENE_KEY`]); a number is that number wherever she writes it. Held as
+    /// what the name is on the board. True until she types one: M is the default in both.
+    next_font_is_key: bool,
+    next_width_is_key: bool,
     /// The family the next text is written in — Excalifont unless another was chosen
     /// with nothing selected.
     next_font_family: u8,
@@ -471,6 +478,8 @@ impl DrawEngine {
             next_sticky_stroke: crate::scene::sticky::DEFAULT_STICKY_NOTE_STROKE.to_owned(),
             next_sticky_background: crate::scene::sticky::DEFAULT_STICKY_NOTE_BG.to_owned(),
             next_font_size: DEFAULT_FONT_SIZE,
+            next_font_is_key: true,
+            next_width_is_key: true,
             next_font_family: crate::text::font::DEFAULT_FONT_FAMILY,
             next_lettering: crate::scene::Lettering::default(),
             next_text_align: None,
@@ -693,15 +702,25 @@ impl DrawEngine {
         }
     }
 
-    /// [`Self::size_scale_at`] for something she is making there now, which is also where
-    /// her next mark is taken to belong ([`Self::drawing_scene`]).
-    pub(crate) fn size_scale_made_at(&mut self, at: Point) -> Option<f64> {
-        let made_in = Some(self.scene_at(at).map(|frame| frame.id.clone()));
+    /// How something she is making at `at` now is counted, which is also where her next
+    /// mark is taken to belong ([`Self::drawing_scene`]).
+    pub(crate) fn made_at(&mut self, at: Point) -> Counted {
+        self.now_drawing_in(self.scene_at(at).map(|frame| frame.id.clone()));
+        let size_scale = self.size_scale_at(at);
+        Counted {
+            unit: self.next_unit(),
+            scale: size_scale.unwrap_or(1.0),
+            size_scale,
+        }
+    }
+
+    /// Says which scene she is drawing in, or that it is none.
+    pub(crate) fn now_drawing_in(&mut self, scene: Option<String>) {
+        let made_in = Some(scene);
         if self.made_in != made_in {
             self.made_in = made_in;
             self.touch_style();
         }
-        self.size_scale_at(at)
     }
 
     /// The scene her next mark is taken to belong to while nothing is selected: the one the
@@ -710,16 +729,21 @@ impl DrawEngine {
     ///
     /// Not "the scene the pointer is over": a finger is over nothing until it draws.
     pub fn drawing_scene(&self) -> Option<&DrawElement> {
-        match &self.made_in {
-            Some(None) => return None,
-            Some(Some(id)) => {
-                if let Some(frame) = self.scene.get(id).filter(|frame| !frame.is_deleted) {
-                    return Some(frame);
-                }
-            }
-            None => {}
+        if self.drawing_where_she_looks() {
+            return self.scene_at(self.screen_to_world(self.width / 2.0, self.height / 2.0));
         }
-        self.scene_at(self.screen_to_world(self.width / 2.0, self.height / 2.0))
+        let id = self.made_in.as_ref()?.as_deref()?;
+        self.scene.get(id)
+    }
+
+    /// Whether [`Self::drawing_scene`] follows the view: she has made nothing yet, or the
+    /// scene she made it in is gone.
+    fn drawing_where_she_looks(&self) -> bool {
+        match &self.made_in {
+            None => true,
+            Some(None) => false,
+            Some(Some(id)) => self.scene.get(id).is_none_or(|frame| frame.is_deleted),
+        }
     }
 
     /// One world unit of the oracle's, at this camera: [`crate::camera::depth_unit`]. What
@@ -729,7 +753,7 @@ impl DrawEngine {
         crate::camera::depth_unit(self.camera.scale)
     }
 
-    /// [`create_element`] at `size_scale` ([`Self::size_scale_made_at`], and the camera's
+    /// [`create_element`] at `size_scale` ([`Self::made_at`], and the camera's
     /// for a frame, which is in no scene): the width and the size the gesture starts from
     /// are multiplied, and the scale recorded.
     fn create_element_with_dynamic_size(
@@ -1150,8 +1174,7 @@ impl DrawEngine {
     }
 
     pub fn set_next_style(&mut self, patch: DrawElementStylePatch) {
-        let patch = selection_style::within_widths(patch);
-        self.next_style = merge_style_patch(&self.next_style, &patch);
+        self.take_next_style(&patch);
         self.touch_style();
     }
 

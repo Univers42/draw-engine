@@ -270,6 +270,12 @@ impl<'a> FrameOwners<'a> {
 /// inside one is counted in.
 pub const SCENE_PICTURE_SHORT: f64 = 1080.0;
 
+/// What a width or a text size **picked by name** stands for inside a scene: this many times
+/// what it does on the board. S, M and L are 3, 6 and 12 pixels of the video and M text is 60,
+/// because a scene is a 1080 picture seen whole, where the board's own 2 and 20 are a hair and
+/// a footnote; the captions the script makes are 54 (`scene/script.rs`).
+pub const SCENE_KEY: f64 = 3.0;
+
 /// One pixel of the video, in world units, in the scene `frame` is: its short side over
 /// [`SCENE_PICTURE_SHORT`]. 1 for a scene the script makes (`scene/script.rs`), and for one
 /// drawn by hand whatever it was drawn at — **not** its `size_scale`, which is the zoom it

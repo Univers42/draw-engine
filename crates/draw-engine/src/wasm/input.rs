@@ -776,6 +776,21 @@ impl WasmEngine {
         self.flush();
     }
 
+    /// Moves the view so that what is selected is not under this part of the canvas.
+    #[wasm_bindgen(js_name = showSelectionBeside)]
+    pub fn show_selection_beside(&self, left: f64, top: f64, right: f64, bottom: f64) {
+        self.cell
+            .borrow_mut()
+            .engine
+            .show_selection_beside(crate::camera::WorldBounds {
+                min_x: left,
+                min_y: top,
+                max_x: right,
+                max_y: bottom,
+            });
+        self.flush();
+    }
+
     /// Move by a screenful. `pages_x`/`pages_y` are counts, so -1 is one page back.
     #[wasm_bindgen(js_name = pageBy)]
     pub fn page_by(&self, pages_x: f64, pages_y: f64) {
@@ -889,6 +904,12 @@ impl WasmEngine {
     #[wasm_bindgen(js_name = setFontSize)]
     pub fn set_font_size(&self, size: f64) {
         self.cell.borrow_mut().engine.set_font_size(size);
+        self.flush();
+    }
+
+    #[wasm_bindgen(js_name = setFontSizeKey)]
+    pub fn set_font_size_key(&self, key: f64) {
+        self.cell.borrow_mut().engine.set_font_size_key(key);
         self.flush();
     }
 

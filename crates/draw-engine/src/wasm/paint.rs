@@ -2848,25 +2848,33 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
     with_element_transform(ctx, view, element, || {
         // Far larger than the canvas: its outline clipped here, as a shape's is.
         if let Some(deep) = Deep::of(ctx, element) {
-            let at_100 = |samples: &[[f64; 2]]| -> Vec<[f64; 2]> {
-                samples.iter().map(|p| [p[0] / unit, p[1] / unit]).collect()
-            };
-            let (before, after) = (at_100(beyond.before), at_100(beyond.after));
-            let (outline, corners) = crate::freehand::stroke_outline_of(
-                Ink {
-                    points: &at_100(points),
-                    beyond: Beyond {
-                        before: &before,
-                        after: &after,
+            let width = element.stroke_width;
+            let steps = if ink.is_swept() || ink.dot(width).is_some() {
+                crate::render::path_data::freehand_sweep(ink, width, unit, detail)
+                    .map(|sweep| crate::render::deep::sweep_steps(&sweep))
+                    .unwrap_or_default()
+            } else {
+                let at_100 = |samples: &[[f64; 2]]| -> Vec<[f64; 2]> {
+                    samples.iter().map(|p| [p[0] / unit, p[1] / unit]).collect()
+                };
+                let (before, after) = (at_100(beyond.before), at_100(beyond.after));
+                let (outline, corners) = crate::freehand::stroke_outline_of(
+                    Ink {
+                        points: &at_100(points),
+                        beyond: Beyond {
+                            before: &before,
+                            after: &after,
+                        },
+                        ..ink
                     },
-                    ..ink
-                },
-                element.stroke_width / unit,
-                crate::freehand::THINNING,
-            );
-            if outline.len() < 3 {
-                return;
-            }
+                    width / unit,
+                    crate::freehand::THINNING,
+                );
+                if outline.len() < 3 {
+                    return;
+                }
+                crate::render::deep::smooth_closed_steps_cornered(&outline, &corners)
+            };
             // The outline is in the stroke's own units; the transform takes them too.
             let m = deep.matrix;
             let through_unit = [
@@ -2882,10 +2890,7 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
                 matrix: through_unit,
                 ..deep
             }
-            .fill_outlines(
-                ctx,
-                crate::render::deep::smooth_closed_steps_cornered(&outline, &corners),
-            );
+            .fill_outlines(ctx, steps);
             // `fill` put the context back to the matrix it was given: the stroke's own
             // is the one everything after this expects.
             let _ = ctx.set_transform(m[0], m[1], m[2], m[3], m[4], m[5]);

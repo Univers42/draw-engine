@@ -467,8 +467,8 @@ fn a_stroke_in_a_scene_is_the_scenes_width_at_any_zoom() {
         for stroke in made_in(&scene, DrawTool::Freedraw, short_drag) {
             assert_close_msg(
                 stroke.stroke_width,
-                2.0 * pixel,
-                format!("two pixels of the video in a scene {width} by {height}"),
+                6.0 * pixel,
+                format!("an M is six pixels of the video in a scene {width} by {height}"),
             );
             assert_close(stroke.unit(), pixel);
         }
@@ -496,20 +496,20 @@ fn a_shape_a_note_and_a_text_in_a_scene_are_at_its_scale_too() {
         engine.commit_text_edit("hi", true);
     };
     for text in made_in(&scene, DrawTool::Text, typed) {
-        assert_close_msg(text.font_size.unwrap(), 10.0, "twenty pixels of the video");
+        assert_close_msg(text.font_size.unwrap(), 30.0, "sixty pixels of the video");
     }
     let pasted = |engine: &mut DrawEngine| {
         assert!(engine.paste_text("one\ntwo", Some((100.0, 100.0))));
     };
     for text in made_in(&scene, DrawTool::Select, pasted) {
-        assert_close(text.font_size.unwrap(), 10.0);
+        assert_close(text.font_size.unwrap(), 30.0);
     }
     let twice = |engine: &mut DrawEngine| {
         engine.handle_double_click(40.0, 40.0);
         engine.commit_text_edit("hi", true);
     };
     for text in made_in(&scene, DrawTool::Select, twice) {
-        assert_close(text.font_size.unwrap(), 10.0);
+        assert_close(text.font_size.unwrap(), 30.0);
     }
     let placed = |engine: &mut DrawEngine| {
         engine

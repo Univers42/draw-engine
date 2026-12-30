@@ -1,11 +1,13 @@
 use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::ArrowType;
 use crate::camera::{Camera, WorldBounds};
 use crate::engine::DrawEngine;
 use crate::interaction::ease_out;
-use crate::scene::{is_linear_element, Arrowhead, DrawElement, DrawElementType};
+use crate::scene::{
+    is_linear_element, Arrowhead, DrawElement, DrawElementStylePatch, DrawElementType,
+};
 
 /// The font sizes the contract stores (`fontSize`, `packages/contract/src/element.ts`).
 /// The oracle has no ceiling; a size above this one would never save.
@@ -216,21 +218,42 @@ impl DrawEngine {
     /// text when nothing is selected — within what the contract stores; a size that is
     /// not a number is ignored.
     pub fn set_font_size(&mut self, size: f64) {
-        let Some(size) = storable_font_size(size) else {
-            return;
-        };
-        self.next_font_size = size;
+        self.write_font_size(&DrawElementStylePatch {
+            font_size: Some(size),
+            ..Default::default()
+        });
+    }
+
+    /// [`Self::set_font_size`] for a size picked by name, S to XL: `key` is what the name is
+    /// on the board, and in a scene it stands for [`crate::scene::SCENE_KEY`] times that.
+    pub fn set_font_size_key(&mut self, key: f64) {
+        self.write_font_size(&DrawElementStylePatch {
+            font_size_key: Some(key),
+            ..Default::default()
+        });
+    }
+
+    fn write_font_size(&mut self, patch: &DrawElementStylePatch) {
+        self.take_next_font_size(patch);
         self.touch_style();
         // Through `selected_texts` rather than the raw selection, so resizing works with
         // a labelled shape selected — which is the only thing you *can* select once a
         // shape has a label.
         let sticky = self.sticky_labels();
-        // A picked size is a key, as a picked width is (`apply_style`): 20 is "medium",
-        // and for a text that is not at 100% medium is twenty of its own units
-        // (`DrawElement::unit`). Written as the world's, a text made at 100,000% and
-        // given "large" became a text a hundred thousand times its neighbours' size.
+        // Each text's own: 20 is "medium", and for a text that is not at 100% medium is
+        // twenty of its own units ([`Self::counted`]). Written as the world's, a text made
+        // at 100,000% and given "large" became a text a hundred thousand times its
+        // neighbours' size.
+        let sizes = self.stored_font_sizes(patch);
+        if sizes.is_empty() {
+            return;
+        }
         self.relayout_selected_texts(
-            |text| set_user_font_size(text, size * text.unit(), sticky.contains(&text.id)),
+            |text| {
+                if let Some(&size) = sizes.get(&text.id) {
+                    set_user_font_size(text, size, sticky.contains(&text.id));
+                }
+            },
             true,
         );
         self.refloor_text_session();
@@ -252,24 +275,33 @@ impl DrawEngine {
             };
             storable_font_size(crate::text::layout::js_round(next)).unwrap_or(size)
         };
-        // Stepped as the size each text has at 100% (`DrawElement::unit`): the rounding
-        // is to a whole point of the text's own, and so are the limits. A text made at
+        // Stepped as the number each text's size is ([`Self::counted`]): the rounding is to
+        // a whole point of the text's own, or of its scene's, and so are the limits. A text made at
         // 100,000% is a five-thousandth of a point of the world's.
         let sizes: Vec<f64> = self
             .selected_texts()
             .iter()
-            .map(|text| step(self.user_font_size(text) / text.unit()))
+            .map(|text| step(self.user_font_size(text) / self.counted(text).scale))
             .collect();
         let Some(&first) = sizes.first() else {
             return;
         };
         if sizes.iter().all(|&size| size == first) {
             self.next_font_size = first;
+            self.next_font_is_key = false;
         }
         self.touch_style();
         // Read before the loop writes: a note's label steps from its ceiling
         // (`getBaseFontSize`, `actionProperties.tsx@1118751f:1105`, `:1128`).
         let sticky = self.sticky_labels();
+        let units: HashMap<String, f64> = self
+            .selected_texts()
+            .into_iter()
+            .map(|text| {
+                let scale = self.counted(&text).scale;
+                (text.id, scale)
+            })
+            .collect();
         self.relayout_selected_texts(
             |text| {
                 let sticky = sticky.contains(&text.id);
@@ -279,7 +311,7 @@ impl DrawEngine {
                 } else {
                     crate::text::layout::font_size_of(text)
                 };
-                let unit = text.unit();
+                let unit = units.get(&text.id).copied().unwrap_or(1.0);
                 set_user_font_size(text, step(from / unit) * unit, sticky);
             },
             true,
@@ -627,15 +659,16 @@ impl DrawEngine {
         self.request_draw();
     }
 
-    /// The size the panel shows: the first selected text's, as the key it was picked by
-    /// — its size at 100% ([`DrawElement::unit`]) — or the next text's with none selected.
+    /// The size the panel shows: the first selected text's, as the number it was given
+    /// ([`Self::counted`]), or the next text's with none selected.
     pub fn get_font_size(&self) -> f64 {
         self.selected_texts()
             .first()
             .filter(|el| el.font_size.is_some())
-            .map_or(self.next_font_size, |el| {
-                self.user_font_size(el) / el.unit()
-            })
+            .map_or_else(
+                || self.next_font_size_in(self.next_unit()),
+                |el| self.user_font_size(el) / self.counted(el).scale,
+            )
     }
 
     /// The size a text was given: a note's label's ceiling, which its fit shrinks below
@@ -665,7 +698,7 @@ impl DrawEngine {
     /// them. A label a peer holds is not followed ([`Self::label_of`]), and nothing a
     /// style may not change is taken ([`Self::restylable`]). Deduplicated by id, because
     /// selecting a shape *and* a loose text must not visit anything twice.
-    fn selected_texts(&self) -> Vec<crate::scene::DrawElement> {
+    pub(super) fn selected_texts(&self) -> Vec<crate::scene::DrawElement> {
         let carried = OnceCell::new();
         let mut seen = HashSet::new();
         let mut out = Vec::new();
@@ -895,6 +928,86 @@ impl DrawEngine {
             natural,
         );
         self.animate_camera_to(target, CAMERA_REVEAL_MS);
+    }
+
+    /// Moves the view just far enough that what is selected is not under `covered`, a part
+    /// of the canvas the host has just put rows over, in canvas pixels: she is about to
+    /// change it there, and has to see it change. Nothing when it is not under it.
+    ///
+    /// To whichever side of `covered` it fits in with the shortest move; where it fits in
+    /// none, to the side with the most room, its near edge in it. The zoom stays. Ours,
+    /// 2026-12-30: the oracle leaves a selection under its phone sheet.
+    pub fn show_selection_beside(&mut self, covered: WorldBounds) {
+        let selected = self.get_selected_elements();
+        let Some(bounds) = crate::scene::scene_outline_bounds(selected.iter()) else {
+            return;
+        };
+        let from = crate::world_to_screen(self.camera, bounds.min_x, bounds.min_y);
+        let to = crate::world_to_screen(self.camera, bounds.max_x, bounds.max_y);
+        if from.x >= covered.max_x
+            || to.x <= covered.min_x
+            || from.y >= covered.max_y
+            || to.y <= covered.min_y
+        {
+            return;
+        }
+        let ui = self.viewport_offsets;
+        // Each side: how much room it has, how long the selection is that way, and the move
+        // that puts it against `covered` — or, too long for the room, at its far end.
+        let beside = |room: f64, long: f64, against: f64, far: f64| {
+            let fits = long + 2.0 * REVEAL_PADDING <= room;
+            (fits, room, if fits { against } else { far })
+        };
+        let (long, tall) = (to.x - from.x, to.y - from.y);
+        let pad = REVEAL_PADDING;
+        let sides = [
+            (
+                beside(
+                    covered.min_y - ui.top,
+                    tall,
+                    covered.min_y - pad - to.y,
+                    ui.top + pad - from.y,
+                ),
+                [0.0, 1.0],
+            ),
+            (
+                beside(
+                    self.width - ui.right - covered.max_x,
+                    long,
+                    covered.max_x + pad - from.x,
+                    covered.max_x + pad - from.x,
+                ),
+                [1.0, 0.0],
+            ),
+            (
+                beside(
+                    covered.min_x - ui.left,
+                    long,
+                    covered.min_x - pad - to.x,
+                    ui.left + pad - from.x,
+                ),
+                [1.0, 0.0],
+            ),
+        ];
+        let best = sides.iter().min_by(|(a, _), (b, _)| {
+            b.0.cmp(&a.0).then(if a.0 {
+                a.2.abs().total_cmp(&b.2.abs())
+            } else {
+                b.1.total_cmp(&a.1)
+            })
+        });
+        let Some(((_, _, by), [across, down])) = best else {
+            return;
+        };
+        let base = self.camera;
+        self.animate_camera_to(
+            Camera {
+                x: base.x + by * across,
+                y: base.y + by * down,
+                ..base
+            },
+            CAMERA_REVEAL_MS,
+        );
     }
 
     /// What a fit keeps clear of: the host's chrome ([`Self::set_viewport_offsets`]) and

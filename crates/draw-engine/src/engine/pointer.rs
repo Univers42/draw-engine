@@ -5,9 +5,7 @@ use crate::engine::{DrawEngine, Interaction, PointerKind};
 use crate::freehand::Variability;
 use crate::interaction::{is_linear_tool, is_shape_tool, DrawTool};
 use crate::scene::binding::{set_anchor, End};
-use crate::scene::{
-    default_element_style, merge_style, DrawElement, DrawElementType, Geometry, StrokeOptions,
-};
+use crate::scene::{DrawElement, DrawElementType, Geometry, StrokeOptions};
 use crate::selection::{hit_handle, selection_handles, HandleKind};
 
 /// What the platform reports for a pointer that is down and cannot tell how hard: a
@@ -231,8 +229,8 @@ impl DrawEngine {
         let Some(kind) = crate::interaction::tool_to_element_type(self.tool) else {
             return;
         };
-        let style = merge_style(&default_element_style(), &self.next_style);
-        let size_scale = self.size_scale_made_at(world);
+        let made = self.made_at(world);
+        let style = self.next_style_made(made);
         let mut element = self.create_element_with_dynamic_size(
             kind,
             Geometry {
@@ -243,7 +241,7 @@ impl DrawEngine {
             },
             style,
             self.now_ms,
-            size_scale,
+            made.size_scale,
         );
         if kind == DrawElementType::Figure {
             element.figure = Some(self.next_figure.clone());
@@ -270,11 +268,11 @@ impl DrawEngine {
         use crate::scene::sticky::{
             normalize_sticky_background, normalize_sticky_stroke, wall_clock_ms,
         };
-        let mut style = merge_style(&default_element_style(), &self.next_style);
+        let made = self.made_at(world);
+        let mut style = self.next_style_made(made);
         style.stroke_color = normalize_sticky_stroke(&self.next_sticky_stroke);
         style.background_color = normalize_sticky_background(&self.next_sticky_background);
         style.fill_style = crate::scene::FillStyle::Solid;
-        let size_scale = self.size_scale_made_at(world);
         let mut element = self.create_element_with_dynamic_size(
             DrawElementType::StickyNote,
             Geometry {
@@ -285,7 +283,7 @@ impl DrawEngine {
             },
             style,
             self.now_ms,
-            size_scale,
+            made.size_scale,
         );
         element.base_height = Some(0.0);
         element.created = Some(wall_clock_ms());
@@ -310,8 +308,8 @@ impl DrawEngine {
         let Some(kind) = crate::interaction::tool_to_element_type(self.tool) else {
             return;
         };
-        let style = merge_style(&default_element_style(), &self.next_style);
-        let size_scale = self.size_scale_made_at(world);
+        let made = self.made_at(world);
+        let style = self.next_style_made(made);
         let mut element = self.create_element_with_dynamic_size(
             kind,
             Geometry {
@@ -322,7 +320,7 @@ impl DrawEngine {
             },
             style,
             self.now_ms,
-            size_scale,
+            made.size_scale,
         );
         if kind == DrawElementType::Arrow {
             self.style_new_arrow(&mut element);
@@ -390,7 +388,8 @@ impl DrawEngine {
     /// The press just reported also shut a menu or a popover the host had open. With the pen
     /// in hand that press reaches the board like any other, and a stroke begun by it is a
     /// stroke; but a tap was only the shutting, and must not leave a dot
-    /// (`pointer_end.rs` › `end_freedraw`).
+    /// (`pointer_end.rs` › `end_freedraw`). Said as well of a press the platform is taking
+    /// away (`pointercancel`, a palm on the glass): no tap either.
     pub fn press_only_closes(&mut self) {
         self.closing_press = self.pointer_open;
     }
@@ -435,8 +434,8 @@ impl DrawEngine {
 
     fn begin_freedraw(&mut self, world: Point) {
         self.meet_pen();
-        let style = merge_style(&default_element_style(), &self.next_style);
-        let size_scale = self.size_scale_made_at(world);
+        let made = self.made_at(world);
+        let style = self.next_style_made(made);
         let mut element = self.create_element_with_dynamic_size(
             DrawElementType::Freedraw,
             Geometry {
@@ -447,7 +446,7 @@ impl DrawEngine {
             },
             style,
             self.now_ms,
-            size_scale,
+            made.size_scale,
         );
         element.points = Some(vec![[0.0, 0.0]]);
         element.stroke_options = Some(StrokeOptions {
@@ -531,7 +530,7 @@ impl DrawEngine {
     /// editor cannot open here the way it used to — `end_text` opens it, once the
     /// gesture has said how wide the thing is.
     fn begin_text(&mut self, sx: f64, sy: f64, world: Point) {
-        let size_scale = self.size_scale_made_at(world);
+        let made = self.made_at(world);
         let element = self.new_text_element(
             Geometry {
                 x: world.x,
@@ -539,7 +538,7 @@ impl DrawEngine {
                 width: 0.0,
                 height: 0.0,
             },
-            size_scale,
+            made,
         );
         let id = element.id.clone();
         self.scene.add(element);

@@ -19,8 +19,9 @@
 
 use std::fmt::Write;
 
-use crate::freehand::{Beyond, Ink, Law, Variability};
+use crate::freehand::{Beyond, Ink, Law, Pressed, Variability};
 use crate::render::reveal::Uncovered;
+use crate::render::sweep::{sweep, Sweep, SweepStep};
 
 /// How far a simplified outline may stray from the true one, in device pixels.
 ///
@@ -94,21 +95,11 @@ pub fn simplify_keeping(
     tolerance: f64,
     corners: &[bool],
 ) -> (Vec<[f64; 2]>, Vec<bool>) {
-    simplify_marked(points, tolerance, corners, corners)
-}
-
-/// [`simplify_keeping`], keeping every point `always` marks, corner or not.
-fn simplify_marked(
-    points: &[[f64; 2]],
-    tolerance: f64,
-    corners: &[bool],
-    always: &[bool],
-) -> (Vec<[f64; 2]>, Vec<bool>) {
     let corner = |index: usize| corners.get(index).copied().unwrap_or(false);
     if points.len() <= 2 || tolerance <= 0.0 {
         return (points.to_vec(), (0..points.len()).map(corner).collect());
     }
-    kept(points, tolerance, always)
+    kept(points, tolerance, corners)
         .into_iter()
         .enumerate()
         .filter(|(_, kept)| *kept)
@@ -118,7 +109,7 @@ fn simplify_marked(
 
 /// Which of `points` Ramer-Douglas-Peucker keeps: the ends, everything `always` marks,
 /// and whatever strays further than `tolerance` from the line through what is kept.
-fn kept(points: &[[f64; 2]], tolerance: f64, always: &[bool]) -> Vec<bool> {
+pub(super) fn kept(points: &[[f64; 2]], tolerance: f64, always: &[bool]) -> Vec<bool> {
     let mut keep = vec![false; points.len()];
     keep[0] = true;
     keep[points.len() - 1] = true;
@@ -409,8 +400,10 @@ pub fn freehand_shape_cut(
 ) -> FreehandShape {
     freehand_shape_of(
         Ink {
+            points,
             beyond,
-            ..Ink::of(points)
+            pressed: Pressed::NONE,
+            variability: None,
         },
         stroke_width,
         size_scale,
@@ -446,23 +439,27 @@ pub fn freehand_shape_of(
     } else {
         at_100(points).into()
     };
-    let (before, after) = (at_100(beyond.before), at_100(beyond.after));
-    let crate::freehand::Outline {
-        places: outline,
-        corners,
-        keep,
-    } = crate::freehand::outline_of(
-        Ink {
-            points: &unit,
-            beyond: Beyond {
-                before: &before,
-                after: &after,
+    let (outline, corners) = if beyond.is_none() && ink.pressures().is_none() {
+        crate::freehand::stroke_outline_corners(
+            &unit,
+            stroke_width / scale,
+            crate::freehand::THINNING,
+        )
+    } else {
+        let (before, after) = (at_100(beyond.before), at_100(beyond.after));
+        crate::freehand::stroke_outline_of(
+            Ink {
+                points: &unit,
+                beyond: Beyond {
+                    before: &before,
+                    after: &after,
+                },
+                ..ink
             },
-            ..ink
-        },
-        stroke_width / scale,
-        crate::freehand::THINNING,
-    );
+            stroke_width / scale,
+            crate::freehand::THINNING,
+        )
+    };
     if outline.len() < 3 {
         return FreehandShape {
             outline: Vec::new(),
@@ -470,14 +467,11 @@ pub fn freehand_shape_of(
             scale,
         };
     }
-    let tolerance = lod_tolerance(lod_level(detail_scale * scale));
-    // An end narrower than what can be seen has no shape to keep.
-    let always = if stroke_width / scale / 2.0 > tolerance {
-        &keep
-    } else {
-        &corners
-    };
-    let (simplified, kept_corners) = simplify_marked(&outline, tolerance, &corners, always);
+    let (simplified, kept_corners) = simplify_keeping(
+        &outline,
+        lod_tolerance(lod_level(detail_scale * scale)),
+        &corners,
+    );
     // A stroke so small it simplifies away entirely still has to show up as something.
     if simplified.len() >= 3 {
         FreehandShape {
@@ -519,8 +513,10 @@ pub fn freehand_path_data_cut(
 ) -> Option<String> {
     freehand_path_data_of(
         Ink {
+            points,
             beyond,
-            ..Ink::of(points)
+            pressed: Pressed::NONE,
+            variability: None,
         },
         stroke_width,
         size_scale,
@@ -538,18 +534,17 @@ pub fn freehand_path_data_of(
 ) -> Option<String> {
     let level = lod_level(detail_scale * size_scale);
     if let Some([x, y]) = ink.dot(stroke_width) {
-        // A dot is a circle, and is written as one: simplified for the zoom like a line's
-        // outline it was a triangle at 25%.
-        let scale = if size_scale.is_finite() && size_scale > 0.0 {
-            size_scale
-        } else {
-            1.0
-        };
+        // A dot is a circle, and is written as one.
+        let scale = resolved_scale(size_scale);
         return Some(circle_path(
             [x / scale, y / scale],
             stroke_width / scale / 2.0,
             decimals_for(level),
         ));
+    }
+    if ink.is_swept() {
+        let sweep = freehand_sweep(ink, stroke_width, size_scale, detail_scale)?;
+        return Some(sweep_path(&sweep, decimals_for(level)));
     }
     let shape = freehand_shape_of(ink, stroke_width, size_scale, detail_scale);
     if shape.outline.len() < 3 {
@@ -560,6 +555,69 @@ pub fn freehand_path_data_of(
         &shape.corners,
         decimals_for(level),
     ))
+}
+
+/// The scale a stroke's outline is built at: its own, or 1 for one that is no number.
+fn resolved_scale(size_scale: f64) -> f64 {
+    if size_scale.is_finite() && size_scale > 0.0 {
+        size_scale
+    } else {
+        1.0
+    }
+}
+
+/// What a round pen leaves along a stroke that says how it is drawn (`Ink::is_swept`), in
+/// the units of the stroke it stands for at 100% and as fine as the view at `detail_scale`
+/// shows: [`freehand_shape_of`] for those.
+pub fn freehand_sweep(
+    ink: Ink<'_>,
+    stroke_width: f64,
+    size_scale: f64,
+    detail_scale: f64,
+) -> Option<Sweep> {
+    let scale = resolved_scale(size_scale);
+    let at_100 = |samples: &[[f64; 2]]| -> Vec<[f64; 2]> {
+        samples
+            .iter()
+            .map(|p| [p[0] / scale, p[1] / scale])
+            .collect()
+    };
+    let points = at_100(ink.points);
+    let (before, after) = (at_100(ink.beyond.before), at_100(ink.beyond.after));
+    sweep(
+        Ink {
+            points: &points,
+            beyond: Beyond {
+                before: &before,
+                after: &after,
+            },
+            ..ink
+        },
+        stroke_width / scale,
+        lod_tolerance(lod_level(detail_scale * scale)),
+    )
+}
+
+fn sweep_path(sweep: &Sweep, decimals: u32) -> String {
+    let mut out = String::with_capacity(sweep.steps.len() * 24 + 16);
+    out.push('M');
+    point(&mut out, sweep.from, decimals);
+    for step in &sweep.steps {
+        match step {
+            SweepStep::Line(to) => {
+                out.push('L');
+                point(&mut out, *to, decimals);
+            }
+            SweepStep::Curve(control, to) => {
+                out.push('Q');
+                point(&mut out, *control, decimals);
+                out.push(' ');
+                point(&mut out, *to, decimals);
+            }
+        }
+    }
+    out.push('Z');
+    out
 }
 
 /// A circle as path data: two half turns.

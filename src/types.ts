@@ -213,6 +213,13 @@ export const DEFAULT_ELEMENT_STYLE: DrawElementStyle = {
 export interface StylePatch extends Partial<DrawElementStyle> {
   fontFamily?: number;
   fontSize?: number;
+  /**
+   * A width or a text size **picked by name** in place of a number: what S, M or L is on
+   * the board. In a scene the same name stands for three times that, in pixels of the
+   * video, and it goes with her from one to the other; a number is that number in both.
+   */
+  strokeWidthKey?: number;
+  fontSizeKey?: number;
   textAlign?: TextAlign;
   /**
    * How a text's letters are drawn: how heavy (100 to 900), the space after each in em
@@ -1081,6 +1088,9 @@ export interface SelectionStyle {
   strokeWidth: number | null;
   /** What that number counts; `null` when the selected things disagree. */
   widthUnit: WidthUnit | null;
+  /** What the name this width goes by is on the board, to press S, M or L by: 2 for M, which
+   *  is 2 on the board and 6 in a scene. */
+  strokeWidthKey: number | null;
   /**
    * Whether the selected freehand strokes are one width or vary, or whether the next one
    * will be. `null` when they disagree, and with no stroke among them.
@@ -1103,6 +1113,9 @@ export interface SelectionStyle {
    */
   isPolygon: boolean | null;
   fontSize: number | null;
+  /** What that number counts, as `widthUnit` says of a width, and its name's on the board. */
+  fontSizeUnit: WidthUnit | null;
+  fontSizeKey: number | null;
   /** The family the texts share — 0 for the system stack a text with none is drawn in. */
   fontFamily: number | null;
   /** How heavy the texts are drawn: their own weight, or their face's. */
@@ -1159,8 +1172,8 @@ export interface SelectionStyle {
 }
 
 /**
- * What the number of the Width row counts: pixels of the video, for what is made in a
- * scene; pixels of the screen, at the zoom it was made at; units of the board.
+ * What the number of the Width row counts, and the Font size row's: pixels of the video, for
+ * what is in a scene; pixels of the screen, at the zoom it was made at; units of the board.
  */
 export type WidthUnit = "video" | "screen" | "board";
 
@@ -1186,6 +1199,7 @@ export const EMPTY_SELECTION_STYLE: SelectionStyle = {
   fillStyle: DEFAULT_ELEMENT_STYLE.fillStyle,
   strokeWidth: DEFAULT_ELEMENT_STYLE.strokeWidth,
   widthUnit: null,
+  strokeWidthKey: DEFAULT_ELEMENT_STYLE.strokeWidth,
   variability: "constant",
   smoothing: 0.5,
   strokeStyle: DEFAULT_ELEMENT_STYLE.strokeStyle,
@@ -1197,6 +1211,8 @@ export const EMPTY_SELECTION_STYLE: SelectionStyle = {
   arrowType: "round",
   isPolygon: null,
   fontSize: 20,
+  fontSizeUnit: null,
+  fontSizeKey: 20,
   fontFamily: 5,
   fontWeight: 400,
   fontWeightMin: 400,

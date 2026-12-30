@@ -417,7 +417,10 @@ pub fn merge_style_patch(
             .clone()
             .or_else(|| base.background_color.clone()),
         fill_style: patch.fill_style.or(base.fill_style),
+        // The next width's number and whether it was picked are the engine's own
+        // (`take_next_width`); what is merged is the number.
         stroke_width: patch.stroke_width.or(base.stroke_width),
+        stroke_width_key: None,
         stroke_style: patch.stroke_style.or(base.stroke_style),
         roughness: patch.roughness.or(base.roughness),
         opacity: patch.opacity.or(base.opacity),
@@ -428,6 +431,7 @@ pub fn merge_style_patch(
         // `apply_style` writes directly — see `engine/selection_style.rs`.
         font_family: None,
         font_size: None,
+        font_size_key: None,
         text_align: None,
         font_weight: None,
         letter_spacing: None,

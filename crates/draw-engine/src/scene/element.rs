@@ -1089,6 +1089,11 @@ pub struct DrawElementStylePatch {
     pub fill_style: Option<FillStyle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke_width: Option<f64>,
+    /// A width **picked by name** in place of a number: what S, M or L is on the board. In a
+    /// scene the same name is [`crate::scene::SCENE_KEY`] times that. Turned into the number
+    /// it is for each thing it reaches (`engine/selection_style.rs`), and never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_width_key: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke_style: Option<StrokeStyle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1121,6 +1126,9 @@ pub struct DrawElementStylePatch {
     pub font_family: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size: Option<f64>,
+    /// A text size picked by name, as `stroke_width_key` is a width.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size_key: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_align: Option<TextAlign>,
     /// How a text's letters are drawn: how heavy, how far apart (in em) and how wide. Any

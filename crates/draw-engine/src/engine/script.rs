@@ -6,7 +6,7 @@
 //! `scene/length.rs`. This is what writes: each a single step of undo, synced and saved
 //! like any edit.
 
-use crate::engine::DrawEngine;
+use crate::engine::{Counted, DrawEngine};
 use crate::scene::script::{
     scene_places, target_ms, within_units, SceneShape, ScriptLine, CAPTION_FONT_SIZE, CAPTION_FOOT,
     CAPTION_WIDTH, MAX_NOTE_UNITS, MAX_SCENE_NAME_CHARS, MAX_SCRIPT_SCENES, SCENE_GAP,
@@ -107,7 +107,7 @@ impl DrawEngine {
                 width: 0.0,
                 height: 0.0,
             },
-            None,
+            Counted::PICTURE,
         );
         // A caption is sized by its scene, not by the size the last text was typed at.
         text.font_size = Some(CAPTION_FONT_SIZE);

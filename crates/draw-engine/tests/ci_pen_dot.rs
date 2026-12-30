@@ -118,17 +118,28 @@ fn it_is_a_dot_at_any_depth() {
     }
 }
 
-/// A pen that had begun a record keeps one pressure for each point.
+/// One press is one reading, however hard: there is nothing for it to vary with, so no
+/// record of it is kept. A pen pressed harder where it stands has said more than one, and
+/// keeps one for each point. Either is a dot as wide as the pen.
 #[test]
-fn a_pressed_tap_keeps_its_pressures_in_step() {
+fn a_dot_keeps_a_record_only_if_the_pen_pressed_harder_where_it_stood() {
     let mut engine = pencil(2.0);
     engine.set_pointer_kind(PointerKind::Pen);
     engine.set_pointer_pressure(0.3);
     tap(&mut engine, 100.0, 100.0);
-    let dot = strokes(&engine).pop().unwrap();
-    // One number all the way tells nothing, and is dropped as it is for any stroke.
-    assert_eq!(dot.pressures, None);
-    assert!(ink_of(&dot).dot(2.0).is_some());
+    engine.begin_pointer(200.0, 100.0, false, false);
+    for harder in [0.6, 0.9] {
+        engine.set_pointer_pressure(harder);
+        engine.move_pointer(200.0, 100.0, false, false);
+    }
+    engine.end_pointer();
+    let dots = strokes(&engine);
+    assert_eq!(dots[0].pressures, None);
+    assert_eq!(dots[1].pressures, Some(vec![0.3, 0.6, 0.9]));
+    assert_eq!(dots[1].points.as_ref().map(Vec::len), Some(3));
+    for dot in &dots {
+        assert!(ink_of(dot).dot(2.0).is_some());
+    }
 }
 
 /// An older board may hold a click that shook: points in one place, which showed as

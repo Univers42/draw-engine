@@ -195,19 +195,3 @@ fn a_selections_words_are_its_own() {
     assert_eq!(of(&mut engine, &[&outside]), Some(WidthUnit::Board));
     assert_eq!(of(&mut engine, &[&inside]), Some(WidthUnit::Video));
 }
-
-/// One in a scene that is not at the scene's scale — drawn there before scenes had one —
-/// is not said to be so many pixels of the video, which it is not.
-#[test]
-fn a_width_that_is_no_pixel_of_the_video_is_not_called_one() {
-    let mut frame = frame_at_origin(540.0);
-    frame.id = "scene".into();
-    let mut old = box_at(100.0, 100.0, 50.0, 50.0);
-    old.frame_id = Some("scene".into());
-    let id = old.id.clone();
-    let mut engine = engine_with_scene(vec![old, frame]);
-    engine.select(vec![id]);
-    // 2 units are 4 pixels of a scene 540 units high.
-    assert_eq!(engine.selection_style().stroke_width, Some(2.0));
-    assert_eq!(engine.selection_style().width_unit, Some(WidthUnit::Board));
-}

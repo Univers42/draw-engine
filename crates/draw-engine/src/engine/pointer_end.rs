@@ -452,6 +452,8 @@ impl DrawEngine {
             // a frame that swept in everything it merely touched would take the
             // neighbouring diagram with it.
             self.refresh_frame_membership();
+            // And it is where she is now: a scene is made to be drawn in.
+            self.now_drawing_in(Some(id.to_string()));
         }
         self.settle_tool();
         self.set_selection(vec![id.to_string()]);
@@ -491,7 +493,8 @@ impl DrawEngine {
         } else {
             let line_height = crate::text::font::family(self.next_font_family)
                 .map_or(crate::render::TEXT_LINE_HEIGHT, |family| family.line_height);
-            let (min_width, min_height) = sticky_min_size(self.next_font_size, line_height);
+            let (min_width, min_height) =
+                sticky_min_size(self.next_font_size_in(self.next_unit()), line_height);
             let mut width = note.width.max(min_width * scale);
             let mut height = note.height.max(min_height * scale);
             if !shift {
@@ -609,8 +612,9 @@ impl DrawEngine {
     }
 
     fn end_freedraw(&mut self, id: &str, start: Point) {
-        // The press that shut a menu, released where it was made: she tapped the board to be
-        // rid of the menu, and a dot there would be one she never drew.
+        // The press that shut a menu, released where it was made, or one the platform took
+        // away before it moved: she tapped the board to be rid of the menu, or rested her
+        // palm on it, and a dot there would be one she never drew.
         if std::mem::take(&mut self.closing_press) {
             let press = crate::camera::world_to_screen(self.camera, start.x, start.y);
             let travelled = self
@@ -637,14 +641,12 @@ impl DrawEngine {
                     }
                 } else if self.get_tool() == DrawTool::Freedraw {
                     // A press that never moved is a dot, and a dot is kept: two points as
-                    // good as in one place, as the oracle writes one (`:11681-11685`), the
-                    // second pressed as the first. The pen's only: a tap with the shape
-                    // recogniser has drawn no shape.
+                    // good as in one place, as the oracle writes one (`:11681-11685`). How hard
+                    // it was pressed is not kept: one reading varies with nothing
+                    // (`settle_pressures`). The pen's only: a tap with the shape recogniser
+                    // has drawn no shape.
                     let [x, y] = points[0];
                     points.push([x + crate::freehand::TAP_STEP * element.unit(), y]);
-                    if let Some(pressures) = element.pressures.as_mut() {
-                        pressures.extend(pressures.last().copied());
-                    }
                 }
                 if points.len() > 1 {
                     let [min_x, min_y, max_x, max_y] = points_bounds(&points);

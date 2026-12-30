@@ -297,6 +297,14 @@ export class DrawEngine {
   }
 
   /**
+   * The host has just put rows over this part of the canvas, in canvas pixels: moves the
+   * view just far enough that what is selected is not under them. Nothing when it is not.
+   */
+  showSelectionBeside(covered: { left: number; top: number; right: number; bottom: number }): void {
+    this.inner.showSelectionBeside(covered.left, covered.top, covered.right, covered.bottom);
+  }
+
+  /**
    * How the last frames were served: redraws, scrolls and reuses of the static layer,
    * then reset. A diagnostic — the layer is either being reused or it is not, and from
    * outside those look identical until something is measured against the wrong guess.
@@ -825,6 +833,14 @@ export class DrawEngine {
     this.inner.setFontSize(size);
   }
 
+  /**
+   * A size picked by name, S to XL: `key` is what the name is on the board, and in a scene
+   * it stands for more (`StylePatch.fontSizeKey`).
+   */
+  setFontSizeKey(key: number): void {
+    this.inner.setFontSizeKey(key);
+  }
+
   getFontSize(): number {
     return this.inner.getFontSize();
   }
@@ -1014,8 +1030,8 @@ export class DrawEngine {
   }
 
   /**
-   * The press just reported also shut a menu or a popover. A stroke drawn with it is a
-   * stroke, but a tap is only the shutting, and leaves no dot.
+   * The press just reported also shut a menu or a popover, or the platform is taking it
+   * away. A stroke drawn with it is a stroke, but it is no tap, and leaves no dot.
    */
   pressOnlyCloses(): void {
     this.inner.pressOnlyCloses();
