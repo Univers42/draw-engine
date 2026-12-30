@@ -514,6 +514,25 @@ fn a_line_is_as_fat_in_a_box_pulled_out_of_shape_as_it_was_in_the_picture() {
     );
 }
 
+/// A fat line round a gentle curve: each turn is slight and the line so wide that its
+/// straight pieces part at the outside, and paper would show in the wedges.
+#[test]
+fn a_fat_line_round_a_curve_leaves_no_notch_in_its_outside() {
+    let ring: Vec<[f64; 3]> = (0..=48)
+        .map(|i| {
+            let turn = f64::from(i) * std::f64::consts::TAU / 48.0;
+            [100.0 + 60.0 * turn.cos(), 100.0 + 60.0 * turn.sin(), 16.0]
+        })
+        .collect();
+    let plan = DrawPlan::of(&lines(200.0, 200.0, &[(&[(BLACK, &ring)], &[])])).unwrap();
+    let whole = uncover(&plan, DrawOrder::Plan, 200.0, 200.0, PLAN_DRAWN_BY);
+    for step in 0..1_440 {
+        let turn = f64::from(step) * std::f64::consts::TAU / 1_440.0;
+        let at = [100.0 + 75.5 * turn.cos(), 100.0 + 75.5 * turn.sin()];
+        assert!(covered(&whole, at), "a notch at {at:?}");
+    }
+}
+
 #[test]
 fn the_order_says_which_thing_and_which_line_comes_first() {
     let plan = DrawPlan::of(&two_objects()).unwrap();
@@ -1258,7 +1277,7 @@ fn a_stroke_longer_than_an_element_may_be_is_thinned_out_its_pressures_with_it()
         .unwrap();
     let stroke = element(&engine, &ids[0]);
     let count = stroke.points.as_ref().unwrap().len();
-    assert!(count <= 1001 && count > 500, "{count}");
+    assert!(count <= 1000 && count > 500, "{count}");
     assert_eq!(stroke.pressures.as_ref().unwrap().len(), count);
     let last = stroke.points.as_ref().unwrap()[count - 1];
     assert!(

@@ -6,6 +6,7 @@ use wasm_bindgen::prelude::*;
 use super::WasmEngine;
 use crate::engine::vectorize::{TraceRings, VectorizeOptions, VectorizeRefusal};
 use crate::scene::draw_plan::TraceLines;
+use crate::scene::svg_shapes::SvgShapes;
 
 /// `{"ids":[…]}`, `{"id":"…"}` or `{"refused":"…"}` — a refusal is an answer the dialog
 /// shows, not an exception.
@@ -23,8 +24,71 @@ fn outcome<T: serde::Serialize>(key: &str, result: Result<T, VectorizeRefusal>) 
     }
 }
 
+/// What an SVG's own shapes come to on the board, for the dialog: `{"lines":…,"areas":…,
+/// "points":…}` and a picture of them, or `undefined` for what is not an `SvgShapes`.
+#[wasm_bindgen(js_name = svgShapesSay)]
+pub fn svg_shapes_say(shapes_json: &str) -> Option<Vec<String>> {
+    let shapes: SvgShapes = serde_json::from_str(shapes_json).ok()?;
+    shapes.aspect()?;
+    Some(vec![
+        serde_json::to_string(&shapes.stats()).ok()?,
+        shapes.preview(),
+    ])
+}
+
 #[wasm_bindgen(js_class = DrawEngine)]
 impl WasmEngine {
+    /// Replaces the SVG image `image_id` with its own shapes — `shapes_json` is an
+    /// `SvgShapes`, as the host read them off the document — as strokes and filled shapes
+    /// of the board's own. `options_json` is a `VectorizeOptions`. Returns `{"ids":[…]}`
+    /// or `{"refused":"…"}`.
+    #[wasm_bindgen(js_name = vectorizeToOwnShapes)]
+    pub fn vectorize_to_own_shapes(
+        &self,
+        image_id: &str,
+        shapes_json: &str,
+        options_json: &str,
+    ) -> String {
+        let read = (
+            serde_json::from_str::<SvgShapes>(shapes_json),
+            serde_json::from_str::<VectorizeOptions>(options_json),
+        );
+        let result = match read {
+            (Ok(shapes), Ok(options)) => {
+                let result = self
+                    .cell
+                    .borrow_mut()
+                    .engine
+                    .vectorize_to_own_shapes(image_id, &shapes, options);
+                self.flush();
+                result
+            }
+            _ => Err(VectorizeRefusal::Malformed),
+        };
+        outcome("ids", result)
+    }
+
+    /// Gives the SVG picture `image_id` its line plan from its own shapes. Returns nothing
+    /// when it was taken, and why not otherwise: as [`Self::set_draw_plan`], and
+    /// `"not-drawn-by-its-shapes"` — read it as pixels are.
+    #[wasm_bindgen(js_name = setDrawPlanOfShapes)]
+    pub fn set_draw_plan_of_shapes(&self, image_id: &str, shapes_json: &str) -> Option<String> {
+        let Ok(shapes) = serde_json::from_str::<SvgShapes>(shapes_json) else {
+            return Some(
+                crate::engine::PlanRefusal::NotDrawnByItsShapes
+                    .as_str()
+                    .into(),
+            );
+        };
+        let result = self
+            .cell
+            .borrow_mut()
+            .engine
+            .set_draw_plan_of_shapes(image_id, &shapes);
+        self.flush();
+        result.err().map(|refusal| refusal.as_str().to_string())
+    }
+
     /// Replaces the image `image_id` with its traced rings — draw-trace's
     /// `TraceSession.rings()`, as three typed arrays — as a group of filled lines.
     /// `options_json` is a `VectorizeOptions`. Returns `{"ids":[…]}` or `{"refused":"…"}`.

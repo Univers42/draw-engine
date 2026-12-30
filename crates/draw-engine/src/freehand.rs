@@ -166,6 +166,10 @@ impl<'a> Ink<'a> {
     }
 }
 
+/// The furthest from its sample a corner's outline goes, in half-widths of the line: a
+/// spike sharper than sixty degrees is cut short.
+const FURTHEST_CORNER: f64 = 2.0;
+
 /// The two sides of a stroke: for each sample that has a direction, a point a radius to
 /// its left and one a radius to its right, and which sample that was.
 ///
@@ -188,6 +192,7 @@ fn sides(
     thinning: f64,
     joined: bool,
     pressures: Option<&[f64]>,
+    turns: &[bool],
 ) -> (Vec<[f64; 2]>, Vec<[f64; 2]>, Vec<usize>) {
     let mut left: Vec<[f64; 2]> = Vec::with_capacity(points.len());
     let mut right: Vec<[f64; 2]> = Vec::with_capacity(points.len());
@@ -220,6 +225,23 @@ fn sides(
                 let speed = (x - previous[0]).hypot(y - previous[1]);
                 radius_at(size, speed, thinning)
             }
+        };
+        // A line that carries its own width is as wide going into a corner as along its
+        // runs: its two sides meet further out than the line is wide, by as much as the
+        // corner is sharp. (One whose width is worked out keeps the outline it always had.)
+        let radius = if pressures.is_some() && turns.get(i) == Some(&true) {
+            let step = |a: [f64; 2], b: [f64; 2]| {
+                let (x, y) = (b[0] - a[0], b[1] - a[1]);
+                let long = x.hypot(y).max(f64::EPSILON);
+                (x / long, y / long)
+            };
+            let (into, out) = (step(previous, [x, y]), step([x, y], next));
+            let half_turn = ((1.0 + into.0 * out.0 + into.1 * out.1) / 2.0)
+                .max(0.0)
+                .sqrt();
+            radius / half_turn.max(1.0 / FURTHEST_CORNER)
+        } else {
+            radius
         };
         let (nx, ny) = (-dy / length * radius, dx / length * radius);
         left.push([x + nx, y + ny]);
@@ -260,7 +282,7 @@ pub fn stroke_outline_corners(
     let turns = corners(points);
     // A loop that turns a corner where it joins: only then are its two ends one corner.
     let joined = points.len() >= 4 && points[0] == points[points.len() - 1] && turns[0];
-    let (mut left, mut right, samples) = sides(points, size, thinning, joined, None);
+    let (mut left, mut right, samples) = sides(points, size, thinning, joined, None, &[]);
     if left.is_empty() {
         return (Vec::new(), Vec::new());
     }
@@ -310,7 +332,7 @@ pub fn stroke_outline_of(ink: Ink<'_>, size: f64, thinning: f64) -> (Vec<[f64; 2
     }
     let turns = corners(points);
     let joined = points.len() >= 4 && points[0] == points[points.len() - 1] && turns[0];
-    let (left, right, samples) = sides(points, size, thinning, joined, Some(pressures));
+    let (left, right, samples) = sides(points, size, thinning, joined, Some(pressures), &turns);
     let (Some(&first), Some(&last)) = (samples.first(), samples.last()) else {
         return (Vec::new(), Vec::new());
     };
@@ -552,7 +574,14 @@ fn outline_cut(
         .collect();
     let pressures = pressed.map(|pressed| whole_pressures(pressed, beyond, lead, trail));
     let turns = corners(&samples);
-    let (left, right, of) = sides(&samples, size, thinning, false, pressures.as_deref());
+    let (left, right, of) = sides(
+        &samples,
+        size,
+        thinning,
+        false,
+        pressures.as_deref(),
+        &corners(&samples),
+    );
     let slot = |sample: usize| of.iter().position(|&at| at == sample);
     // The cut at `at`, in the step from sample `step` to the next.
     let end_at = |step: usize, at: [f64; 2], outward: f64| -> Option<(CutEnd, usize, usize, f64)> {

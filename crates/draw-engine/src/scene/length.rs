@@ -38,6 +38,9 @@ pub enum LengthFrom {
     Words,
     /// Nothing said: the default hold.
     Default,
+    /// What the things in it do (`scene/rig.rs`), which goes on past what the rule comes
+    /// to: the scene waits for it. Never [`LengthSays::source`]'s own answer.
+    Acts,
 }
 
 /// What a frame says about its length, in milliseconds. The drawing is not here: it is

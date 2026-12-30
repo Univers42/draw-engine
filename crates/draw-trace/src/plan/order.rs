@@ -75,10 +75,10 @@ pub(crate) fn order(strokes: &[RawStroke], areas: &[RawArea], w: usize, h: usize
     }
     // Things within a cell or so of each other are one object.
     let cell = (w.max(h) as f32 * 0.012).max(3.0);
-    let (gw, gh) = (
-        (w as f32 / cell) as usize + 2,
-        (h as f32 / cell) as usize + 2,
-    );
+    // Padded by a cell all round, and never without one inside: a picture can be narrower
+    // than a cell.
+    let across = |side: usize| ((side as f32 / cell) as usize).max(1) + 2;
+    let (gw, gh) = (across(w), across(h));
     let mut sets = Sets((0..things).collect());
     let mut first: Vec<usize> = vec![usize::MAX; gw * gh];
     let mut touch = |sets: &mut Sets, thing: usize, x: f32, y: f32| {

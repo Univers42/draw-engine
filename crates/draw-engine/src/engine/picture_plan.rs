@@ -20,7 +20,8 @@ use serde::Serialize;
 use crate::engine::DrawEngine;
 use crate::scene::draw_plan::{DrawOrder, DrawPlan, TraceLines};
 use crate::scene::playback::{scene_cues, EnterKind};
-use crate::scene::{bump_version, DrawElement, DrawElementType};
+use crate::scene::svg_shapes::SvgShapes;
+use crate::scene::{DrawElement, DrawElementType};
 
 /// Why a picture was not given a plan. An answer for the host, which tries again later
 /// or not at all; nothing is shown to anybody.
@@ -28,10 +29,14 @@ use crate::scene::{bump_version, DrawElement, DrawElementType};
 pub enum PlanRefusal {
     /// No live picture by that id.
     NotAPicture,
-    /// Something is being changed or played right now: ask again once it is still.
+    /// The picture is held by someone else, or something is being changed or played right
+    /// now: ask again once it is still.
     Busy,
     /// Not what `draw-trace` produces.
     Malformed,
+    /// An SVG whose own shapes are no way to draw it (`SvgShapes::lines`): read its lines
+    /// off its pixels, as any picture's are.
+    NotDrawnByItsShapes,
 }
 
 impl PlanRefusal {
@@ -41,6 +46,7 @@ impl PlanRefusal {
             Self::NotAPicture => "not-a-picture",
             Self::Busy => "busy",
             Self::Malformed => "malformed",
+            Self::NotDrawnByItsShapes => "not-drawn-by-its-shapes",
         }
     }
 }
@@ -114,7 +120,10 @@ impl DrawEngine {
     /// then scribbled in and not asked about again.
     ///
     /// No step of undo; stamped, saved and sent. Refused while a gesture is under way or
-    /// a scene is being played, because either would see the picture change under it.
+    /// a scene is being played, because either would see the picture change under it — and
+    /// while someone else holds the picture, who may have taken it since
+    /// [`Self::pictures_wanting_plan`] named it: stamped then, the picture as it stands
+    /// here could win over what they are doing to it. It is named again once they let go.
     pub fn set_draw_plan(
         &mut self,
         image_id: &str,
@@ -127,7 +136,7 @@ impl DrawEngine {
         else {
             return Err(PlanRefusal::NotAPicture);
         };
-        if self.scene.has_pending() || self.is_playing() || self.interaction.is_some() {
+        if self.is_mid_change() || self.is_playing() || self.is_held(image_id) {
             return Err(PlanRefusal::Busy);
         }
         let plan = match lines {
@@ -136,13 +145,31 @@ impl DrawEngine {
         };
         let mut planned = image.clone();
         planned.draw_plan = Some(Arc::new(plan));
-        self.scene.put(bump_version(planned, self.now_ms));
-        // Nothing else was pending: what is taken here is this, and it is nobody's step.
-        let _ = self.scene.take_baseline();
-        self.emit_scene_change();
-        self.touch_style();
-        self.request_draw();
+        self.put_as_no_step(planned);
         Ok(())
+    }
+
+    /// [`Self::set_draw_plan`] for an SVG picture, from its own shapes: nothing is traced,
+    /// and it is kept and drawn along as any picture's plan is.
+    /// [`PlanRefusal::NotDrawnByItsShapes`] when they are no way to draw it — or come to
+    /// more than a plan may hold — and then it is to be read as pixels are.
+    pub fn set_draw_plan_of_shapes(
+        &mut self,
+        image_id: &str,
+        shapes: &SvgShapes,
+    ) -> Result<(), PlanRefusal> {
+        // Asked first: a busy board is asked again, and the shapes need not be gone
+        // through until it can take them.
+        if self.picture_of(image_id).is_some()
+            && (self.scene.has_pending() || self.is_playing() || self.interaction.is_some())
+        {
+            return Err(PlanRefusal::Busy);
+        }
+        let lines = shapes.lines().ok_or(PlanRefusal::NotDrawnByItsShapes)?;
+        match self.set_draw_plan(image_id, Some(&lines)) {
+            Err(PlanRefusal::Malformed) => Err(PlanRefusal::NotDrawnByItsShapes),
+            taken => taken,
+        }
     }
 
     /// Sets the order the selected pictures are drawn in along their plans. One step. As

@@ -997,6 +997,27 @@ impl WasmEngine {
         engine.engine.export_svg_of(&scope, &options)
     }
 
+    /// The scene `frame_id` as one SVG file that plays its entrances by itself, with no
+    /// script in it (`export/scene_svg.rs`). `undefined` for what is not a frame.
+    /// `transparent` and `dark_mode` as [`Self::export_svg`] takes them.
+    #[wasm_bindgen(js_name = exportSceneSvg)]
+    pub fn export_scene_svg(
+        &self,
+        frame_id: &str,
+        transparent: Option<bool>,
+        dark_mode: Option<bool>,
+    ) -> Option<String> {
+        let options = crate::export::ExportOptions {
+            background: !transparent.unwrap_or(false),
+            dark_mode: dark_mode.unwrap_or(false),
+            ..Default::default()
+        };
+        self.cell
+            .borrow()
+            .engine
+            .export_scene_svg(frame_id, &options)
+    }
+
     /// The scene in a saved file, loaded — or why it could not be.
     ///
     /// The other door beside `loadScene`, and the one the oracle's `decodePngMetadata`

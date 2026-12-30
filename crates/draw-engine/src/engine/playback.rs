@@ -18,7 +18,7 @@
 //! says what every moving thing is doing at it, and nothing is written anywhere. At rest
 //! nothing moves.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -101,16 +101,17 @@ pub struct EnterFacts {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneFacts {
-    /// How long each stays once it is drawn, **as it is played**: the hold typed, or the
-    /// one the length rule comes to (`scene/length.rs`).
+    /// How long each stays once it is drawn: the hold typed, as it was typed; or with none,
+    /// the one it is **played** with — what the length rule comes to (`scene/length.rs`),
+    /// and longer where an act in it is not done by then ([`DrawEngine::scene_plan`]).
     pub hold: Option<u32>,
     pub transition: Option<SceneTransition>,
     /// Whether what they hold is there at once: a flipbook's cels (`flipbook.rs`).
     pub instant: Option<bool>,
-    /// How long each lasts, its drawing and its hold, in milliseconds.
+    /// How long each lasts as it is played, its drawing and its hold, in milliseconds.
     pub length: Option<u32>,
-    /// Which line of the length rule that is: a typed hold, a voice, its words, or nothing
-    /// said.
+    /// Which line of the length rule that is: a typed hold, a voice, its words, nothing
+    /// said — or an act the scene waits for past all of them.
     pub from: Option<LengthFrom>,
     /// What it would be worked out from with the typed hold let go
     /// ([`DrawEngine::clear_scene_hold`]): a voice or its words. `None` when no hold is
@@ -152,19 +153,11 @@ impl DrawEngine {
             .iter_ordered()
             .filter(|element| !element.is_deleted && is_frame(element))
             .map(|frame| {
-                let cues = scene_cues(self.scene.iter_ordered(), &frame.id);
-                let draw_ms = cues_end(&cues);
-                let arrived: HashMap<&str, f64> =
-                    cues.iter().map(|cue| (cue.id.as_str(), cue.end)).collect();
-                let acted = acts_done_ms(self.scene.iter_ordered(), |id| arrived.get(id).copied());
-                // The one length rule (`scene/length.rs`): a typed hold as it is
-                // stored, else what a voice or the scene's words leave after the
-                // drawing, else the default. And never so short that an act is cut off.
-                let hold = length_says(frame).hold_after(draw_ms);
+                let (draw_ms, hold_ms) = self.played_timing(frame);
                 ScenePlan {
                     frame_id: frame.id.clone(),
                     draw_ms,
-                    hold_ms: acted.map_or(hold, |done| hold.max(done + ACTED_HOLD_MS - draw_ms)),
+                    hold_ms,
                     transition: resolved_transition(frame),
                     voice: crate::scene::voice_plan(frame),
                 }
@@ -172,9 +165,21 @@ impl DrawEngine {
             .collect()
     }
 
-    /// How long the scene `frame_id` takes to draw: when its last child has arrived.
-    pub(super) fn scene_draw_ms(&self, frame_id: &str) -> f64 {
-        cues_end(&scene_cues(self.scene.iter_ordered(), frame_id))
+    /// How long the scene `frame` takes to draw — until its last child has arrived — and
+    /// how long it then stays, **as it is played**: what the player, the exporter and the
+    /// panel are all told.
+    fn played_timing(&self, frame: &DrawElement) -> (f64, f64) {
+        let cues = scene_cues(self.scene.iter_ordered(), &frame.id);
+        let draw_ms = cues_end(&cues);
+        let arrived: HashMap<&str, f64> =
+            cues.iter().map(|cue| (cue.id.as_str(), cue.end)).collect();
+        let acted = acts_done_ms(self.scene.iter_ordered(), |id| arrived.get(id).copied());
+        // The one length rule (`scene/length.rs`): a typed hold as it is stored, else what
+        // a voice or the scene's words leave after the drawing, else the default. And
+        // never so short that an act is cut off.
+        let hold = length_says(frame).hold_after(draw_ms);
+        let hold_ms = acted.map_or(hold, |done| hold.max(done + ACTED_HOLD_MS - draw_ms));
+        (draw_ms, hold_ms)
     }
 
     /// Shows the scene `frame_id` as it looks `t_ms` after it began: what has not begun
@@ -218,13 +223,14 @@ impl DrawEngine {
             // And what was told to leave a scene before this one has left it: a scene
             // that is over is over for all it held, however long each was to stay.
             let earlier: std::collections::HashSet<&str> = order[..at].iter().copied().collect();
+            // A label's own word for it is no word at all: it goes when its shape does
+            // (`scene/playback.rs` › `leaving`).
             let left = |element: &DrawElement| {
-                element.leave.is_some()
-                    || element
-                        .container_id
-                        .as_deref()
-                        .and_then(|shape| self.scene.get(shape))
-                        .is_some_and(|shape| shape.leave.is_some())
+                element
+                    .container_id
+                    .as_deref()
+                    .map_or(Some(element), |shape| self.scene.get(shape))
+                    .is_some_and(|thing| thing.leave.is_some())
             };
             for element in self.scene.iter_ordered().filter(|element| {
                 !element.is_deleted
@@ -442,11 +448,28 @@ impl DrawEngine {
     }
 
     /// What of the selection can enter: everything but the frames, which are the scenes.
-    fn entering_selection(&self) -> Vec<&DrawElement> {
-        self.panel_selection()
-            .into_iter()
-            .filter(|element| !is_frame(element))
-            .collect()
+    ///
+    /// **A label selected on its own is its shape.** It has no entrance, no stay, no motion
+    /// and no act of its own: a show plays its shape's (`scene/playback.rs` ›
+    /// `scene_cues`, `scene/rig.rs`), so a word written on the label was shown in the panel
+    /// and never played.
+    pub(super) fn entering_selection(&self) -> Vec<&DrawElement> {
+        // Told by a set: looked for in the list, a whole board selected cost its square —
+        // 2.5 s a read of 24,000 shapes in a test build — at every change of selection.
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut entering: Vec<&DrawElement> = Vec::new();
+        for element in self.panel_selection() {
+            let element = element
+                .container_id
+                .as_deref()
+                .and_then(|shape| self.scene.get(shape))
+                .filter(|shape| !shape.is_deleted)
+                .unwrap_or(element);
+            if !is_frame(element) && seen.insert(&element.id) {
+                entering.push(element);
+            }
+        }
+        entering
     }
 
     /// How everything in `element`'s scene enters when it does not say: what its frame
@@ -724,15 +747,26 @@ impl DrawEngine {
         if selected.is_empty() || !selected.iter().all(|element| is_frame(element)) {
             return None;
         }
-        // Each scene's drawing and the hold the rule gives it after that, to the
-        // millisecond: what the rows show is what is played.
+        // Each scene's hold and the whole of it, to the millisecond: what the rows show is
+        // what is played. But a hold she typed is shown as she typed it, though an act may
+        // keep the scene longer: her own number is not changed under her.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let timed: Vec<(u32, u32)> = selected
+        let timed: Vec<(u32, u32, LengthFrom)> = selected
             .iter()
             .map(|frame| {
-                let draw_ms = self.scene_draw_ms(&frame.id);
-                let hold_ms = length_says(frame).hold_after(draw_ms);
-                (hold_ms.round() as u32, (draw_ms + hold_ms).round() as u32)
+                let (draw_ms, hold_ms) = self.played_timing(frame);
+                let says = length_says(frame);
+                let shown = says.hold.unwrap_or(hold_ms);
+                let from = if hold_ms > says.hold_after(draw_ms) {
+                    LengthFrom::Acts
+                } else {
+                    says.source()
+                };
+                (
+                    shown.round() as u32,
+                    (draw_ms + hold_ms).round() as u32,
+                    from,
+                )
             })
             .collect();
         let step = shared(selected.iter().map(|frame| {
@@ -743,15 +777,15 @@ impl DrawEngine {
                 .unwrap_or(0)
         }));
         Some(SceneFacts {
-            hold: shared(timed.iter().map(|(hold, _)| *hold)),
+            hold: shared(timed.iter().map(|(hold, ..)| *hold)),
             transition: shared(selected.iter().map(|frame| resolved_transition(frame))),
             instant: shared(
                 selected
                     .iter()
                     .map(|frame| frame.scene.as_ref().is_some_and(|scene| scene.instant())),
             ),
-            length: shared(timed.iter().map(|(_, length)| *length)),
-            from: shared(selected.iter().map(|frame| length_says(frame).source())),
+            length: shared(timed.iter().map(|(_, length, _)| *length)),
+            from: shared(timed.iter().map(|(.., from)| *from)),
             without_hold: shared(selected.iter().map(|frame| {
                 let says = length_says(frame);
                 let under = LengthSays { hold: None, ..says }.source();

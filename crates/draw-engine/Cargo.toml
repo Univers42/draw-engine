@@ -69,6 +69,10 @@ name = "editing"
 harness = false
 
 [[bench]]
+name = "bucket"
+harness = false
+
+[[bench]]
 name = "text"
 harness = false
 

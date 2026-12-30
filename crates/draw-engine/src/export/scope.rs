@@ -104,7 +104,7 @@ fn of_the_whole_scene<'a>(scene: &'a Scene, options: &ExportOptions) -> ExportSc
 /// from the **whole scene** everything whose turned bounds cross the frame's, minus what
 /// belongs to a different frame. The bounds come from the frame element alone — see
 /// [`ExportFrame::of_frame`] — so the frame is in the set: it overlaps itself.
-fn of_the_frame<'a>(
+pub fn of_the_frame<'a>(
     scene: &'a Scene,
     frame: &'a DrawElement,
     options: &ExportOptions,

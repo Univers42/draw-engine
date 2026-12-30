@@ -8,16 +8,17 @@
 //!
 //! It also counts every time a picture's faint box was painted in place of the picture
 //! (`picturePlaceholders` in the debug snapshot): the one thing a played scene and a
-//! picture of the board must never show, and what the budgets are held on.
+//! picture of the board must never show, and what the budgets are held on. Never, but for
+//! a picture the browser cannot read, whose faint box is all there is to paint.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
 use wasm_bindgen::prelude::*;
 
-use super::paint::{begin_picture, picture_state};
+use super::paint::{begin_picture, picture_state, pictures_loading_beside};
 use super::WasmEngine;
-use crate::scene::ready::{pictures_to_start, PictureState, PICTURES_AT_ONCE};
+use crate::scene::ready::{pictures_to_start, PICTURES_AT_ONCE};
 use crate::scene::DrawElement;
 
 thread_local! {
@@ -86,17 +87,19 @@ fn make_ready(now: &[&DrawElement], next: &[&DrawElement], for_board: bool) -> b
         kept.extend(wanted.iter().map(|one| one.id.clone()));
     });
     KEPT_FOR_BOARD.with(|board| board.set(for_board));
-    for one in pictures_to_start(&wanted, picture_state, PICTURES_AT_ONCE) {
+    // The ones begun for a scene asked for before, or by the painter, are still being
+    // decoded whoever wants them now.
+    let elsewhere = KEPT.with(|kept| pictures_loading_beside(&kept.borrow()));
+    for one in pictures_to_start(&wanted, picture_state, elsewhere, PICTURES_AT_ONCE) {
         begin_picture(one);
     }
-    now.iter()
-        .all(|one| picture_state(one) == PictureState::Ready)
+    now.iter().all(|one| picture_state(one).is_settled())
 }
 
 #[wasm_bindgen(js_class = DrawEngine)]
 impl WasmEngine {
     /// Whether the scene `frame_id` can be shown whole: every picture on show in it is
-    /// decoded. A poll: each call begins the decoding of a few more — this scene's first,
+    /// decoded, or is one the browser cannot read. A poll: each call begins the decoding of a few more — this scene's first,
     /// then those of the scene after it on the path — and keeps them until the show is
     /// over (`clearPlayback`) or another scene is asked for. True for a scene with no
     /// pictures, and for a frame that is not there. Writes nothing.
@@ -111,7 +114,7 @@ impl WasmEngine {
     }
 
     /// Whether a picture of the whole board can be painted whole: every picture on it is
-    /// decoded. A poll, as `sceneReady` is, for the gallery's small picture: a few more
+    /// decoded, or is one the browser cannot read. A poll, as `sceneReady` is, for the gallery's small picture: a few more
     /// are begun at each call, and they are kept until `exportThumbnail` has painted them.
     #[wasm_bindgen(js_name = picturesReady)]
     pub fn pictures_ready(&self) -> bool {

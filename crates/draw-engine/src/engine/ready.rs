@@ -27,4 +27,11 @@ impl DrawEngine {
     pub fn scene_revision(&self) -> u64 {
         self.scene.revision()
     }
+
+    /// How many times a font's arrival has changed what texts are painted in. It moves on
+    /// its own: a font that measures as its fallback did changes no element, and so not
+    /// [`Self::scene_revision`].
+    pub fn fonts_epoch(&self) -> u64 {
+        self.fonts_epoch
+    }
 }

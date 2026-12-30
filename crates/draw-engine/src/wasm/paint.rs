@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use draw_rough::ops::{Op, OpSetKind};
-use draw_rough::{generator, Drawable, FillStyle as RoughFill, Options as RoughOptions};
+use draw_rough::{Drawable, Options as RoughOptions};
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{CanvasRenderingContext2d, Path2d};
 
@@ -9,11 +9,13 @@ use crate::engine::{PaintView, Painter};
 use crate::freehand::{Beyond, Ink, Pressed};
 use crate::interaction::Axis;
 use crate::render::arrowheads::{
-    arrowhead_shapes, curve_path_ops, ArrowheadPrimitive, FillRole, Position,
+    arrowhead_dotted_dash, arrowhead_drawable, arrowhead_shapes, curve_path_ops,
+    ArrowheadPrimitive, FillRole, Position,
 };
 use crate::render::cache::{shape_fingerprint, ShapeCache};
 use crate::render::default_arrowhead;
 use crate::render::opts::{dash_array, generate_rough_options};
+use crate::render::path_data::uncovered_clips;
 use crate::render::reveal::{
     brush_sweeps, ease_out, fill_box, laying_in, outline_progress, partial_lines, partial_outline,
     partial_points, partial_pressures, partial_text, picture_uncovered, placed, pop_scale,
@@ -23,6 +25,7 @@ use crate::render::scroll::{chrome_digest, layer_key, LayerKey};
 use crate::scene::element::StrokeStyle;
 use crate::scene::motion::{element_matrix, mul};
 use crate::scene::playback::{EnterKind, Reveal};
+use crate::scene::ready::PictureState;
 use crate::scene::{DrawElement, DrawElementType};
 use crate::selection::{selection_corners_padded, selection_handles, HandleKind};
 
@@ -40,8 +43,7 @@ thread_local! {
     /// any moment is correct, just slower.
     static SHAPES: std::cell::RefCell<ShapeCache> = std::cell::RefCell::new(ShapeCache::new());
 
-    /// Decoded images, by the id of the element that shows them, each with the length
-    /// of the `data:` URL it was decoded from.
+    /// Decoded images, by the id of the element that shows them.
     ///
     /// Decoding happens once and is reused for every frame afterwards. Without this the
     /// painter would hand the canvas a fresh `HTMLImageElement` sixty times a second and
@@ -51,8 +53,51 @@ thread_local! {
     /// image in every frame that painted it, which is every frame while anything near it
     /// moves. An element's picture does not change once it has one; the length is there
     /// to notice if it ever did.
-    static IMAGES: std::cell::RefCell<HashMap<String, (usize, web_sys::HtmlImageElement)>> =
+    static IMAGES: std::cell::RefCell<HashMap<String, Picture>> =
         std::cell::RefCell::new(HashMap::new());
+}
+
+/// A picture handed to the browser.
+struct Picture {
+    /// The length of the `data:` URL it was made from.
+    len: usize,
+    image: web_sys::HtmlImageElement,
+    /// Whether the browser gave it up. `complete` does not say: it is true of a picture
+    /// that could not be read as well, and such a one paints nothing. Nor is it read off
+    /// `naturalWidth`, which a browser may leave at 0 for a sound SVG that says no size.
+    broken: std::rc::Rc<std::cell::Cell<bool>>,
+    /// What the browser calls when the picture is there, and when it is given up. Owned
+    /// here, and not handed to JavaScript as `Closure::once_into_js` does: such a closure
+    /// holds itself until it is called, and of these two only ever one is — so every
+    /// picture decoded left the other behind for the life of the page, its function and
+    /// its place in the reference table with it.
+    _heard: [wasm_bindgen::closure::Closure<dyn FnMut()>; 2],
+}
+
+impl Drop for Picture {
+    /// Its handlers go with it, so the image must not call them: one let go of while it was
+    /// still decoding has nobody waiting for it.
+    fn drop(&mut self) {
+        self.image.set_onload(None);
+        self.image.set_onerror(None);
+    }
+}
+
+impl Picture {
+    fn state(&self) -> PictureState {
+        if self.broken.get() {
+            PictureState::Broken
+        } else if self.image.complete() {
+            PictureState::Ready
+        } else {
+            PictureState::Loading
+        }
+    }
+
+    /// The picture, when it is there to be painted.
+    fn ready(&self) -> Option<web_sys::HtmlImageElement> {
+        (self.state() == PictureState::Ready).then(|| self.image.clone())
+    }
 }
 
 /// The decoded picture of an image element, if it is ready yet.
@@ -67,6 +112,8 @@ thread_local! {
 /// which a decode does not change, so the "repaint" was served from the layer painted
 /// *before* the image existed and the placeholder stayed on screen until something
 /// unrelated edited the scene. Loading a board full of images showed only empty boxes.
+///
+/// A picture the browser gives up is never ready, and keeps its faint box.
 fn decoded_image(element: &DrawElement) -> Option<web_sys::HtmlImageElement> {
     IMAGES.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -74,12 +121,10 @@ fn decoded_image(element: &DrawElement) -> Option<web_sys::HtmlImageElement> {
         let Some(data_url) = element.data_url.as_deref() else {
             // A peer's gesture, sent without the picture it cannot change: the one
             // already decoded for this element.
-            return cached.and_then(|(_, image)| image.complete().then(|| image.clone()));
+            return cached.and_then(Picture::ready);
         };
-        if let Some((len, image)) = cached {
-            if *len == data_url.len() {
-                return image.complete().then(|| image.clone());
-            }
+        if let Some(cached) = cached.filter(|cached| cached.len == data_url.len()) {
+            return cached.ready();
         }
         let Ok(image) = web_sys::HtmlImageElement::new() else {
             return None;
@@ -87,35 +132,57 @@ fn decoded_image(element: &DrawElement) -> Option<web_sys::HtmlImageElement> {
         // Only a picture whose faint box somebody has seen changes what is on screen by
         // arriving: one got ready ahead of its scene (`pictures.rs`) repaints nothing.
         let id = element.id.clone();
-        let on_load = wasm_bindgen::closure::Closure::once_into_js(move || {
+        let on_load = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
             if super::pictures::arrived(&id) {
                 invalidate_layer();
                 super::request_repaint();
             }
         });
-        image.set_onload(Some(on_load.unchecked_ref()));
+        image.set_onload(Some(on_load.as_ref().unchecked_ref()));
+        let broken = std::rc::Rc::new(std::cell::Cell::new(false));
+        let gives_up = broken.clone();
+        let on_error = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
+            gives_up.set(true);
+            // It may have been painted between being done with and being given up, as
+            // nothing: its faint box is still to come.
+            invalidate_layer();
+            super::request_repaint();
+        });
+        image.set_onerror(Some(on_error.as_ref().unchecked_ref()));
         image.set_src(data_url);
-        let ready = image.complete();
-        cache.insert(element.id.clone(), (data_url.len(), image.clone()));
-        ready.then_some(image)
+        let picture = Picture {
+            len: data_url.len(),
+            image,
+            broken,
+            _heard: [on_load, on_error],
+        };
+        let ready = picture.ready();
+        cache.insert(element.id.clone(), picture);
+        ready
     })
 }
 
 /// Where an element's picture is on its way to being painted. Begins nothing.
 pub(super) fn picture_state(element: &DrawElement) -> crate::scene::ready::PictureState {
-    use crate::scene::ready::PictureState;
     IMAGES.with(
         |cache| match (cache.borrow().get(&element.id), element.data_url.as_deref()) {
-            (Some((len, image)), Some(url)) if *len == url.len() => {
-                if image.complete() {
-                    PictureState::Ready
-                } else {
-                    PictureState::Loading
-                }
-            }
+            (Some(picture), Some(url)) if picture.len == url.len() => picture.state(),
             _ => PictureState::Missing,
         },
     )
+}
+
+/// How many pictures the browser is still decoding, those of the elements `wanted` left out.
+pub(super) fn pictures_loading_beside(wanted: &std::collections::HashSet<String>) -> usize {
+    IMAGES.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .filter(|(id, picture)| {
+                picture.state() == PictureState::Loading && !wanted.contains(id.as_str())
+            })
+            .count()
+    })
 }
 
 /// Hands an element's picture to the browser to decode, if it has not been.
@@ -146,7 +213,8 @@ fn evict_images(live: &[&DrawElement]) {
     });
 }
 
-/// Draws an image element, or a placeholder while it is still decoding.
+/// Draws an image element, or a placeholder while it is still decoding — and for good when
+/// the browser cannot read it.
 ///
 /// The placeholder is the element's own box, faint: it shows that something is arriving
 /// and where it will land, so the board does not appear to have swallowed the file.
@@ -168,13 +236,13 @@ fn paint_image(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawEle
 
     with_element_transform(ctx, view, element, || match decoded {
         Some(image) => {
-            let whole = || {
+            let whole = |ctx: &CanvasRenderingContext2d| {
                 let _ =
                     ctx.draw_image_with_html_image_element_and_dw_and_dh(&image, 0.0, 0.0, w, h);
             };
             match &drawing {
-                Some(uncovered) => paint_uncovered(ctx, uncovered, whole),
-                None => whole(),
+                Some(uncovered) => paint_uncovered(ctx, uncovered, (w, h), whole),
+                None => whole(ctx),
             }
         }
         None => {
@@ -190,94 +258,120 @@ fn paint_image(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawEle
     });
 }
 
-/// Writes a closed straight-sided outline into a path string.
-fn outline_data(data: &mut String, corners: &[[f64; 2]]) {
-    use std::fmt::Write;
-    for (index, corner) in corners.iter().enumerate() {
-        let _ = write!(
-            data,
-            "{}{:.2} {:.2}",
-            if index == 0 { "M" } else { "L" },
-            corner[0],
-            corner[1]
-        );
-    }
-    if !corners.is_empty() {
-        data.push('Z');
-    }
-}
-
-/// The fat lines and the areas of `uncovered` as one path string: every piece closed and
-/// wound clockwise, as `Uncovered` hands them over, so the canvas's non-zero rule reads
-/// them as one region.
-fn uncovered_data(uncovered: &Uncovered) -> String {
-    use std::fmt::Write;
-    let mut data = String::with_capacity(64 * (uncovered.quads.len() + uncovered.discs.len()));
-    for quad in &uncovered.quads {
-        outline_data(&mut data, quad);
-    }
-    for &[x, y, r] in &uncovered.discs {
-        // Two half turns, clockwise: an arc cannot be a whole turn.
-        let _ = write!(
-            data,
-            "M{:.2} {y:.2}A{r:.2} {r:.2} 0 1 1 {:.2} {y:.2}A{r:.2} {r:.2} 0 1 1 {:.2} {y:.2}Z",
-            x + r,
-            x - r,
-            x + r
-        );
-    }
-    for area in &uncovered.areas {
-        outline_data(&mut data, area);
-    }
-    data
-}
-
-/// Paints a picture that is being drawn in: `whole` paints all of it, and it is seen
-/// where `uncovered` says — at full strength under the fat lines laid so far and in the
-/// areas brushed in, and, at the very end, coming up everywhere else.
-///
-/// The area being brushed in is the picture where its outline **and** the marker's bands
-/// both are. That is not a region a path can say, but it is what two clips leave: the
-/// lines with the outline, then the lines with the bands — what is in both is the lines,
-/// and the outline where the marker has been. So the picture is painted once, and a
-/// see-through picture is not painted twice where two regions overlap.
-fn paint_uncovered(ctx: &CanvasRenderingContext2d, uncovered: &Uncovered, whole: impl Fn()) {
-    let alpha = ctx.global_alpha();
+/// Paints a picture `w` by `h` that is being drawn in: `whole` paints all of it, and it is
+/// seen where `uncovered` says — at full strength under the fat lines laid so far and in
+/// the areas brushed in, and, at the very end, coming up everywhere else.
+fn paint_uncovered(
+    ctx: &CanvasRenderingContext2d,
+    uncovered: &Uncovered,
+    (w, h): (f64, f64),
+    whole: impl Fn(&CanvasRenderingContext2d),
+) {
+    let matrix = ELEMENT_MATRIX.with(std::cell::Cell::get);
+    let [a, b, c, d, ..] = matrix;
+    let clips: Vec<Path2d> = uncovered_clips(uncovered, a.hypot(b).max(c.hypot(d)))
+        .iter()
+        .filter_map(|data| Path2d::new_with_path_string(data).ok())
+        .collect();
+    let drawn = |ctx: &CanvasRenderingContext2d| {
+        if clips.is_empty() {
+            return;
+        }
+        ctx.save();
+        for clip in &clips {
+            ctx.clip_with_path_2d(clip);
+        }
+        whole(ctx);
+        ctx.restore();
+    };
     if uncovered.rest > 0.0 {
-        // What the plan missed. Under what is already uncovered it is painted twice —
-        // which shows only in the see-through pixels of a picture that has them, for the
-        // tenth of the entrance this lasts.
-        ctx.set_global_alpha(alpha * uncovered.rest);
-        whole();
-        ctx.set_global_alpha(alpha);
+        paint_coming_up(ctx, matrix, (w, h), uncovered.rest, &whole, &drawn);
+    } else {
+        drawn(ctx);
     }
-    let lines = uncovered_data(uncovered);
-    if lines.is_empty() && uncovered.brushing.is_none() {
+}
+
+thread_local! {
+    /// The canvas a picture's last tenth is put together on, kept from one frame to the
+    /// next and let go when the show is over ([`forget_coming_up`]).
+    static COMING_UP: std::cell::RefCell<
+        Option<(web_sys::HtmlCanvasElement, CanvasRenderingContext2d)>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
+/// Lets go of the canvas [`paint_coming_up`] keeps.
+pub(super) fn forget_coming_up() {
+    COMING_UP.with(|kept| kept.borrow_mut().take());
+}
+
+/// Paints a picture of which `drawn` is there and the rest is coming up, `rest` of the way.
+///
+/// Put together on a canvas of its own, as large as what is seen of the picture, and laid
+/// on the board in one go. `rest` of the whole and then `1 - rest` of what is drawn,
+/// **added** — which is all of it where it is drawn, soft edges and all, and `rest` of it
+/// where it is not. Painted one over the other on the board itself, a picture that lets
+/// anything through — its own pixels, or an element at half strength — was darker where it
+/// was drawn already, until the entrance ended and it dropped back.
+fn paint_coming_up(
+    ctx: &CanvasRenderingContext2d,
+    matrix: [f64; 6],
+    (w, h): (f64, f64),
+    rest: f64,
+    whole: &impl Fn(&CanvasRenderingContext2d),
+    drawn: &impl Fn(&CanvasRenderingContext2d),
+) {
+    let Some(board) = ctx.canvas() else {
+        return;
+    };
+    // The pixels of the board its box can reach.
+    let corners = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]
+        .map(|corner| crate::render::deep::through(matrix, corner));
+    let span = |axis: usize, most: u32| {
+        let along = corners.map(|corner| corner[axis]);
+        let from = along.iter().copied().fold(f64::INFINITY, f64::min);
+        let to = along.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let most = f64::from(most);
+        (from.floor().clamp(0.0, most), to.ceil().clamp(0.0, most))
+    };
+    let ((left, right), (top, bottom)) = (span(0, board.width()), span(1, board.height()));
+    let (width, height) = (right - left, bottom - top);
+    if !(width > 0.0 && height > 0.0) {
         return;
     }
-    ctx.save();
-    match &uncovered.brushing {
-        None => {
-            if let Ok(path) = Path2d::new_with_path_string(&lines) {
-                ctx.clip_with_path_2d(&path);
-            }
+    COMING_UP.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let need = (width as u32, height as u32);
+        let held = kept
+            .as_ref()
+            .map_or((0, 0), |(canvas, _)| (canvas.width(), canvas.height()));
+        if held.0 < need.0 || held.1 < need.1 {
+            *kept = make_layer(held.0.max(need.0), held.1.max(need.1));
         }
-        Some(brushing) => {
-            let mut with_outline = lines.clone();
-            outline_data(&mut with_outline, &brushing.outline);
-            let mut with_bands = lines;
-            for band in &brushing.bands {
-                outline_data(&mut with_bands, band);
-            }
-            for data in [with_outline, with_bands] {
-                if let Ok(path) = Path2d::new_with_path_string(&data) {
-                    ctx.clip_with_path_2d(&path);
-                }
-            }
-        }
-    }
-    whole();
-    ctx.restore();
+        let Some((canvas, layer)) = kept.as_ref() else {
+            // No canvas to be had: what is drawn is there, and the rest comes at the end.
+            drawn(ctx);
+            return;
+        };
+        layer.save();
+        layer.clear_rect(0.0, 0.0, width, height);
+        let [a, b, c, d, e, f] = matrix;
+        let _ = layer.set_transform(a, b, c, d, e - left, f - top);
+        layer.set_global_alpha(rest);
+        whole(layer);
+        let _ = layer.set_global_composite_operation("lighter");
+        layer.set_global_alpha(1.0 - rest);
+        drawn(layer);
+        layer.restore();
+
+        // At the strength the element is painted at, which the context still has.
+        ctx.save();
+        let _ = ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+        let _ = ctx.draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
+            canvas, 0.0, 0.0, width, height, left, top, width, height,
+        );
+        ctx.restore();
+    });
 }
 
 thread_local! {
@@ -1784,6 +1878,30 @@ fn paint_onion(
     ERASE_FADE.with(|fade| fade.set(1.0));
 }
 
+/// The paper a picture is painted on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sheet {
+    /// Painted here, under everything.
+    Painted,
+    /// Not painted here, but the picture is laid over a sheet that is: a run of a
+    /// thumbnail (`thumbnail.rs`). Its ink is the ink of that sheet.
+    Beneath,
+    /// None at all, now or later: an export that asked for no background, whose colours
+    /// are the stored ones.
+    None,
+}
+
+impl Sheet {
+    /// The sheet of an export whose options say `background`.
+    pub(crate) fn of(background: bool) -> Self {
+        if background {
+            Self::Painted
+        } else {
+            Self::None
+        }
+    }
+}
+
 /// Draws the static scene — background, grid, elements, frame names — into `ctx`.
 ///
 /// `only` limits it to the strips that have just come into view — elements outside them
@@ -1792,7 +1910,7 @@ fn paint_onion(
 /// picture that the frame after the motion replaces: see the note on
 /// `LayerPlan::Scroll` in `paint` for why the persistent layer is never patched this way.
 ///
-/// `background` is the paper. It is on everywhere the picture is shown and off only for an
+/// `sheet` is the paper. It is painted everywhere the picture is shown and off only for an
 /// export that asked for none (`crate::wasm::export`), which leaves the fresh canvas as
 /// transparent as it already was rather than filling it with something. An export is one
 /// whole-scene pass with `only` empty: the layers above exist to keep a moving camera cheap
@@ -1801,12 +1919,12 @@ pub(crate) fn paint_static(
     ctx: &CanvasRenderingContext2d,
     view: &PaintView,
     only: Option<&[crate::scene::geometry::Rect]>,
-    background: bool,
+    sheet: Sheet,
 ) {
     let dpr = view.dpr;
     // Here as well as at the top of a frame: an export paints through this function
     // without a frame, and may come before the first frame after `setTheme`.
-    follow_ink(&view.theme, background);
+    follow_ink(&view.theme, sheet != Sheet::None);
     // A fresh context has none of the state the cache believes it set.
     STATE.with(|s| s.borrow_mut().reset());
     FONT.with(|f| *f.borrow_mut() = None);
@@ -1831,7 +1949,7 @@ pub(crate) fn paint_static(
 
     let _ = ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
     ctx.clear_rect(0.0, 0.0, view.width, view.height);
-    if background {
+    if sheet == Sheet::Painted {
         set_fill(ctx, &view.theme.background);
         ctx.fill_rect(0.0, 0.0, view.width, view.height);
     }
@@ -1955,7 +2073,7 @@ impl Painter for CanvasPainter<'_> {
                                 ..view.clone()
                             };
                             count_plan(1, 0, 0);
-                            paint_static(&layers.front_ctx, &ahead_view, None, true);
+                            paint_static(&layers.front_ctx, &ahead_view, None, Sheet::Painted);
                             layers.base = Some((whole_picture(&ahead_view), chrome_digest(view)));
                             layers.painted = Some((
                                 LayerKey {
@@ -1987,7 +2105,7 @@ impl Painter for CanvasPainter<'_> {
                         // Then what the picture does not reach, painted for real.
                         let exposed = blit.exposed(w, h);
                         if !exposed.is_empty() {
-                            paint_static(ctx, view, Some(&exposed), true);
+                            paint_static(ctx, view, Some(&exposed), Sheet::Painted);
                         }
                         layers.overlay_drawn = true;
                         return Some(repainted);
@@ -2023,7 +2141,7 @@ impl Painter for CanvasPainter<'_> {
                 }
                 LayerPlan::Redraw => {
                     count_plan(1, 0, 0);
-                    paint_static(&layers.front_ctx, view, None, true);
+                    paint_static(&layers.front_ctx, view, None, Sheet::Painted);
                     layers.base = Some((whole_picture(view), digest));
                     true
                 }
@@ -2044,7 +2162,7 @@ impl Painter for CanvasPainter<'_> {
                 // frames where nothing changed at all — is untouched by this.
                 LayerPlan::Scroll { .. } => {
                     count_plan(1, 0, 0);
-                    paint_static(&layers.front_ctx, view, None, true);
+                    paint_static(&layers.front_ctx, view, None, Sheet::Painted);
                     layers.base = Some((whole_picture(view), digest));
                     true
                 }
@@ -2068,7 +2186,7 @@ impl Painter for CanvasPainter<'_> {
         let drew_everything = match drew_everything {
             Some(full) => full,
             None => {
-                paint_static(ctx, view, None, true);
+                paint_static(ctx, view, None, Sheet::Painted);
                 true
             }
         };
@@ -2518,40 +2636,6 @@ fn paint_linear(
     });
 }
 
-/// `getDashArrayDotted(element.strokeWidth - 1)` then `[dash[0], dash[1] - 1]`
-/// (`packages/element/src/shape.ts@1118751f:332-335`): `[1.5, 6 + (strokeWidth - 1)] - 1`
-/// on the gap, i.e. `[1.5, 4 + strokeWidth]` — a denser dotted pattern than the body's
-/// own, so a dotted arrow's cap still reads as a mark rather than one more gap.
-fn arrowhead_dotted_dash(stroke_width: f64) -> [f64; 2] {
-    [1.5, 4.0 + stroke_width]
-}
-
-/// One rough-generated primitive's own options, `{...options, ...}` in the oracle
-/// (`shape.ts@1118751f:326-343,345-369,404-478`): the element's own rough options with
-/// roughness reclamped and, for a filled shape, `filled`/`fillStyle` turned on. Dash is
-/// deliberately not carried here — [`draw_rough::Options`] has no colour or dash field at
-/// all (this crate resolves both at paint time), so it is applied where each primitive is
-/// drawn, in `paint_arrowheads`.
-fn arrowhead_options(base: &RoughOptions, primitive: &ArrowheadPrimitive) -> RoughOptions {
-    let mut o = *base;
-    match primitive {
-        ArrowheadPrimitive::Line(_) => {
-            o.roughness = base.roughness.min(1.0);
-        }
-        ArrowheadPrimitive::Polygon(..) => {
-            o.roughness = base.roughness.min(1.0);
-            o.filled = true;
-            o.fill_style = RoughFill::Solid;
-        }
-        ArrowheadPrimitive::Circle { .. } => {
-            o.roughness = base.roughness.min(0.5);
-            o.filled = true;
-            o.fill_style = RoughFill::Solid;
-        }
-    }
-    o
-}
-
 /// Draws one arrowhead primitive: a rough shape generated fresh (see the seeding note on
 /// [`crate::render::arrowheads`]), then painted through the same `Op` → `Path2d` step the
 /// body uses ([`build_paths`]), so a `path` set is stroked and a `fillPath` filled —
@@ -2565,16 +2649,7 @@ fn paint_arrowhead_primitive(
     primitive: &ArrowheadPrimitive,
     background: &str,
 ) {
-    let o = arrowhead_options(base, primitive);
-    let drawable = match primitive {
-        ArrowheadPrimitive::Line([[x1, y1], [x2, y2]]) => generator::line(*x1, *y1, *x2, *y2, o),
-        ArrowheadPrimitive::Polygon(points, _) => generator::polygon(points, o),
-        ArrowheadPrimitive::Circle {
-            center: [cx, cy],
-            diameter,
-            ..
-        } => generator::ellipse(*cx, *cy, *diameter, *diameter, o),
-    };
+    let drawable = arrowhead_drawable(base, primitive);
 
     for (kind, path) in build_paths(&drawable) {
         match kind {

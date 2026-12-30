@@ -48,7 +48,7 @@ pub use export::{
     restore, scene_payload, scene_to_json, scene_to_svg, thumbnail_options, thumbnail_scale,
     ClipboardCopy, ClipboardFormat, ClipboardHost, ClipboardRefusal, ExportFrame, ExportOptions,
     ExportPalette, ExportScopeKind, OsidrawFile, PngError, Restore, RestoreRefusal, ShippedFace,
-    DEFAULT_EXPORT_PADDING, SCENE_FORMAT, SCENE_PAYLOAD_VERSION, SHIPPED_FONT_FACES,
+    ThumbnailOf, DEFAULT_EXPORT_PADDING, SCENE_FORMAT, SCENE_PAYLOAD_VERSION, SHIPPED_FONT_FACES,
     THUMBNAIL_MAX_SIDE,
 };
 pub use freehand::points_bounds;
@@ -114,7 +114,8 @@ pub use scene::{
     polygon_includes_point_non_zero, polygon_signed_area, renders_opaque_fill,
     segment_intersection_point, BucketFill, BucketFillFailure, BucketFillInsertion,
     BucketFillOptions, Placement, BUCKET_FILL_COVER_MARGIN, BUCKET_FILL_GAP_TOLERANCE,
-    BUCKET_FILL_REGION_MATCH_TOLERANCE, LINE_CONFIRM_THRESHOLD,
+    BUCKET_FILL_REGION_MATCH_TOLERANCE, BUCKET_FILL_WIDE_GAP, BUCKET_FILL_WIDE_GAP_LIMIT,
+    BUCKET_FILL_WIDE_GAP_ON_SCREEN, LINE_CONFIRM_THRESHOLD,
 };
 pub use scene::{
     cues_end, resolved_hold_ms, resolved_transition, reveal_at, scene_cues, scene_order, Cue,

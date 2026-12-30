@@ -173,6 +173,21 @@ fn stair_end(image: &[u8], pw: usize, at: usize) -> bool {
     })
 }
 
+/// Whether the pixel `at` is the top left one of four in a square with nothing round them.
+///
+/// Zhang and Suen's rule takes all four in one pass — each is on the edge, and none is an
+/// end — so the mark was gone, where one three pixels square is left as a dot. This one
+/// of the four is kept, and is the dot.
+fn square_alone(image: &[u8], pw: usize, at: usize) -> bool {
+    // Each one's neighbours are the other three, and no more (`ring`: north first, then
+    // clockwise).
+    image[at + pw + 1] != 0
+        && ring(image, pw, at) == 0b0001_1100
+        && ring(image, pw, at + 1) == 0b0111_0000
+        && ring(image, pw, at + pw) == 0b0000_0111
+        && ring(image, pw, at + pw + 1) == 0b1100_0001
+}
+
 /// `mask` thinned to lines one pixel wide, each along the middle of its mark, no mark cut
 /// in two and none shortened to nothing.
 pub(crate) fn thin(mask: &[u8], w: usize, h: usize) -> Vec<u8> {
@@ -196,7 +211,10 @@ pub(crate) fn thin(mask: &[u8], w: usize, h: usize) -> Vec<u8> {
         for pass in &table {
             going.clear();
             going.extend(live.iter().filter(|&&at| {
-                pass[ring(&image, pw, at as usize)] && !stair_end(&image, pw, at as usize)
+                let at = at as usize;
+                pass[ring(&image, pw, at)]
+                    && !stair_end(&image, pw, at)
+                    && !square_alone(&image, pw, at)
             }));
             if !going.is_empty() {
                 changed = true;
@@ -290,6 +308,41 @@ mod tests {
         }
         let dot = mask_of(9, 9, |x, y| (3..6).contains(&x) && (3..6).contains(&y));
         assert_eq!(thin(&dot, 9, 9).iter().filter(|&&v| v != 0).count(), 1);
+    }
+
+    #[test]
+    fn no_mark_is_thinned_to_nothing_and_none_is_cut_in_two() {
+        // Every mark there is that fits in four pixels by four, all on one sheet.
+        const SIDE: usize = 256;
+        const CELL: usize = 6;
+        let w = SIDE * CELL;
+        let corner = |bits: usize| (bits / SIDE * w + bits % SIDE) * CELL;
+        let places = |bits: usize| (0..16).map(move |k| corner(bits) + k / 4 * w + k % 4);
+        let mut sheet = vec![0u8; w * w];
+        for bits in 0..SIDE * SIDE {
+            for (k, at) in places(bits).enumerate() {
+                sheet[at] = (bits >> k & 1) as u8;
+            }
+        }
+        let thinned = thin(&sheet, w, w);
+        let marks = |image: &[u8], bits: usize| {
+            let mut own: Vec<u8> = places(bits).map(|at| image[at]).collect();
+            let mut count = 0;
+            flood(&mut own, 4, 4, true, |_| {
+                count += 1;
+                Flood::Keep
+            });
+            count
+        };
+        let wrong: Vec<usize> = (0..SIDE * SIDE)
+            .filter(|&bits| marks(&sheet, bits) != marks(&thinned, bits))
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "{} of them, the first {:016b}",
+            wrong.len(),
+            wrong[0]
+        );
     }
 
     #[test]

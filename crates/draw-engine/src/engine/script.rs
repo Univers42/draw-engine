@@ -43,17 +43,22 @@ impl DrawEngine {
         // Under everything there is, from its left edge: nothing new lies on anything.
         let (left, top) = scene_bounds(self.scene.iter_ordered())
             .map_or((0.0, 0.0), |all| (all.min_x, all.max_y + SCENE_GAP));
-        // After every scene the path has placed. With no path, array order is the order
-        // (`scene/playback.rs` › `scene_order`) and the new frames are simply last.
-        let mut step = self
+        // After every scene there is. When the path has placed them all, the next steps of
+        // it. When it has placed none, or only some, the frames nobody placed are played
+        // last and in array order (`scene/playback.rs` › `scene_order`): the new ones,
+        // unplaced too, are then simply last, where a step would put them before those.
+        let steps: Option<Vec<u32>> = self
             .scene
             .iter_ordered()
             .filter(|element| !element.is_deleted && is_frame(element))
-            .filter_map(|frame| frame.path_step)
-            .max()
-            .map(|last| last + 1);
+            .map(|frame| frame.path_step)
+            .collect();
+        let mut step = steps
+            .and_then(|steps| steps.into_iter().max())
+            .and_then(|last| last.checked_add(1));
 
         let mut made: Vec<String> = Vec::with_capacity(lines.len());
+        let mut captions: Vec<String> = Vec::with_capacity(lines.len());
         let places = scene_places(lines.len(), shape, left, top);
         for (line, place) in lines.into_iter().zip(places) {
             let note = kept(&line.note);
@@ -70,7 +75,7 @@ impl DrawEngine {
                     ),
             );
             frame.path_step = step;
-            step = step.map(|at| at + 1);
+            step = step.and_then(|at| at.checked_add(1));
             let timing = frame.scene.get_or_insert_with(Default::default);
             timing.note = Some(note.to_owned());
             timing.target = Some(target_ms(line.words));
@@ -78,11 +83,15 @@ impl DrawEngine {
 
             let caption = self.caption(note, &frame);
             made.push(frame.id.clone());
+            captions.push(caption.id.clone());
             self.scene.add(frame);
             self.scene.add(caption);
         }
         self.set_selection(made.clone());
-        self.push_history();
+        // Each caption is its scene's, though a sentence of many lines stands taller than
+        // the frame it is in: judged by where it lies, it would be nobody's, and never be
+        // written in.
+        self.push_history_keeping_frames(&captions);
         self.request_draw();
         made
     }
@@ -154,17 +163,14 @@ impl DrawEngine {
     }
 
     /// Sets the sentence of the scene `frame_id` and, with it, the length its `words`
-    /// come to. An empty sentence takes both away. One step; whether anything changed.
+    /// come to. An empty sentence takes both away. One step; whether anything changed:
+    /// nothing does while someone else holds the scene.
     ///
     /// The caption that says the old sentence says the new one, in the same step
     /// ([`Self::reworded_caption`]): the prompter had her say new words over a picture that
     /// still showed the old. A sentence taken away takes no text off the board.
     pub fn set_scene_note(&mut self, frame_id: &str, note: &str, words: u32) -> bool {
-        let Some(frame) = self
-            .scene
-            .get(frame_id)
-            .filter(|element| !element.is_deleted && is_frame(element))
-        else {
+        let Some(frame) = self.writable_frame(frame_id) else {
             return false;
         };
         let note = kept(note);

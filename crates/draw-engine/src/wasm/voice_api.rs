@@ -11,7 +11,8 @@ impl WasmEngine {
     /// Gives the scene `frame_id` a voice: `sound` is the take as a `data:audio/…` URL,
     /// `voice_json` what was measured of it (`id`, `ms`, `env`, and optionally `gain`,
     /// `from`, `to`). One step. Whether anything was written: nothing is for a malformed
-    /// voice, a sound that is not one, or a frame that is not there.
+    /// voice, a sound that is not one, or a frame that is not there or that someone else in
+    /// the room holds.
     #[wasm_bindgen(js_name = setSceneVoice)]
     pub fn set_scene_voice(&self, frame_id: &str, sound: &str, voice_json: &str) -> bool {
         let Ok(voice) = serde_json::from_str::<SceneVoice>(voice_json) else {
@@ -50,7 +51,8 @@ impl WasmEngine {
     }
 
     /// Puts back the sound of the scene `frame_id` where the frame has its voice and not
-    /// its sound. One step. Whether it was put back.
+    /// its sound. No step of undo. Whether it was put back: not while someone else holds the
+    /// frame or something is being changed here — ask again after.
     #[wasm_bindgen(js_name = restoreSceneSound)]
     pub fn restore_scene_sound(&self, frame_id: &str, sound: &str) -> bool {
         let changed = self

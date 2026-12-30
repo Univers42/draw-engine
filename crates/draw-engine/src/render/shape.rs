@@ -261,9 +261,13 @@ pub fn runs_between_corners(points: &[[f64; 2]], corners: &[bool]) -> Vec<Vec<[f
 /// the colour stays inside the line there.
 ///
 /// Rough's own pieces, in rough's own order, from the element's seed: a solid colour is
-/// the softer single-pass curve (`roughness + fillShapeRoughnessGain`) of each run, the
-/// lot merged into one path; a pattern is hatched inside the flattened curves. No line of
-/// its own — the ink is the stroke's outline (`freehand.rs`).
+/// the single-pass curve of each run, the lot merged into one path; a pattern is hatched
+/// inside the flattened curves. No line of its own — the ink is the stroke's outline
+/// (`freehand.rs`).
+///
+/// The solid curve is laid as rough lays one at the roughness it is handed
+/// (`roughness + fillShapeRoughnessGain`, or 0 for 0). `unit_drawable` hands a solid
+/// colour over at 0, so on a board it goes through the points.
 fn cornered_fill(points: &[[f64; 2]], corners: &[bool], o: Options) -> Option<Drawable> {
     use draw_rough::points_on_curve::{curve_to_bezier, points_on_bezier_curves};
     use draw_rough::{renderer, Ctx, FillStyle, OpSet};
@@ -404,9 +408,24 @@ fn unit_drawable(element: &DrawElement) -> Option<Drawable> {
         // line all the same and its canvas skips it; here it is dropped, which leaves
         // the fill exactly as generated.
         DrawElementType::Freedraw => {
-            let o = generate_rough_options(element, false);
+            let mut o = generate_rough_options(element, false);
             if !o.filled {
                 return None;
+            }
+            // **Where ours departs from the oracle: a solid colour is not sketched**
+            // (2026-12-29, beyond Excalidraw by the owner's decision of that day). Rough
+            // strays the curve it fills by `roughness + fillShapeRoughnessGain`
+            // (`generator::curve`): 1.3 units for the pen's own Sloppiness on a loop under
+            // 20 units wide, 1.8 on a larger one. The oracle lays that under a line
+            // `strokeWidth × 4.25` wide (`shape.ts@1118751f:1200-1244`), which covers it.
+            // Ours is `strokeWidth` wide — one pixel at S — so the colour showed paper on
+            // one side of the line and spilt past it on the other: white streaks in a
+            // narrow black loop (`ci_freehand_fill_covers.rs`). At roughness 0 rough's
+            // curve goes through the points and nothing is drawn from the seed. A pattern
+            // is still rough's: its lines are meant to be seen
+            // (`ci_freehand_fill_scope.rs` holds that, and every other shape, in place).
+            if o.fill_style == draw_rough::FillStyle::Solid {
+                o.roughness = 0.0;
             }
             // **Where ours departs from the oracle: a corner is kept.** A curve through
             // the simplified points bulges past the ink at every corner of a loop made of
@@ -415,7 +434,7 @@ fn unit_drawable(element: &DrawElement) -> Option<Drawable> {
             // are far. So the points the line turns a corner at (`freehand::corners`,
             // the same ones its ink keeps) are never simplified away, and the fill is
             // laid along one curve for each run between two of them, meeting at the
-            // corner (`cornered_fill`). A loop with no corner is the oracle's, untouched.
+            // corner (`cornered_fill`). A loop with no corner is the oracle's one curve.
             let samples = element.points.as_deref().unwrap_or(&[]);
             let corners = crate::freehand::corners(samples);
             let (points, corners) = crate::render::path_data::simplify_keeping(

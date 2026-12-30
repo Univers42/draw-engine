@@ -245,7 +245,8 @@ impl DrawEngine {
         Did::Edited
     }
 
-    /// The text element a new text for `element` is written to: itself, or its label.
+    /// The text element a new text for `element` is written to: itself, or its label —
+    /// unless someone else holds that, as typing in a label holds the label alone.
     fn text_target(&self, element: &DrawElement) -> Option<String> {
         if element.kind == DrawElementType::Text {
             return Some(element.id.clone());
@@ -253,6 +254,6 @@ impl DrawEngine {
         element
             .bound_text_id
             .clone()
-            .filter(|label| self.is_live(label))
+            .filter(|label| self.is_live(label) && !self.is_held(label))
     }
 }

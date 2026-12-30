@@ -1,10 +1,12 @@
 //! Vectorizing an image already on the board: its trace, put where the image is.
 //!
-//! Three ways: every traced region as a filled shape ([`DrawEngine::vectorize_to_shapes`]),
+//! Four ways: every traced region as a filled shape ([`DrawEngine::vectorize_to_shapes`]),
 //! the trace as one picture ([`DrawEngine::vectorize_to_picture`]), or — from the
 //! picture's line plan rather than its regions — **drawn lines**
 //! ([`DrawEngine::vectorize_to_lines`]): each mark a freehand stroke of the board's own,
 //! as wide at each point as the mark was, over each colour area as a closed filled shape.
+//! And for an SVG, which need not be traced at all, **its own shapes**
+//! ([`DrawEngine::vectorize_to_own_shapes`]).
 //!
 //! The trace itself is made elsewhere — by `draw-trace`, in a Web Worker, from the
 //! image's pixels — and arrives here as fractions of the traced picture. What is left
@@ -14,7 +16,7 @@
 //! refused. One call is one commit, so one undo takes the whole trace away and gives the
 //! original back. See `docs/reference/vectorize.md`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 
@@ -24,6 +26,7 @@ use crate::scene::binding::release_bindings_to_removed;
 use crate::scene::draw_plan::{TraceLines, TracedStroke};
 use crate::scene::element::rand_int;
 use crate::scene::geometry::{mirror_signs, rotation_center};
+use crate::scene::svg_shapes::{with_corners_held, OwnForm, OwnPiece, SvgShapes};
 use crate::scene::{
     create_element, default_element_style, local_box, new_element_id, DrawElement, DrawElementType,
     FillStyle, Geometry,
@@ -140,6 +143,11 @@ impl VectorizeRefusal {
     }
 }
 
+/// A freehand loop's colour is laid along a curve through its points simplified to three
+/// quarters of a unit (`render/shape.rs` › `cornered_fill`): the line over it hides that
+/// when it is at least this wide.
+const LINE_HIDES_ITS_FILL: f64 = 1.5;
+
 /// Hundredths of a unit: finer than any zoom shows, and it keeps a trace of thousands of
 /// rings from spending most of its bytes on digits that mean nothing.
 fn round2(value: f64) -> f64 {
@@ -180,6 +188,36 @@ impl ImageMapping {
             y: round2(self.centre.y + turned.y),
         }
     }
+}
+
+/// The groups of its own each of `pieces` keeps, **innermost first** as an element has
+/// them, at most `deepest` of them: those that tell some of what they are in from the rest.
+fn kept_groups(pieces: &[OwnPiece], deepest: usize) -> Vec<Vec<String>> {
+    // How many pieces are in each group, a group being its whole way in from the outside.
+    let mut held: HashMap<&[u32], usize> = HashMap::new();
+    for piece in pieces {
+        for depth in 1..=piece.groups.len() {
+            *held.entry(&piece.groups[..depth]).or_default() += 1;
+        }
+    }
+    let mut ids: HashMap<&[u32], String> = HashMap::new();
+    pieces
+        .iter()
+        .map(|piece| {
+            let mut around = pieces.len();
+            let mut kept: Vec<String> = Vec::new();
+            for depth in 1..=piece.groups.len() {
+                let way = &piece.groups[..depth];
+                let holds = held[way];
+                if holds >= 2 && holds < around && kept.len() < deepest {
+                    kept.push(ids.entry(way).or_insert_with(new_element_id).clone());
+                    around = holds;
+                }
+            }
+            kept.reverse();
+            kept
+        })
+        .collect()
 }
 
 /// One ring on the board, closed, without repeated points, within the point cap —
@@ -386,11 +424,13 @@ impl DrawEngine {
             });
             halves.push(halves[0]);
         }
-        if points.len() > max_points.max(2) {
+        let most = max_points.max(2);
+        if points.len() > most {
             // Every so-manieth point, its ends kept: a line this long is this finely
-            // sampled nowhere a person would see.
-            let step = points.len().div_ceil(max_points.max(2));
+            // sampled nowhere a person would see. The last is one of the `most`, which
+            // leaves one fewer to step to.
             let last = points.len() - 1;
+            let step = last.div_ceil(most - 1);
             let keep = |index: &usize| index.is_multiple_of(step) || *index == last;
             points = (0..=last).filter(keep).map(|index| points[index]).collect();
             halves = (0..=last).filter(keep).map(|index| halves[index]).collect();
@@ -433,6 +473,126 @@ impl DrawEngine {
         line.group_ids = group_ids.to_vec();
         line.frame_id = image.frame_id.clone();
         Some(line)
+    }
+
+    /// Replaces an SVG picture with **its own shapes** (`scene/svg_shapes.rs`), as things
+    /// of the board's own, where the picture shows them. Nothing is traced.
+    ///
+    /// - A line is a **freehand stroke of one width**: every point pressed as hard as a
+    ///   pen presses, which is exactly `strokeWidth` from end to end, round at its ends.
+    /// - A colour is a **closed filled shape**. With a line round it, it is that line, its
+    ///   ends together and coloured in: one thing to pick up, and one to change. Under a
+    ///   line too thin to hide how such a colour is laid
+    ///   ([`LINE_HIDES_ITS_FILL`]) it is the two, one over the other.
+    /// - A **broken line** is its dashes, each a stroke, in a group of their own: a
+    ///   freehand stroke has no dashes, and the board's own are of one length whatever the
+    ///   picture's were.
+    /// - Its groups are kept, inside one new group for the whole of it. One that holds a
+    ///   single thing, or everything its own group holds, says nothing and is left out.
+    /// - Bottom first, in the document's order; directly above the image, selected; one
+    ///   step.
+    ///
+    /// Returns the new elements' ids in paint order.
+    pub fn vectorize_to_own_shapes(
+        &mut self,
+        image_id: &str,
+        shapes: &SvgShapes,
+        options: VectorizeOptions,
+    ) -> Result<Vec<String>, VectorizeRefusal> {
+        let image = self.vectorizable(image_id)?;
+        let limits = options.limits;
+        let Some(aspect) = shapes.aspect() else {
+            return Err(VectorizeRefusal::Malformed);
+        };
+        let pieces = shapes.pieces();
+        if pieces.len() > limits.max_trace_shapes {
+            return Err(VectorizeRefusal::TooManyShapes);
+        }
+        let mapping = ImageMapping::new(&image);
+        // A width of the picture in units of the board, as `vectorize_to_lines` has it.
+        let unit = (image.width * image.height).abs().sqrt() * aspect.sqrt();
+        let mut outer = image.group_ids.clone();
+        if outer.len() < limits.max_group_depth {
+            outer.insert(0, new_element_id());
+        }
+        let groups = kept_groups(&pieces, limits.max_group_depth - outer.len());
+        let made: Vec<DrawElement> = pieces
+            .iter()
+            .zip(groups)
+            .flat_map(|(piece, inner)| {
+                let group_ids: Vec<String> = inner.into_iter().chain(outer.clone()).collect();
+                let mut made = self.own_piece(piece, &mapping, unit, &image, &group_ids, limits);
+                for element in &mut made {
+                    element.opacity = round2(image.opacity * piece.alpha);
+                }
+                made
+            })
+            .collect();
+        if made.is_empty() {
+            return Err(VectorizeRefusal::Empty);
+        }
+        self.check_room(made.len(), options)?;
+
+        let ids: Vec<String> = made.iter().map(|element| element.id.clone()).collect();
+        for element in made {
+            self.scene.put(element);
+        }
+        self.commit_trace(&image.id, &ids, options.keep_original);
+        Ok(ids)
+    }
+
+    /// One of an SVG's own shapes as what it is on the board, bottom first — nothing, when
+    /// nothing is left of it there.
+    fn own_piece(
+        &self,
+        piece: &OwnPiece,
+        mapping: &ImageMapping,
+        unit: f64,
+        image: &DrawElement,
+        group_ids: &[String],
+        limits: VectorizeLimits,
+    ) -> Vec<DrawElement> {
+        let most = limits.max_points_per_element;
+        let stroke = |points: &[[f64; 2]], rgb: u32, width: f64| {
+            // Its corners are held in widths of the picture both ways: a fraction of the
+            // height is not as long as one of the width.
+            let aspect = unit / (image.width * image.height).abs().sqrt();
+            let aspect = aspect * aspect;
+            let square: Vec<[f64; 2]> = points.iter().map(|p| [p[0], p[1] / aspect]).collect();
+            let traced: Vec<[f64; 3]> = with_corners_held(&square, width)
+                .iter()
+                .map(|p| [p[0], p[1] * aspect, width / 2.0])
+                .collect();
+            let points = &traced;
+            self.traced_stroke(
+                &TracedStroke { rgb, points },
+                mapping,
+                unit,
+                image,
+                group_ids,
+                most,
+            )
+        };
+        match &piece.form {
+            OwnForm::Area { ring, rgb, line } => {
+                let line = line.and_then(|(rgb, width)| stroke(ring, rgb, width));
+                match line {
+                    Some(mut line) if line.stroke_width >= LINE_HIDES_ITS_FILL => {
+                        line.background_color = format!("#{rgb:06x}");
+                        line.fill_style = FillStyle::Solid;
+                        vec![line]
+                    }
+                    line => board_ring(ring.as_flattened(), mapping, most)
+                        .map(|points| self.trace_line(&points, *rgb, image, group_ids))
+                        .into_iter()
+                        .chain(line)
+                        .collect(),
+                }
+            }
+            OwnForm::Stroke { points, rgb, width } => {
+                stroke(points, *rgb, *width).into_iter().collect()
+            }
+        }
     }
 
     /// Replaces an image with its trace as one picture: an SVG in the same box, mirror

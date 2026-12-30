@@ -140,9 +140,18 @@ const SCRIBBLE_SLANT: f64 = BRUSH_SLANT;
 /// The share of a picture's entrance its plan is drawn in; the rest lets what the plan
 /// missed come up.
 pub const PLAN_DRAWN_BY: f64 = 0.9;
-/// A turn sharper than this, in radians, leaves a notch between the two straight pieces
-/// of a fat line that a disc has to fill; a gentler one leaves less than shows.
-const ROUND_FROM: f64 = 0.2;
+/// The widest notch left between two straight pieces of a fat line where it turns, in the
+/// box's units, and so not filled by a disc. A turn alone does not say: a gentle one
+/// leaves as wide a notch in a line ten times as fat as a sharp one does in a thin one.
+const NOTCH: f64 = 0.25;
+/// The longer side of the smallest box [`NOTCH`] is said for. A smaller one was brought in
+/// at depth and is seen as large as any other, so its widest notch is as much smaller.
+const NOTCH_BOX: f64 = 100.0;
+
+/// The widest notch left in what is laid over a box `width` by `height`.
+fn notch_in(width: f64, height: f64) -> f64 {
+    NOTCH * (width.max(height) / NOTCH_BOX).min(1.0)
+}
 
 /// What of a picture is uncovered at a moment of its being drawn in, in the picture's own
 /// box (`0, 0` its top-left corner, in its own units): everything the painter clips it to.
@@ -191,8 +200,8 @@ fn winding(ring: &[[f64; 2]]) -> f64 {
 
 impl Uncovered {
     /// Lays a fat line along `points`, `half` to a side, round at its ends and at every
-    /// turn sharp enough to need it.
-    fn lay(&mut self, points: &[[f64; 2]], half: f64) {
+    /// turn that would leave a notch wider than `notch`.
+    fn lay(&mut self, points: &[[f64; 2]], half: f64, notch: f64) {
         let Some((&first, rest)) = points.split_first() else {
             return;
         };
@@ -218,7 +227,7 @@ impl Uncovered {
             if let Some(was) = before {
                 let turn = (heading - was + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
                     - std::f64::consts::PI;
-                if turn.abs() > ROUND_FROM {
+                if turn.abs() * half > notch {
                     self.discs.push([from[0], from[1], half]);
                 }
             }
@@ -279,7 +288,11 @@ pub fn scribble(width: f64, height: f64, progress: f64) -> Uncovered {
     let mut uncovered = Uncovered::default();
     let (way, half) = scribble_way(width, height);
     if progress > 0.0 {
-        uncovered.lay(&partial_points(&way, progress.min(1.0)), half);
+        uncovered.lay(
+            &partial_points(&way, progress.min(1.0)),
+            half,
+            notch_in(width, height),
+        );
     }
     if progress >= 1.0 {
         uncovered.tip = None;
@@ -328,7 +341,7 @@ pub fn uncover(
             let way = line_way(&line.points, plan.aspect);
             let points: Vec<[f64; 2]> = line.points.iter().map(place).collect();
             if way <= left {
-                uncovered.lay(&points, line.half * unit);
+                uncovered.lay(&points, line.half * unit, notch_in(width, height));
                 left -= way;
             } else {
                 // Cut where the pen is, by the length it has gone — measured on the
@@ -343,7 +356,7 @@ pub fn uncover(
                     .iter()
                     .map(|p| [p[0] * width, p[1] * plan.aspect * height])
                     .collect();
-                uncovered.lay(&cut, line.half * unit);
+                uncovered.lay(&cut, line.half * unit, notch_in(width, height));
                 all_drawn = false;
                 break 'drawing;
             }
@@ -874,6 +887,28 @@ fn total_length(ops: &[Op]) -> f64 {
             length
         })
         .sum()
+}
+
+/// `ops` as the strokes a pen makes of them — each from where it is put down to where it
+/// is next lifted — and how long each is, by the measure a part of them is taken by
+/// ([`partial_ops`]). For a scene written out as a file that draws itself, which says when
+/// each begins rather than being asked for a part (`export/scene_svg.rs`).
+pub fn strokes_of(ops: &[Op]) -> Vec<(Vec<Op>, f64)> {
+    let mut strokes: Vec<(Vec<Op>, f64)> = Vec::new();
+    let mut at = [0.0, 0.0];
+    for op in ops {
+        if matches!(op, Op::Move(_)) || strokes.is_empty() {
+            strokes.push((Vec::new(), 0.0));
+        }
+        if let Some((stroke, length)) = strokes.last_mut() {
+            stroke.push(*op);
+            *length += length_of(at, op);
+        }
+        at = end_of(op);
+    }
+    // A move that nothing follows draws nothing.
+    strokes.retain(|(stroke, _)| stroke.len() > 1);
+    strokes
 }
 
 /// The first `budget` units of `ops` by length, the operation it ends inside cut where it

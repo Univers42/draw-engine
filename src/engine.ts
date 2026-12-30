@@ -1,4 +1,7 @@
-import { DrawEngine as WasmDrawEngine } from "../pkg/draw_engine.js";
+import {
+  DrawEngine as WasmDrawEngine,
+  svgShapesSay as engineSvgShapesSay,
+} from "../pkg/draw_engine.js";
 import { screenToWorld } from "./cameraMath";
 import { readProbe, resetProbe, timeHitTest } from "./host/probe";
 import {
@@ -1341,7 +1344,7 @@ export class DrawEngine {
 
   /**
    * Whether the scene `frameId` can be shown whole: every picture on show in it has been
-   * decoded. **A poll**, to be asked once a frame — the engine has no promise to give.
+   * decoded, or cannot be read and never will be. **A poll**, to be asked once a frame — the engine has no promise to give.
    * Each call begins the decoding of a few more pictures, this scene's first and then
    * those of the scene after it on the path, and keeps them decoded until `clearPlayback`
    * or until another scene is asked for. The player and the exporter hold a scene's clock
@@ -1430,7 +1433,7 @@ export class DrawEngine {
 
   /**
    * Whether a picture of the whole board can be painted whole: every picture on it has
-   * been decoded. A poll like `sceneReady`, for `exportThumbnail`: asked in idle time, a
+   * been decoded, or cannot be read. A poll like `sceneReady`, for `exportThumbnail`: asked in idle time, a
    * few pictures are begun at each call, so a board of hundreds never stops the page to
    * decode them all at once. They are kept until `exportThumbnail` has painted them.
    */
@@ -1468,7 +1471,7 @@ export class DrawEngine {
    * Sets the sentence of the scene `frameId`, and with it the length its `words` come to.
    * An empty sentence takes both away. One step. The caption on the board that still says
    * the old sentence says the new one; one she has reworded there is hers and is left.
-   * Whether anything changed.
+   * Whether anything changed: nothing does while someone else in the room holds the scene.
    */
   setSceneNote(frameId: string, note: string, words: number): boolean {
     return this.inner.setSceneNote(frameId, note, Math.max(0, Math.round(words)));
@@ -1497,7 +1500,7 @@ export class DrawEngine {
    * The scene then lasts as long as the voice is heard and 0.3 s more, never less than its
    * drawing, unless a hold is typed (`scenePlan`). Whether anything was written: nothing
    * is for a sound that is not one, a voice with no id or no length, or a frame that is
-   * not there.
+   * not there or that someone else in the room holds — as for the two writers below.
    *
    * The sound is big bytes, carried as an image's picture is: the host sends it and stores
    * it once, and an edit of the frame that arrives without it keeps the one here when it
@@ -1525,8 +1528,9 @@ export class DrawEngine {
 
   /**
    * Puts back the sound of the scene `frameId` where the frame has its voice and not its
-   * sound — an older page edited the frame and dropped it. One step. Whether it was put
-   * back.
+   * sound — an older page edited the frame and dropped it. **No step of undo**: the page
+   * does it by itself. Whether it was put back: not while someone else holds the scene or
+   * something is being changed here; ask again after.
    */
   restoreSceneSound(frameId: string, sound: string): boolean {
     return this.inner.restoreSceneSound(frameId, sound);
@@ -1705,6 +1709,19 @@ export class DrawEngine {
   }
 
   /**
+   * The scene `frameId` as one SVG file that plays its entrances by itself — no script, so
+   * it plays in an `<img>` — and ends as the scene stands. What loops, what a thing does
+   * once it has arrived, the camera and the voice are not in it. `null` for what is not a
+   * live frame.
+   */
+  exportSceneSvg(
+    frameId: string,
+    options: Pick<SvgExport, "transparent" | "darkMode"> = {},
+  ): string | null {
+    return this.inner.exportSceneSvg(frameId, options.transparent, options.darkMode) ?? null;
+  }
+
+  /**
    * The drawing as a PNG, of the selection when `selectionOnly` says so.
    *
    * The framing, the size and the background are the engine's — `ExportFrame` in
@@ -1744,8 +1761,9 @@ export class DrawEngine {
    * about `budgetMs` and answers `null` — not yet — until the picture is whole, when it
    * answers the promise of its PNG. For idle time: a board of hundreds of pictures is a
    * third of a second to paint in one call, and every picture has to be decoded first
-   * (`picturesReady`, which this asks). The thumbnail never holds a picture's faint box.
-   * An edit part-way starts it again.
+   * (`picturesReady`, which this asks). The thumbnail never holds the faint box of a
+   * picture that is still to come. An edit, a font's arrival or another theme part-way
+   * starts it again.
    */
   thumbnailStep(budgetMs: number, options: ThumbnailExport = {}): Promise<Blob | null> | null {
     const pending = this.inner.thumbnailStep(options.darkMode, budgetMs);
@@ -1827,7 +1845,8 @@ export class DrawEngine {
    * Replaces the image `imageId` with its trace, in one undoable step: the traced regions
    * as a group of editable shapes, one SVG picture in the image's box, or its drawn lines
    * — each mark a freehand stroke as wide as the mark was, over each colour area as a
-   * filled shape. Tracing itself happens off the main thread — see `TraceWorker` in
+   * filled shape — or, for an SVG, its own shapes, which nothing has to trace.
+   * Tracing itself happens off the main thread — see `TraceWorker` in
    * `./vectorize`.
    */
   vectorizeImage(
@@ -1861,6 +1880,8 @@ export class DrawEngine {
         lines.aspect,
         json,
       );
+    } else if (insert.as === "own") {
+      raw = this.inner.vectorizeToOwnShapes(imageId, JSON.stringify(insert.shapes), json);
     } else {
       raw = this.inner.vectorizeToPicture(imageId, insert.dataUrl, json);
     }
@@ -1910,6 +1931,37 @@ export class DrawEngine {
         )
       : this.inner.setDrawPlanScribbled(imageId);
     return (refused as import("./vectorize").PlanRefusal | undefined) ?? null;
+  }
+
+  /**
+   * {@link setDrawPlan} for an SVG picture, from its own shapes: it is drawn along its own
+   * paths, and nothing is traced. `"not-drawn-by-its-shapes"` when they are no way to draw
+   * it — line art written as outlines, thousands of patches: read it with the tracer then.
+   */
+  setDrawPlanOfShapes(
+    imageId: string,
+    shapes: import("./vectorize").SvgShapes,
+  ): import("./vectorize").PlanRefusal | null {
+    const refused = this.inner.setDrawPlanOfShapes(imageId, JSON.stringify(shapes));
+    return (refused as import("./vectorize").PlanRefusal | undefined) ?? null;
+  }
+
+  /**
+   * What an SVG's own shapes come to as things on the board — how many lines, how many
+   * filled shapes — and a picture of them, for whoever offers to put them there. `null`
+   * for what is not an SVG's shapes.
+   */
+  ownShapes(shapes: import("./vectorize").SvgShapes): import("./vectorize").OwnShapes | null {
+    const [stats, preview] = engineSvgShapesSay(JSON.stringify(shapes)) ?? [];
+    if (stats === undefined || preview === undefined) return null;
+    return {
+      ...parseJson<Omit<import("./vectorize").OwnShapes, "preview">>(stats, {
+        lines: 0,
+        areas: 0,
+        points: 0,
+      }),
+      preview,
+    };
   }
 
   /** Everything the properties panel shows. Ask again when `styleRevision()` moves. */

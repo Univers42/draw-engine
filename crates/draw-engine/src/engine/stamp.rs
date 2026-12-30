@@ -95,7 +95,7 @@ use std::rc::Rc;
 
 use crate::engine::DrawEngine;
 use crate::scene::element::rand_int;
-use crate::scene::DrawElement;
+use crate::scene::{bump_version, DrawElement};
 
 /// One element's part in a step: as it was before, and as the step left it. `None`
 /// means absent — created by the step, or discarded by it.
@@ -251,6 +251,23 @@ impl DrawEngine {
         self.set_selection(live);
     }
 
+    /// Whether something here is changed and not committed yet, or a gesture is under way.
+    pub(super) fn is_mid_change(&self) -> bool {
+        self.scene.has_pending() || self.interaction.is_some()
+    }
+
+    /// Puts `element` as a change that is stamped, saved and sent, and **nobody's step of
+    /// undo**: what the page itself gives an element, not what a person did to it — a
+    /// picture's plan, a sound put back. Only while nothing else is pending
+    /// ([`Self::is_mid_change`]), or that would be taken for told and recorded.
+    pub(super) fn put_as_no_step(&mut self, element: DrawElement) {
+        self.scene.put(bump_version(element, self.now_ms));
+        let _ = self.scene.take_baseline();
+        self.emit_scene_change();
+        self.touch_style();
+        self.request_draw();
+    }
+
     /// Gives up this client's uncommitted change to `id`, as if it had not been made: the
     /// element goes back to what it was, a peer's copy refused meanwhile is taken if it is
     /// the newer — as a commit takes one for a gesture that came to nothing — and the id
@@ -274,6 +291,55 @@ impl DrawEngine {
         }
         self.scene.put(settled);
         self.scene.retain_baseline(|pending| pending != id);
+    }
+
+    /// Gives the step the history is on, which is about to be replayed, what its elements
+    /// were only waiting for when it was recorded and have since: a picture, its plan, a
+    /// scene's sound ([`super::clipboard::inherit_picture`]).
+    ///
+    /// Only a step that takes an element off the board, or brings it back, needs it. A
+    /// replay that leaves the element on the board reads these off the live element. But a
+    /// tombstone keeps no bytes, so once a delete is done again the step's own copy is all
+    /// there is to come back from, and one recorded before the sound arrived brought the
+    /// scene back silent — on every screen, the tombstone having taken the sound from
+    /// theirs. The bytes are held once: here, instead of by the element about to go.
+    pub(super) fn fill_in_step(&mut self) {
+        let scene = &self.scene;
+        let lacks = |id: &String, side: &Option<Rc<DrawElement>>| {
+            side.as_ref()
+                .zip(scene.get(id))
+                .is_some_and(|(was, now)| super::clipboard::lacks_what_came(was, now))
+        };
+        let late: Vec<String> = self
+            .history
+            .current()
+            .changes
+            .iter()
+            .filter(|(id, change)| {
+                gone(&change.before) != gone(&change.after)
+                    && (lacks(id, &change.before) || lacks(id, &change.after))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        if late.is_empty() {
+            return;
+        }
+        self.history.amend_current(|step| {
+            let changes = Rc::make_mut(&mut step.changes);
+            for id in &late {
+                let (Some(change), Some(now)) = (changes.get_mut(id), scene.get(id)) else {
+                    continue;
+                };
+                for side in [&mut change.before, &mut change.after]
+                    .into_iter()
+                    .flatten()
+                {
+                    if super::clipboard::lacks_what_came(side, now) {
+                        super::clipboard::inherit_picture(Rc::make_mut(side), now);
+                    }
+                }
+            }
+        });
     }
 
     /// Replays one step backwards (`forward == false`) or forwards, as a new edit.

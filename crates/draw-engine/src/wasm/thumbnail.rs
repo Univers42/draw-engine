@@ -14,22 +14,20 @@
 //! (`docs/reference/rendering.md` › "A layer on nothing is not bit for bit a full
 //! repaint"); `e2e/thumbnailStep.spec.ts` holds the two together.
 
-use std::cell::RefCell;
-
 use wasm_bindgen::prelude::*;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 use super::WasmEngine;
+use crate::export::ThumbnailOf;
 
 /// How many elements are painted between two looks at the clock.
 const ELEMENTS_A_RUN: usize = 8;
 
-/// A picture part painted: which board, how, and how far.
-struct Job {
-    /// The scene's revision when it was begun: any edit since starts the picture again.
-    revision: u64,
-    dark: bool,
-    size: (u32, u32),
+/// A picture part painted: of what, and how far. The engine's own: two boards on one page
+/// are two pictures, whatever they have in common.
+pub(crate) struct Job {
+    /// What it was begun from: an edit, a font or a theme since starts the picture again.
+    of: ThumbnailOf,
     /// The picture so far.
     canvas: HtmlCanvasElement,
     ctx: CanvasRenderingContext2d,
@@ -40,17 +38,14 @@ struct Job {
     painted: usize,
 }
 
-thread_local! {
-    static JOB: RefCell<Option<Job>> = const { RefCell::new(None) };
-}
-
 #[wasm_bindgen(js_class = DrawEngine)]
 impl WasmEngine {
     /// The thumbnail `exportThumbnail` gives, made over as many calls as it takes: each
     /// paints for about `budget_ms` and answers `undefined` — not yet — until the picture
     /// is whole, when it answers the promise of its PNG. Nothing is painted before every
     /// picture on the board is decoded, a few begun at each call (`picturesReady`), so the
-    /// thumbnail never holds a picture's faint box. An edit part-way starts it again.
+    /// thumbnail never holds the faint box of a picture that is still to come. An edit, a
+    /// font's arrival or another theme part-way starts it again.
     #[wasm_bindgen(js_name = thumbnailStep)]
     pub fn thumbnail_step(
         &self,
@@ -63,16 +58,22 @@ impl WasmEngine {
         let started = js_sys::Date::now();
         let dark = dark_mode.unwrap_or(false);
         let options = crate::export::thumbnail_options(dark);
+        // Each run is painted on nothing and laid over the sheet: its ink is that sheet's,
+        // or a board that draws every colour as its theme does (`dark_ink`) has a gallery
+        // picture in the stored colours.
+        let sheet = super::paint::Sheet::of(options.background);
+        let beneath = match sheet {
+            super::paint::Sheet::Painted => super::paint::Sheet::Beneath,
+            other => other,
+        };
         let cell = self.cell.borrow();
         let engine = &cell.engine;
         let mut scope = engine.export_scope(false, &options);
         scope.frame = crate::export::fit_thumbnail(scope.frame);
         let size = (scope.frame.pixel_width(), scope.frame.pixel_height());
-        let revision = engine.scene_revision();
+        let of = ThumbnailOf::now(engine, dark, size);
 
-        let mut job = JOB
-            .with(|slot| slot.borrow_mut().take())
-            .filter(|job| job.revision == revision && job.dark == dark && job.size == size);
+        let mut job = cell.thumbnail.take().filter(|job| job.of == of);
         if job.is_none() {
             let (canvas, ctx) = super::paint::make_layer(size.0, size.1)?;
             let (run, run_ctx) = super::paint::make_layer(size.0, size.1)?;
@@ -80,12 +81,10 @@ impl WasmEngine {
             let mut view = engine.export_view_of(&scope.frame, &[]);
             view.frame_names.clear();
             super::paint::dark_export(dark && !view.theme.dark_ink);
-            super::paint::paint_static(&ctx, &view, None, options.background);
+            super::paint::paint_static(&ctx, &view, None, sheet);
             super::paint::dark_export(false);
             job = Some(Job {
-                revision,
-                dark,
-                size,
+                of,
                 canvas,
                 ctx,
                 run,
@@ -104,7 +103,7 @@ impl WasmEngine {
                 view.frame_names.clear();
             }
             super::paint::dark_export(dark && !view.theme.dark_ink);
-            super::paint::paint_static(&job.run_ctx, &view, None, false);
+            super::paint::paint_static(&job.run_ctx, &view, None, beneath);
             super::paint::dark_export(false);
             let _ = job.ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
             job.ctx.set_global_alpha(1.0);
@@ -113,7 +112,7 @@ impl WasmEngine {
                 .draw_image_with_html_canvas_element(&job.run, 0.0, 0.0);
             job.painted = end;
             if !last && js_sys::Date::now() - started >= budget_ms {
-                JOB.with(|slot| *slot.borrow_mut() = Some(job));
+                cell.thumbnail.replace(Some(job));
                 return None;
             }
         }

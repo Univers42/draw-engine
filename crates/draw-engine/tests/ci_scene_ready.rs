@@ -154,7 +154,7 @@ fn pictures_are_started_a_few_at_a_time_in_order_and_never_twice() {
     assert_eq!(all, ["c-1", "a-1", "a-2", "b-1", "b-2"]);
 
     // Nothing begun: the first three, and no more.
-    let start = pictures_to_start(&wanted, |_| PictureState::Missing, 3);
+    let start = pictures_to_start(&wanted, |_| PictureState::Missing, 0, 3);
     assert_eq!(ids(&start), ["c-1", "a-1", "a-2"]);
 
     // Two of those still under way and one ready: one more may begin.
@@ -163,16 +163,16 @@ fn pictures_are_started_a_few_at_a_time_in_order_and_never_twice() {
         "a-1" | "a-2" => PictureState::Loading,
         _ => PictureState::Missing,
     };
-    assert_eq!(ids(&pictures_to_start(&wanted, state, 3)), ["b-1"]);
+    assert_eq!(ids(&pictures_to_start(&wanted, state, 0, 3)), ["b-1"]);
 
     // Three under way: nothing more until one of them is done.
     let busy = |one: &DrawElement| match one.id.as_str() {
         "c-1" | "a-1" | "a-2" => PictureState::Loading,
         _ => PictureState::Missing,
     };
-    assert!(pictures_to_start(&wanted, busy, 3).is_empty());
+    assert!(pictures_to_start(&wanted, busy, 0, 3).is_empty());
 
     // All ready: nothing to do.
-    assert!(pictures_to_start(&wanted, |_| PictureState::Ready, 3).is_empty());
+    assert!(pictures_to_start(&wanted, |_| PictureState::Ready, 0, 3).is_empty());
     assert_eq!(PICTURES_AT_ONCE, 3);
 }
