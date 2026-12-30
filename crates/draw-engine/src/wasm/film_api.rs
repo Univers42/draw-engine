@@ -74,12 +74,21 @@ impl WasmEngine {
     }
 
     /// The picture a film of this board is made of, for a `shape` (`scenes`, `landscape`,
-    /// `vertical`, `square`) and a short side in pixels: `{ width, height, barred }` as
-    /// JSON, or nothing when the board has no scene.
+    /// `vertical`, `square`), a short side in pixels and the most it may be wide:
+    /// `{ width, height, barred }` as JSON, or nothing when the board has no scene.
     #[wasm_bindgen(js_name = filmSizeJson)]
-    pub fn film_size_json(&self, shape: &str, short_side: f64) -> Option<String> {
+    pub fn film_size_json(
+        &self,
+        shape: &str,
+        short_side: f64,
+        widest: Option<f64>,
+    ) -> Option<String> {
         let shape: FilmShape = serde_json::from_str(&format!("\"{shape}\"")).ok()?;
-        let size = self.cell.borrow().engine.film_size(shape, short_side)?;
+        let size = self
+            .cell
+            .borrow()
+            .engine
+            .film_size(shape, short_side, widest)?;
         serde_json::to_string(&size).ok()
     }
 
@@ -90,15 +99,15 @@ impl WasmEngine {
         self.cell.borrow_mut().engine.begin_film(width, height);
     }
 
-    /// The camera that fits a scene to the film's picture, as `[x, y, scale]`; empty when
-    /// no film is being made or the scene is not there. What a flight between two is
-    /// worked out from.
+    /// The camera that fits a scene to a picture of `width` by `height` pixels, as
+    /// `[x, y, scale]`; empty when the scene is not there. What a flight between two is
+    /// worked out from, and so how long a film is, before one is made.
     #[wasm_bindgen(js_name = filmFit)]
-    pub fn film_fit(&self, frame_id: &str) -> Vec<f64> {
+    pub fn film_fit(&self, frame_id: &str, width: u32, height: u32) -> Vec<f64> {
         self.cell
             .borrow()
             .engine
-            .film_fit(frame_id)
+            .film_fit(frame_id, (width, height))
             .map_or_else(Vec::new, |camera| vec![camera.x, camera.y, camera.scale])
     }
 

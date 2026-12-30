@@ -1377,10 +1377,11 @@ export class DrawEngine {
   /**
    * The picture a film of this board is made of, for a shape and a short side in pixels:
    * its size, both sides even, and how many scenes are of another shape and lie in it with
-   * paper either side. `null` when the board has no scene.
+   * paper either side. With `widest`, no wider than that, and as short as that makes it.
+   * `null` when the board has no scene.
    */
-  filmSize(shape: FilmShape, shortSide: number): FilmSize | null {
-    const json = this.inner.filmSizeJson(shape, shortSide);
+  filmSize(shape: FilmShape, shortSide: number, widest?: number): FilmSize | null {
+    const json = this.inner.filmSizeJson(shape, shortSide, widest);
     return json === undefined ? null : (JSON.parse(json) as FilmSize);
   }
 
@@ -1394,9 +1395,13 @@ export class DrawEngine {
     this.inner.beginFilm(width, height);
   }
 
-  /** The camera that fits scene `frameId` to the film's picture, with no margin. */
-  filmFit(frameId: string): Camera | null {
-    const [x, y, scale] = this.inner.filmFit(frameId);
+  /**
+   * The camera that fits scene `frameId` to a picture of `width` by `height` pixels, with
+   * no margin — while a film is made, or before one is: how long it lasts depends on how
+   * far the camera flies between two of them.
+   */
+  filmFit(frameId: string, width: number, height: number): Camera | null {
+    const [x, y, scale] = this.inner.filmFit(frameId, width, height);
     return x === undefined || y === undefined || scale === undefined ? null : { x, y, scale };
   }
 
@@ -1464,9 +1469,9 @@ export class DrawEngine {
 
   /**
    * Sets the sentence of the scene `frameId`, and with it the length its `words` come to.
-   * An empty sentence takes both away. One step. The caption on the board is a text like
-   * any other and is not touched. Whether anything changed: nothing
-   * does while someone else in the room holds the scene.
+   * An empty sentence takes both away. One step. The caption on the board that still says
+   * the old sentence says the new one; one she has reworded there is hers and is left.
+   * Whether anything changed: nothing does while someone else in the room holds the scene.
    */
   setSceneNote(frameId: string, note: string, words: number): boolean {
     return this.inner.setSceneNote(frameId, note, Math.max(0, Math.round(words)));

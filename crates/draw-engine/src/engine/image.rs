@@ -48,7 +48,7 @@ impl DrawEngine {
             default_element_style(),
             self.now_ms,
         );
-        element.data_url = Some(data_url.to_string());
+        element.data_url = Some(data_url.into());
         element.roughness = 0.0;
         element.background_color = "transparent".into();
         // Sharp, as Excalidraw inserts images (`App.tsx@1118751f:10092`, `roundness: null`). The

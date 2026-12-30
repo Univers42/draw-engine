@@ -53,6 +53,13 @@ pub enum StrokeStyle {
     Dotted,
 }
 
+/// Big bytes an element carries as text: a picture, a scene's voice. **Shared, not
+/// copied**: every step of undo keeps a copy of each element it touched, and so does every
+/// edit under way, so a narration held as a `String` was another whole narration each time
+/// its scene's sentence was reworded. They never change in place — a new picture and a new
+/// take are new bytes — so all of those copies can hold the one.
+pub type BigText = std::sync::Arc<str>;
+
 /// Excalidraw's `Arrowhead` union (`packages/element/src/types.ts@1118751f:350-364`), plus
 /// `None` for "no head" — the outer `Option<Arrowhead>` on [`DrawElement`] is `None` for
 /// "unset, fall back to the type's default" (Excalidraw's `undefined`), so this variant is
@@ -623,7 +630,7 @@ pub struct DrawElement {
     /// no new plumbing at all, because the image travels wherever the element does. The
     /// cost is scene size, and the swap is mechanical when a blob endpoint exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub data_url: Option<String>,
+    pub data_url: Option<BigText>,
     /// The strokes a pen would draw this picture with, read off its pixels
     /// (`scene/draw_plan.rs`): what `Enter: Draw` uncovers it along while its scene is
     /// played. `None` on a picture nobody has asked to be drawn in, on one whose plan has
@@ -640,7 +647,7 @@ pub struct DrawElement {
     /// `scene.voice` names (`scene/voice.rs`). Big bytes, carried as a picture is: sent
     /// once and stored once, and kept by whoever has it for an edit that arrives without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sound: Option<String>,
+    pub sound: Option<BigText>,
     /// The page an embed frames.
     ///
     /// The **resolved** embed URL, not the one that was pasted: a YouTube watch page in

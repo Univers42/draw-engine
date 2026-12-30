@@ -47,7 +47,7 @@ fn two_scenes() -> Vec<DrawElement> {
 fn a_film_takes_the_shape_most_of_its_scenes_have_and_says_how_many_are_barred() {
     let (wide, tall) = ((1600.0, 900.0), (900.0, 1600.0));
     let size = |scenes: &[(f64, f64)], shape, short| {
-        let made = film_size(scenes, shape, short).expect("a film");
+        let made = film_size(scenes, shape, short, None).expect("a film");
         (made.width, made.height, made.barred)
     };
     assert_eq!(size(&[wide], FilmShape::Scenes, 1080.0), (1920, 1080, 0));
@@ -68,15 +68,19 @@ fn a_film_takes_the_shape_most_of_its_scenes_have_and_says_how_many_are_barred()
         (1080, 1920, 2)
     );
     assert_eq!(size(&[wide], FilmShape::Square, 720.0), (720, 720, 1));
-    assert_eq!(film_size(&[], FilmShape::Landscape, 1080.0), None);
-    assert_eq!(film_size(&[(0.0, 10.0)], FilmShape::Scenes, 1080.0), None);
+    assert_eq!(film_size(&[], FilmShape::Landscape, 1080.0, None), None);
+    assert_eq!(
+        film_size(&[(0.0, 10.0)], FilmShape::Scenes, 1080.0, None),
+        None
+    );
 }
 
 #[test]
 fn a_films_sides_are_even_and_no_longer_than_a_phone_can_play() {
     for (width, height) in [(641.0, 320.0), (333.3, 777.7), (10_000.0, 90.0), (1.0, 1.0)] {
         for short in [480.0, 720.0, 1080.0] {
-            let made = film_size(&[(width, height)], FilmShape::Scenes, short).expect("a film");
+            let made =
+                film_size(&[(width, height)], FilmShape::Scenes, short, None).expect("a film");
             assert_eq!(
                 (made.width % 2, made.height % 2),
                 (0, 0),
@@ -109,6 +113,76 @@ fn a_scene_of_the_films_shape_covers_it_to_the_last_pixel_and_has_no_bars() {
         assert!((1080.0 - 1e-6..1081.0).contains(&foot), "foot at {foot}");
         assert!(film_bars(&film_window(&scene, FILM), FILM).is_empty());
     }
+}
+
+/// Every shape within 2.4 to 1 and some far past it, a side at a time: what a person drags
+/// a frame to.
+fn many_shapes() -> impl Iterator<Item = (f64, f64)> {
+    let near = (300..=900)
+        .step_by(7)
+        .flat_map(|width| (300..=900).step_by(11).map(move |height| (width, height)))
+        .filter(|&(width, height)| width.max(height) * 10 <= width.min(height) * 24);
+    near.chain([
+        (640, 457),
+        (5000, 777),
+        (4000, 160),
+        (2560, 1097),
+        (160, 4000),
+    ])
+    .map(|(width, height)| (f64::from(width), f64::from(height)))
+}
+
+#[test]
+fn a_film_is_never_wider_than_asked_though_the_limit_is_odd_or_broken() {
+    for most in [481.0, 481.5, 480.0, 3.9, 2.0] {
+        for scene in [(1.0, 1.0), (16.0, 9.0), (9.0, 16.0)] {
+            let made = film_size(&[scene], FilmShape::Scenes, 1080.0, Some(most)).expect("a film");
+            assert!(
+                f64::from(made.width) <= most,
+                "{scene:?} held to {most} is {} wide",
+                made.width
+            );
+        }
+    }
+    // No even picture is that narrow.
+    assert_eq!(
+        film_size(&[(1.0, 1.0)], FilmShape::Scenes, 1080.0, Some(1.9)),
+        None
+    );
+}
+
+#[test]
+fn a_film_of_one_scene_has_no_line_of_paper_beside_it_whatever_the_scenes_shape() {
+    let mut lined = Vec::new();
+    for (width, height) in many_shapes() {
+        // The two sizes she picks, and a picture held to 480 wide, whose short side is
+        // then no whole number of pixels.
+        for (side, widest) in [(720.0, None), (1080.0, None), (1080.0, Some(480.0))] {
+            let made =
+                film_size(&[(width, height)], FilmShape::Scenes, side, widest).expect("a film");
+            let film = (made.width, made.height);
+            assert!(
+                widest.is_none_or(|most| f64::from(film.0) <= most),
+                "{width} x {height} is {film:?}"
+            );
+            let scene = bounds(12.0, -7.0, width, height);
+            let camera = film_fit(&scene, film);
+            // Not only no bar in whole pixels: no part of a pixel of paper at an edge.
+            let covered = scene.min_x * camera.scale + camera.x <= 1e-6
+                && scene.min_y * camera.scale + camera.y <= 1e-6
+                && scene.max_x * camera.scale + camera.x >= f64::from(film.0) - 1e-6
+                && scene.max_y * camera.scale + camera.y >= f64::from(film.1) - 1e-6;
+            if made.barred > 0 || !covered {
+                lined.push((width, height, film));
+            }
+        }
+    }
+    assert!(
+        lined.is_empty(),
+        "{} films have a line of paper at an edge, the first {:?}",
+        lined.len(),
+        &lined[..lined.len().min(4)]
+    );
 }
 
 #[test]
@@ -337,7 +411,7 @@ fn a_flight_shows_nothing_of_the_scene_it_goes_to_and_closes_its_bars_on_the_way
         late,
     ]);
     engine.begin_film(1920, 1080);
-    let there = engine.film_fit("tall").expect("a fit");
+    let there = engine.film_fit("tall", FILM).expect("a fit");
     assert!(engine.film_flight("one", "tall", 0.0, there, 100.0));
     assert!(engine.film_bars().is_empty());
     assert!(engine
