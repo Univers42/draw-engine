@@ -373,6 +373,9 @@ pub struct DrawEngine {
     /// Which piece each thing dragged out of its scene was in, by its id: that scene, and the
     /// key. Session state, so that dragged back it is where it was (`pieces.rs`).
     left_piece: HashMap<String, (String, Option<f64>)>,
+    /// What lay in a scene when this board was opened: a film she has seen, whose order a
+    /// first press leaves alone (`pieces.rs` › `Pieces::kept`).
+    opened_with: HashSet<String>,
     /// The pieces asked for in each scene, by its frame (`pieces.rs`): what the next thing
     /// made there begins. Session state: nothing of it is stored but what is then made.
     piece_notes: HashMap<String, Vec<pieces::PieceNote>>,
@@ -539,6 +542,7 @@ impl DrawEngine {
             last_made_in: None,
             last_made_loose: None,
             left_piece: HashMap::new(),
+            opened_with: HashSet::new(),
             piece_notes: HashMap::new(),
             made_from: HashMap::new(),
             alt_held: false,
@@ -610,6 +614,12 @@ impl DrawEngine {
         self.adjusting_underlay = None;
         // Whatever the painter holds is a picture of the scene this replaced.
         self.scene.start_journal();
+        self.opened_with = self
+            .scene
+            .iter_ordered()
+            .filter(|el| el.frame_id.is_some() && !el.is_deleted)
+            .map(|el| el.id.clone())
+            .collect();
         // Built by adding every element, so every element was pending for the host —
         // and the first edit after loading a board sent the whole board as its delta:
         // five megabytes of JSON for one stroke on a board of 2,000, serialised here and

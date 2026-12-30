@@ -197,11 +197,12 @@ impl<'a> Pieces<'a> {
     /// entrances in turn and one to a place: whole numbers from 1, the same whoever begins.
     /// What is there from the start has the key beside it, and is there from the start still.
     ///
-    /// `None` for a scene that is **only drawn**, whose things a first press makes one
-    /// piece: that is what it is for. It is said to be more than that when anything in it
-    /// says how it comes in, when it goes or what it does — which, together at once and all
-    /// as the first of them, would be lost without a word.
-    fn kept(&self, scene: EnterKind) -> Option<Vec<f64>> {
+    /// `None` for a scene **only drawn, and all of it since the board was opened**, whose
+    /// things a first press makes one piece: that is what it is for. Anything there before
+    /// (`opened`) is a film she has seen, and anything that says how it comes in, when it goes
+    /// or what it does was arranged; together at once, that would be lost without a word.
+    /// Beside what was there before, what she has only drawn since is one piece, after it.
+    fn kept(&self, scene: EnterKind, opened: &HashSet<String>) -> Option<Vec<f64>> {
         let says = |place: &Place<'_>| {
             let element = place.element;
             let enters = element.enter.as_ref();
@@ -210,25 +211,31 @@ impl<'a> Pieces<'a> {
                     || element.leave.is_some()
                     || element.acts.as_ref().is_some_and(|acts| !acts.is_empty()))
         };
-        if self.cut() || !self.places.iter().any(says) {
+        let from_before = |place: &Place<'_>| !place.there && opened.contains(&place.element.id);
+        let arranged = self.places.iter().any(says);
+        if self.cut() || !(arranged || self.places.iter().any(from_before)) {
             return None;
         }
         let own: Vec<&DrawElement> = self.places.iter().map(|place| place.element).collect();
-        let mut keys = Vec::with_capacity(own.len());
+        let mut keys: Vec<Option<f64>> = Vec::with_capacity(own.len());
         let mut entrances = 0u32;
         while keys.len() < own.len() {
             let from = keys.len();
-            entrances += u32::from(!self.places[from].there);
-            keys.resize(unit_end(&own, from), f64::from(entrances.max(1)));
+            let to = unit_end(&own, from);
+            let there = self.places[from].there;
+            let new = !there && !arranged && !self.places[from..to].iter().any(from_before);
+            entrances += u32::from(!there && !new);
+            keys.resize(to, (!new).then(|| f64::from(entrances.max(1))));
         }
-        Some(keys)
+        let since = f64::from(entrances + 1);
+        Some(keys.into_iter().map(|key| key.unwrap_or(since)).collect())
     }
 }
 
 /// How many pieces the keys of [`Pieces::kept`] come to.
 fn kept_count(keys: &[f64]) -> usize {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let last = keys.last().map_or(0, |key| *key as usize);
+    let last = keys.iter().copied().fold(0.0, f64::max) as usize;
     last
 }
 
@@ -335,7 +342,7 @@ impl DrawEngine {
         let timing = self.scene.get(frame).and_then(|el| el.scene.as_ref());
         let count = match asked {
             Some(_) => {
-                let kept = pieces.kept(self.entrance_in(frame));
+                let kept = pieces.kept(self.entrance_in(frame), &self.opened_with);
                 kept.map_or(pieces.keys.len(), |keys| kept_count(&keys)) + 1
             }
             None => pieces.keys.len(),
@@ -404,7 +411,7 @@ impl DrawEngine {
         let wait = after_pause.then_some(PIECE_PAUSE_MS);
         let pieces = self.pieces_of(&frame, &HashSet::new());
         let kept = pieces
-            .kept(self.entrance_in(&frame))
+            .kept(self.entrance_in(&frame), &self.opened_with)
             .map(|keys| kept_count(&keys));
         let (piece, asked) = (
             kept.unwrap_or(pieces.keys.len()) + 1,
@@ -609,7 +616,9 @@ impl DrawEngine {
         let pieces = self.pieces_of(frame, news);
         let asked = self.piece_asked(frame, &pieces).cloned();
         let cut = pieces.cut();
-        let kept = asked.as_ref().and_then(|_| pieces.kept(scene));
+        let kept = asked
+            .as_ref()
+            .and_then(|_| pieces.kept(scene, &self.opened_with));
         // In the order of the stack: the first of a new piece speaks for it.
         let mut given: Vec<(&DrawElement, Entrance)> = Vec::new();
         let mut begun: Option<Entrance> = None;

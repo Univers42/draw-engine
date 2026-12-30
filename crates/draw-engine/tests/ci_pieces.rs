@@ -1397,19 +1397,47 @@ fn a_pause_longer_than_the_longest_is_played_as_the_longest() {
 }
 
 #[test]
-fn a_scene_that_is_only_drawn_is_the_first_piece_together() {
+fn what_she_draws_before_her_first_press_is_the_first_piece_together() {
     // What is there from the start says nothing of an order she would lose.
     let mut engine = board(vec![
         entering(stroke("sky", ONE), EnterKind::None),
-        stroke("a", ONE),
-        stroke("b", ONE),
         in_steps(frame_at(ONE, 0.0)),
     ]);
+    let (a, b) = (draw(&mut engine, 0), draw(&mut engine, 1));
     let begun = engine.next_piece(false).expect("a scene");
     assert_eq!((begun.piece, begun.first, begun.kept), (2, true, false));
-    draw(&mut engine, 0);
-    assert_eq!(step_of(&engine, "a"), step_of(&engine, "b"));
-    assert_eq!(key_of(&engine, "a"), None);
+    draw(&mut engine, 2);
+    assert_eq!(step_of(&engine, &a), step_of(&engine, &b));
+    assert_eq!(key_of(&engine, &a), None);
+}
+
+#[test]
+fn a_scene_drawn_before_today_plays_as_it_did_and_what_is_new_comes_after_it() {
+    let before = vec![
+        stroke("a", ONE),
+        grouped(stroke("b", ONE), &["g"]),
+        grouped(stroke("c", ONE), &["g"]),
+        stroke("d", ONE),
+        frame_at(ONE, 0.0),
+    ];
+    let was = starts(&before, ONE);
+    let mut engine = board(before);
+    let (e, f) = (draw(&mut engine, 0), draw(&mut engine, 1));
+    let begun = engine.next_piece(false).expect("a scene");
+    // Three entrances from before, what she drew today, and the one she asks for.
+    assert_eq!((begun.piece, begun.first, begun.kept), (5, true, true));
+    assert_eq!(engine.piece_facts().count, 5);
+    let g = draw(&mut engine, 2);
+    assert_eq!(engine.piece_facts().count, 5);
+    let now = starts(&engine.get_scene(), ONE);
+    for (id, start) in &was {
+        assert_close(now[id], *start);
+    }
+    assert_eq!(
+        (key_of(&engine, &e), key_of(&engine, &f)),
+        (Some(4.0), Some(4.0))
+    );
+    assert!(now[&e] > now["d"] && now[&g] > now[&e]);
 }
 
 #[test]
