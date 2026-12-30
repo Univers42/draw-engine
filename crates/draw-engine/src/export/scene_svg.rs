@@ -322,6 +322,11 @@ impl Writer<'_> {
     /// A clip of four-cornered bands, each growing from one end while the entrance goes
     /// from `from` to `to`, one after another: a marker's sweeps, a scribble's passes.
     /// `bands` are whole, the first going out and the next coming back.
+    ///
+    /// They are **one path** and not a shape each. Chromium works out what several shapes
+    /// of a clip cover between them, and for some boxes gets it wrong: a stripe of the
+    /// colour is missing, and stays missing in the finished picture. One path is filled as
+    /// it is, and the bands, all wound the same way, add up.
     fn bands(
         &mut self,
         clock: &Clock<'_>,
@@ -330,30 +335,34 @@ impl Writer<'_> {
         (from, to): (f64, f64),
     ) -> String {
         #[allow(clippy::cast_precision_loss)]
-        let each = (to - from) / bands.len().max(1) as f64;
-        let mut body = String::new();
-        for (index, band) in bands.iter().enumerate() {
-            let band = band.map(|p| [p[0] + at[0], p[1] + at[1]]);
-            #[allow(clippy::cast_precision_loss)]
-            let begins = from + each * index as f64;
-            let so_far = |progress: f64| {
-                let part = ((progress - begins) / each).clamp(0.0, 1.0);
-                let [a, b, c, d] = band;
-                corners_of(&if index % 2 == 0 {
+        let begins = |index: usize| from + (to - from) * index as f64 / bands.len().max(1) as f64;
+        let so_far = |progress: f64| -> String {
+            let band = |(index, band): (usize, &[[f64; 2]; 4])| {
+                let (begins, ends) = (begins(index), begins(index + 1));
+                // One that is given no time is there or it is not.
+                let part = if progress >= ends {
+                    1.0
+                } else {
+                    ((progress - begins) / (ends - begins)).clamp(0.0, 1.0)
+                };
+                let [a, b, c, d] = band.map(|p| [p[0] + at[0], p[1] + at[1]]);
+                let corners = if index % 2 == 0 {
                     [a, lerp(a, b, part), lerp(d, c, part), d]
                 } else {
                     [lerp(b, a, part), b, c, lerp(c, d, part)]
-                })
+                };
+                path_through(&corners, true)
             };
-            let _ = write!(
-                body,
-                "<polygon points=\"{}\">{}</polygon>",
-                corners_of(&band),
-                clock.animate("points", &[begins, begins + each], so_far)
-            );
-        }
+            bands.iter().enumerate().map(band).collect()
+        };
+        let breaks: Vec<f64> = (0..=bands.len()).map(begins).collect();
         let id = self.id();
-        let _ = write!(self.defs, "<clipPath id=\"{id}\">{body}</clipPath>");
+        let _ = write!(
+            self.defs,
+            "<clipPath id=\"{id}\"><path d=\"{}\">{}</path></clipPath>",
+            so_far(to),
+            clock.animate("d", &breaks, so_far)
+        );
         id
     }
 

@@ -531,6 +531,43 @@ mod as_things_on_the_board {
         assert_eq!(places[places.len() - 1], [280.0, 90.0]);
     }
 
+    /// A line drawn up or to the left goes past its first point on the other side: it is
+    /// kept by the corner of its box, as one drawn by hand is, and a click anywhere along
+    /// it picks it up.
+    #[test]
+    fn a_line_is_picked_up_wherever_it_is_drawn() {
+        for d in ["M10 20C40 0 60 40 90 20", "M90 45L50 5L10 30", "M80 40H20"] {
+            let made = on_board(vec![lined(d, 3.0)]);
+            let line = &made[0];
+            let [min_x, min_y, ..] = points_bounds(line.points.as_deref().unwrap());
+            assert_eq!([min_x, min_y], [0.0, 0.0], "{d}: from its box's corner");
+            for [x, y] in places(line) {
+                assert!(hit_test_element(line, x, y, 1.0), "{d}: at {x}, {y}");
+            }
+        }
+    }
+
+    /// One kept by its first point, as boards made before that have them, is picked up
+    /// where it is too.
+    #[test]
+    fn a_line_kept_by_its_first_point_is_picked_up_where_it_is() {
+        let mut line = on_board(vec![lined("M90 45L50 5L10 30", 3.0)]).remove(0);
+        let first = line.points.as_deref().unwrap()[0];
+        let there = places(&line);
+        line.x += first[0];
+        line.y += first[1];
+        for p in line.points.as_mut().unwrap() {
+            *p = [p[0] - first[0], p[1] - first[1]];
+        }
+        for [x, y] in there {
+            assert!(hit_test_element(&line, x, y, 1.0), "at {x}, {y}");
+        }
+        assert!(
+            !hit_test_element(&line, line.x + line.width / 2.0, line.y + 20.0, 1.0),
+            "and not where it is not"
+        );
+    }
+
     /// The board's pen has round ends only: a line whose ends are flat stops half its
     /// width short, so that its ink ends where the picture's does.
     #[test]

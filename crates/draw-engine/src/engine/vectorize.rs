@@ -443,11 +443,16 @@ impl DrawEngine {
             .map(|half| (pressure_for_radius(width, *half, THINNING) * 1000.0).round() / 1000.0)
             .collect();
 
+        // Kept by the corner of its box, as `end_freedraw` keeps one drawn by hand.
+        let corner = points.iter().fold(first, |corner, p| Point {
+            x: corner.x.min(p.x),
+            y: corner.y.min(p.y),
+        });
         let mut line = create_element(
             DrawElementType::Freedraw,
             Geometry {
-                x: first.x,
-                y: first.y,
+                x: corner.x,
+                y: corner.y,
                 width: 0.0,
                 height: 0.0,
             },
@@ -457,7 +462,7 @@ impl DrawEngine {
         line.points = Some(
             points
                 .iter()
-                .map(|p| [round2(p.x - first.x), round2(p.y - first.y)])
+                .map(|p| [round2(p.x - corner.x), round2(p.y - corner.y)])
                 .collect(),
         );
         let span = local_box(&line);
@@ -627,6 +632,8 @@ impl DrawEngine {
         let mut picture = image.clone();
         picture.id = new_element_id();
         picture.data_url = Some(data_url.into());
+        // How the old one is drawn in was read off its pixels; the new one has paths.
+        picture.draw_plan = None;
         picture.version = 1;
         picture.version_nonce = rand_int();
         picture.updated = self.now_ms;
