@@ -750,3 +750,29 @@ fn a_very_long_curve_is_not_given_more_points_than_an_element_may_hold() {
         assert!(count <= 10_000, "a piece has {count} points");
     }
 }
+
+/// A sweep that touched only what it takes no part of says so: nothing on the board, and
+/// nothing said, is an eraser that does not work.
+#[test]
+fn a_cut_over_what_it_takes_no_part_of_says_so_and_only_then() {
+    let frame = frame_at_origin(400.0);
+    let text = text_at(200.0, 150.0, 200.0, 40.0);
+    let mut engine = cutter(vec![frame, text.clone(), long_line()]);
+    engine.drain_events();
+    let mut said = |x: f64, from: f64, to: f64| {
+        engine.begin_pointer(x, from, false, false);
+        engine.move_pointer(x, to, false, false);
+        engine.end_pointer();
+        engine.drain_events().notice
+    };
+    assert_eq!(said(300.0, 100.0, 180.0), Some(Notice::EraseTakesNoPart));
+    assert_eq!(
+        said(300.0, 260.0, 340.0),
+        None,
+        "the empty middle of a frame"
+    );
+    assert_eq!(said(300.0, 100.0, 300.0), None, "a line under it went");
+    assert_eq!(said(300.0, 260.0, 340.0), None, "and nothing is remembered");
+    let left = alive(&engine);
+    assert!(left.iter().any(|e| e.id == text.id), "the text is whole");
+}

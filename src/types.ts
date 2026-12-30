@@ -800,7 +800,9 @@ export type DrawNotice =
   /** The click is inside a shape with a gap too wide to close. Nothing was painted. */
   | "fill-region-open"
   /** The click would have recoloured something another person holds. Nothing was painted. */
-  | "fill-held";
+  | "fill-held"
+  /** The eraser went over something it takes no part of, and nothing went. */
+  | "erase-takes-no-part";
 
 export interface DrawEngineOptions {
   canvas: HTMLCanvasElement;

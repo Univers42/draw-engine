@@ -125,20 +125,35 @@ fn a_fit_keeps_clear_of_the_chrome() {
 }
 
 /// `getCommonBounds` of nothing is `[0, 0, 0, 0]`, and the oracle divides by its size
-/// unguarded: scale-down stops at 100%, contain runs to the zoom limit — the oracle's,
-/// 3000%, which is where this lands still. The engine's own limit is ten decades off and
-/// nowhere an empty board should send anyone.
+/// unguarded: scale-down stops at 100%, contain runs to its zoom limit, 3000%.
 #[test]
 fn an_empty_board_is_fitted_as_the_origin_as_the_oracle_does() {
-    let mut engine = engine_with_scene(vec![]);
-    engine.set_now(0.0);
-    engine.zoom_to_fit();
-    assert_camera(landed(&mut engine), 400.0, 300.0, 1.0);
+    for fit in [
+        DrawEngine::zoom_to_fit,
+        DrawEngine::zoom_to_fit_selection_in_viewport,
+    ] {
+        let mut engine = engine_with_scene(vec![]);
+        engine.set_now(0.0);
+        fit(&mut engine);
+        assert_camera(landed(&mut engine), 400.0, 300.0, 1.0);
+    }
+}
 
+/// A departure from the oracle (2026-12-30), which goes to 3000% here: there is nothing to
+/// fill the room with, so the view stays where it is.
+#[test]
+fn shift_three_on_an_empty_board_does_nothing() {
     let mut engine = engine_with_scene(vec![]);
     engine.set_now(0.0);
+    engine.set_camera(Camera {
+        x: 120.0,
+        y: -40.0,
+        scale: 0.5,
+    });
+    let before = engine.camera;
     engine.zoom_to_fit_selection();
-    assert_camera(landed(&mut engine), 400.0, 300.0, ORACLE_MAX_ZOOM);
+    assert_eq!(engine.camera_target(), before);
+    assert_eq!(landed(&mut engine), before);
 }
 
 /// A host easing the camera itself asks where the engine's own ease is headed, so it can
@@ -238,4 +253,45 @@ fn asked_for_less_motion_it_is_there_at_once() {
     engine.set_reduced_motion(true);
     assert_close(engine.show_in_room(Some("scene")), 0.0);
     assert!(engine.camera.y < 0.0, "{:?}", engine.camera);
+}
+
+fn named(mut scene: DrawElement, id: &str) -> DrawElement {
+    scene.id = id.into();
+    scene
+}
+
+#[test]
+fn the_scene_in_view_is_the_one_that_fills_what_is_seen() {
+    // Two scenes side by side, the second one further to the right than the canvas is wide.
+    let first = named(a_scene(0.0, 0.0, 700.0, 500.0), "first");
+    let second = named(a_scene(900.0, 0.0, 700.0, 500.0), "second");
+    let mut engine = engine_with_scene(vec![first, second]);
+    assert_eq!(engine.scene_in_view().as_deref(), Some("first"));
+    engine.camera.x = -400.0;
+    assert_eq!(engine.scene_in_view().as_deref(), Some("first"));
+    engine.camera.x = -900.0;
+    assert_eq!(engine.scene_in_view().as_deref(), Some("second"));
+    // Nowhere near one.
+    engine.camera.x = -9000.0;
+    assert_eq!(engine.scene_in_view(), None);
+}
+
+#[test]
+fn a_scene_under_the_chrome_is_not_in_view_and_a_moving_camera_is_judged_where_it_goes() {
+    // The first is above the sheet, the second behind it.
+    let above = named(a_scene(200.0, 60.0, 300.0, 200.0), "above");
+    let behind = named(a_scene(0.0, 310.0, 800.0, 290.0), "behind");
+    let mut engine = engine_with_scene(vec![above, behind]);
+    assert_eq!(engine.scene_in_view().as_deref(), Some("behind"));
+    under_a_sheet(&mut engine);
+    assert_eq!(engine.scene_in_view().as_deref(), Some("above"));
+    engine.set_now(0.0);
+    assert!(engine.show_in_room(Some("behind")) > 0.0);
+    assert_eq!(engine.scene_in_view().as_deref(), Some("behind"));
+}
+
+#[test]
+fn a_board_with_no_scene_has_none_in_view() {
+    let engine = engine_with_scene(vec![box_at(0.0, 0.0, 700.0, 500.0)]);
+    assert_eq!(engine.scene_in_view(), None);
 }

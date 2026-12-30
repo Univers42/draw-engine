@@ -292,3 +292,24 @@ fn a_text_is_left_alone() {
     click(&mut engine, 300.0, 200.0);
     assert_eq!(engine.export_json(), before);
 }
+
+/// A fill has no stretch between crossings: pointed at, it stays, and that is said.
+#[test]
+fn a_trim_on_a_fill_or_a_text_takes_nothing_and_says_so() {
+    let mut engine = trimmer(vec![
+        filled(box_at(100.0, 100.0, 100.0, 80.0)),
+        text_at(300.0, 100.0, 120.0, 40.0),
+        line(100.0, 400.0, 500.0, 400.0),
+    ]);
+    engine.drain_events();
+    for x in [150.0, 340.0] {
+        click(&mut engine, x, 120.0);
+        let notice = engine.drain_events().notice;
+        assert_eq!(notice, Some(Notice::EraseTakesNoPart), "at {x}");
+    }
+    click(&mut engine, 250.0, 300.0);
+    assert_eq!(engine.drain_events().notice, None, "bare paper");
+    click(&mut engine, 300.0, 400.0);
+    assert_eq!(engine.drain_events().notice, None, "a line went");
+    assert_eq!(alive(&engine).len(), 2);
+}

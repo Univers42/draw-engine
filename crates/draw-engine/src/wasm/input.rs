@@ -743,6 +743,13 @@ impl WasmEngine {
         takes
     }
 
+    /// The scene that fills what is seen of the board, by its frame's id; none when no
+    /// scene is in sight.
+    #[wasm_bindgen(js_name = sceneInView)]
+    pub fn scene_in_view(&self) -> Option<String> {
+        self.cell.borrow().engine.scene_in_view()
+    }
+
     #[wasm_bindgen(js_name = zoomToFitSelectionInViewport)]
     pub fn zoom_to_fit_selection_in_viewport(&self) {
         self.cell

@@ -18,6 +18,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::camera::Point;
+use crate::engine::types::Notice;
 use crate::engine::DrawEngine;
 use crate::scene::clip::{carve, CarveOptions, Region};
 use crate::scene::element::{new_element_id, rand_int, DrawElement};
@@ -77,6 +78,8 @@ pub(crate) struct CutSession {
     /// How many times this sweep a carve was refused and the area left as it was
     /// (`ClipFailure`). For the debug snapshot: a sweep that seems to skip is this.
     refused: usize,
+    /// The sweep has touched something it takes no part of ([`Notice::EraseTakesNoPart`]).
+    passed: bool,
 }
 
 impl CutSession {
@@ -124,6 +127,11 @@ fn bounds_of(ring: &[Point]) -> [f64; 4] {
             ]
         },
     )
+}
+
+/// Whether a trim takes a stretch of it: a fill has none.
+fn trimmable(class: Option<CutClass>) -> bool {
+    matches!(class, Some(CutClass::Path | CutClass::Outline))
 }
 
 /// What is left of an element, as the elements the release will write, and which of
@@ -218,6 +226,21 @@ impl DrawEngine {
         (cut.then_some(Left { pieces, areas }), refused)
     }
 
+    /// Remembers that the sweep went over something it takes no part of, `whole` saying of
+    /// which kinds that is. Not what is locked or held: neither is the eraser's at all.
+    fn note_passed(&mut self, from: Point, to: Point, whole: impl Fn(Option<CutClass>) -> bool) {
+        if self.cutting.passed {
+            return;
+        }
+        let reach = self.eraser_reach();
+        self.cutting.passed = self.scene.iter_ordered().any(|element| {
+            !element.is_deleted
+                && whole(cut_class(element))
+                && !self.untouchable(element)
+                && crate::segment_hits_element(element, from, to, reach)
+        });
+    }
+
     /// Cuts everything the sweep from `from` to `to` passes over — in the session, not in
     /// the document.
     ///
@@ -237,6 +260,7 @@ impl DrawEngine {
     /// sweep that only grazes the outside of a bow can pass without cutting it.
     pub(crate) fn cut_along(&mut self, from: Point, to: Point) {
         let reach = self.eraser_reach();
+        self.note_passed(from, to, |class| class.is_none());
         let mut changes: Vec<(String, Option<CutEntry>)> = Vec::new();
         let mut refused = 0;
         for element in self.scene.iter_ordered().filter(|el| !el.is_deleted) {
@@ -333,6 +357,7 @@ impl DrawEngine {
     /// crossing with something that same move took away. The next move sees what is left.
     pub(crate) fn trim_along(&mut self, from: Point, to: Point) {
         let reach = self.eraser_reach();
+        self.note_passed(from, to, |class| !trimmable(class));
         let pixel = 1.0 / self.camera.scale;
         // Every stroke on the board, as it stands.
         let board: Vec<OnBoard<'_>> = self
@@ -352,8 +377,7 @@ impl DrawEngine {
         let mut changes: Vec<(String, CutEntry)> = Vec::new();
         for (index, drawn) in board.iter().enumerate() {
             let (element, pieces) = (drawn.element, &drawn.strokes);
-            let trimmable = matches!(cut_class(element), Some(CutClass::Path | CutClass::Outline));
-            if !trimmable || self.untouchable(element) {
+            if !trimmable(cut_class(element)) || self.untouchable(element) {
                 continue;
             }
             let stamp = (element.version, element.version_nonce);
@@ -449,6 +473,9 @@ impl DrawEngine {
     pub(super) fn commit_cut(&mut self) {
         let mut session = std::mem::take(&mut self.cutting);
         if session.is_empty() {
+            if session.passed {
+                self.events.notice = Some(Notice::EraseTakesNoPart);
+            }
             return;
         }
         // In the order of the scene, so the same sweep writes the same document.

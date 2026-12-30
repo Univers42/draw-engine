@@ -44,6 +44,10 @@ const BEFORE_A_BLINK_MS: f64 = 1000.0;
 /// Of how many moments of a motion the still one is chosen: one every 80 ms, so an eye
 /// that is shut for 160 is caught shut.
 const STILL_LOOKS: u32 = 50;
+/// How many points of drawing are looked at at each of those moments, whatever the
+/// selection holds: a fiftieth or so of what a heavy board has, so the fifty looks cost
+/// about what showing it once does.
+const STILL_POINTS: usize = 4000;
 /// The scene of what is in none: its entrance is that of a plain frame.
 const NO_SCENE: &str = "";
 
@@ -192,6 +196,15 @@ struct Moving {
 
 impl Moving {
     fn at(&self, t_ms: f64) -> HashMap<String, Moved> {
+        self.of(self.cast.iter(), t_ms)
+    }
+
+    /// Where the things of `cast` are at `t_ms`.
+    fn of<'a>(
+        &'a self,
+        cast: impl Iterator<Item = &'a DrawElement> + Clone,
+        t_ms: f64,
+    ) -> HashMap<String, Moved> {
         // It takes its motion up as it does on arriving, and lets it go the same way: the
         // thing is not dropped back from wherever four seconds left it. An act counts from
         // the arrival by the same clock, and would be undone by that.
@@ -200,18 +213,36 @@ impl Moving {
         } else {
             t_ms.min(self.length - t_ms).max(0.0)
         };
-        let mut moved = scene_motion_since(self.cast.iter(), |_| Some(since), self.clock + t_ms);
+        let mut moved = scene_motion_since(cast, |_| Some(since), self.clock + t_ms);
         moved.retain(|_, moved| !moved.is_still());
         moved
     }
 
+    /// Some of what moves, evenly from first to last, for [`Self::still`]: all of it where
+    /// it is few, and never none.
+    fn some_of_it(&self) -> Vec<&DrawElement> {
+        let moving = |element: &&DrawElement| element.motion.is_some() || element.acts.is_some();
+        // A thing with no line of its own is worked out too: no less than a short line.
+        let weight = |element: &DrawElement| element.points.as_ref().map_or(0, Vec::len).max(16);
+        let all: usize = self.cast.iter().filter(moving).map(weight).sum();
+        if all <= STILL_POINTS {
+            return self.cast.iter().collect();
+        }
+        let every = all.div_ceil(STILL_POINTS);
+        self.cast.iter().filter(moving).step_by(every).collect()
+    }
+
     /// The moment that says the most: the one that has things furthest from where they
     /// rest. Half-way through a sway is a sway at rest.
+    ///
+    /// ponytail: of a big selection it is the best moment of a sample, each looked at by
+    /// itself, off what carries it. Where every thing moves its own way another moment may
+    /// say a little more.
     fn still(&self) -> f64 {
-        let rest: HashMap<&str, &DrawElement> = self
-            .cast
+        let cast = self.some_of_it();
+        let rest: HashMap<&str, &DrawElement> = cast
             .iter()
-            .map(|element| (element.id.as_str(), element))
+            .map(|element| (element.id.as_str(), *element))
             .collect();
         let looks = (1..STILL_LOOKS).map(|look| {
             let t = self.length * f64::from(look) / f64::from(STILL_LOOKS);
@@ -221,7 +252,8 @@ impl Moving {
                     rest.get(id.as_str()).and_then(|it| it.points.as_deref()),
                 )
             };
-            (t, self.at(t).iter().map(far).sum::<f64>())
+            let there = self.of(cast.iter().copied(), t);
+            (t, there.iter().map(far).sum::<f64>())
         });
         looks
             .fold(

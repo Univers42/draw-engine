@@ -78,6 +78,9 @@ pub enum Notice {
     /// The click would have recoloured a shape, or paint, that someone else in the room
     /// holds. Nothing was painted. A fresh design, 2026-12-30.
     FillHeld,
+    /// The eraser went over something it takes no part of — a text, a frame, a picture; a
+    /// fill, when it trims — and nothing went. A fresh design, 2026-12-30.
+    EraseTakesNoPart,
 }
 
 #[derive(Clone, Debug, Default)]
