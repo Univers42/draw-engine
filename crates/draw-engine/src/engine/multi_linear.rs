@@ -403,7 +403,7 @@ impl DrawEngine {
     /// radius is about how accurately a hand can aim, which is a fact about the screen:
     /// left in world units it would be a tenth of a shape when zoomed in and would
     /// swallow the whole drawing when zoomed out.
-    fn confirm_tolerance(&self) -> f64 {
+    pub(super) fn confirm_tolerance(&self) -> f64 {
         LINE_CONFIRM_THRESHOLD / self.camera.scale
     }
 }
