@@ -139,10 +139,25 @@ impl DrawEngine {
         element.is_underlay() && !self.is_adjusting(&element.id)
     }
 
-    /// Whether the tracing picture `id` is the one being moved or resized: it was asked for
-    /// and is still what is selected.
+    /// Whether `id` is a tracing picture still: an undo or a peer can make the one in hand an
+    /// ordinary picture again, or take it away.
+    pub(super) fn is_live_underlay(&self, id: &str) -> bool {
+        self.scene
+            .get(id)
+            .is_some_and(|el| el.is_underlay() && !el.is_deleted)
+    }
+
+    /// The tracing picture being moved or resized: it was asked for, is one still, and is
+    /// still what is selected.
+    pub(super) fn underlay_in_hand(&self) -> Option<&str> {
+        self.adjusting_underlay
+            .as_deref()
+            .filter(|id| self.selected_ids.contains(*id) && self.is_live_underlay(id))
+    }
+
+    /// Whether the tracing picture `id` is the one in hand.
     pub(crate) fn is_adjusting(&self, id: &str) -> bool {
-        self.adjusting_underlay.as_deref() == Some(id) && self.selected_ids.contains(id)
+        self.underlay_in_hand() == Some(id)
     }
 
     /// `locked`, as the hand finds it: a tracing picture is stored locked for good, and is
@@ -237,10 +252,7 @@ impl DrawEngine {
             _ => None,
         };
         let scene = selected.or_else(|| self.drawing_scene().map(str::to_owned));
-        let adjusting = self
-            .adjusting_underlay
-            .clone()
-            .filter(|id| self.is_adjusting(id));
+        let adjusting = self.underlay_in_hand().map(str::to_owned);
         // The one in hand speaks first: its rows are the ones on screen.
         let shown = adjusting
             .as_deref()

@@ -245,6 +245,8 @@ impl DrawEngine {
             .filter_map(|el| el.bound_text_id.clone())
             .collect();
         doomed.extend(labels);
+        // A tracing picture goes with its scene, and not out of somebody else's hand.
+        doomed.retain(|id| !(self.is_held(id) && self.is_live_underlay(id)));
         crate::scene::binding::release_bindings_to_removed(&mut self.scene, &doomed);
 
         let now = self.now_ms;

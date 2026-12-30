@@ -195,7 +195,9 @@ impl ExportFrame {
         elements: impl IntoIterator<Item = &'a DrawElement> + Clone,
         options: &ExportOptions,
     ) -> Self {
-        let options = at_depth(elements.clone(), options);
+        // A tracing picture is in no export, so its scale is not the drawing's either.
+        let drawn = elements.clone().into_iter().filter(|el| !el.is_underlay());
+        let options = at_depth(drawn, options);
         Self::for_bounds(root_bounds(elements), &options)
     }
 

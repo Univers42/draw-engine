@@ -489,9 +489,11 @@ impl DrawEngine {
     ///
     /// In a scene drawn in pieces it is their whole pieces that are changed, when
     /// `whole_pieces`: a piece enters as its first member says, and one stroke of it told
-    /// to pop would say so and do nothing (`pieces.rs`).
-    fn change_entrance(&mut self, whole_pieces: bool, change: impl Fn(&mut Entrance)) {
+    /// to pop would say so and do nothing (`pieces.rs`). `change` is told whether what it
+    /// changes is itself selected, for what is each thing's own.
+    fn change_entrance(&mut self, whole_pieces: bool, change: impl Fn(&mut Entrance, bool)) {
         let selected = self.entering_selection();
+        let own: HashSet<String> = selected.iter().map(|el| el.id.clone()).collect();
         let told: Vec<DrawElement> = if whole_pieces {
             self.with_their_pieces(selected)
         } else {
@@ -501,7 +503,7 @@ impl DrawEngine {
             .iter()
             .filter_map(|element| {
                 let mut entrance = element.enter.clone().unwrap_or_default();
-                change(&mut entrance);
+                change(&mut entrance, own.contains(&element.id));
                 let said = !entrance.says_nothing_in(self.scene_entrance_of(element));
                 let next = said.then_some(entrance);
                 (next != element.enter).then(|| {
@@ -570,7 +572,17 @@ impl DrawEngine {
             from,
             order,
         };
-        self.change_entrance(whole, |entrance| patch.onto(entrance));
+        let of_its_piece = super::EntrancePatch {
+            order: None,
+            ..patch
+        };
+        self.change_entrance(whole, |entrance, selected| {
+            if selected {
+                patch.onto(entrance);
+            } else {
+                of_its_piece.onto(entrance);
+            }
+        });
     }
 
     /// Sets how long the selection stays once it has arrived: `Some` milliseconds and it
