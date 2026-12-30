@@ -19,7 +19,10 @@
 //! - [`layout`] — [`layout::layout_text`], the one function every writer lays a text out
 //!   with: wrap from the source, measure, place a label in its shape and grow the shape
 //!   (`redrawTextBoundingBox`), plus the anchors a free text keeps as it changes.
-//! - [`font`] — the families: their CSS stacks, line heights and baseline metrics.
+//! - [`font`] — the families: their CSS stacks, line heights, baseline metrics and the
+//!   weights each has.
+//! - [`styled_width`] — a line's width with the space between its letters, which every width
+//!   here goes through; and [`SpacedLine`], where each letter of such a line is painted.
 //!
 //! Parity is asserted, not assumed: `tests/ci_text_wrap_oracle.rs` replays
 //! `tests/fixtures/text-wrap.oracle.json`, which `tools/text-oracle/generate.mjs` produces by
@@ -31,6 +34,9 @@ pub mod measure;
 mod unicode;
 pub mod wrap;
 
-pub use layout::{layout_text, Laid, Measure};
-pub use measure::{CachedMetrics, FontKey, MeasureCache, TextMetrics, MEMO_BYTES, MEMO_LIMIT};
-pub use wrap::{parse_tokens, wrap_lines, wrap_text, WrappedLine};
+pub use layout::{layout_text, Laid, Measure, Setting};
+pub use measure::{
+    styled_width, CachedMetrics, FontKey, MeasureCache, SpacedLine, TextMetrics, MEMO_BYTES,
+    MEMO_LIMIT,
+};
+pub use wrap::{parse_tokens, takes_spacing, wrap_lines, wrap_text, WrappedLine};

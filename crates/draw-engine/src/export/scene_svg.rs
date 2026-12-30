@@ -48,6 +48,7 @@ use crate::scene::geometry::rotation_center;
 use crate::scene::motion::element_matrix;
 use crate::scene::playback::{Cue, EnterKind, Reveal, WipeFrom};
 use crate::text::layout::unit_of;
+use crate::text::Measure;
 
 /// How many straight steps an entrance that eases is written in.
 const EASED_IN: usize = 16;
@@ -281,6 +282,8 @@ fn lerp(a: [f64; 2], b: [f64; 2], t: f64) -> [f64; 2] {
 /// The file as it is written: the clips and masks everything needs, in one place before it.
 struct Writer<'a> {
     palette: ExportPalette<'a>,
+    /// What places the letters of a spaced text, as the board's own layout did.
+    measure: &'a Measure<'a>,
     defs: String,
     /// What every id in the file begins with, so two such files in one page keep apart.
     prefix: String,
@@ -411,7 +414,7 @@ impl Writer<'_> {
         let inside = match element.kind {
             DrawElementType::Text => return self.text(element, clock),
             DrawElementType::StickyNote | DrawElementType::Embed | DrawElementType::Frame => {
-                return element_svg(element, lookup, &self.palette)
+                return element_svg(element, lookup, &self.palette, self.measure)
             }
             DrawElementType::Image => self.picture(element, clock),
             DrawElementType::Freedraw => {
@@ -713,9 +716,10 @@ impl Writer<'_> {
             text.split('\n').count() as f64,
         );
         let mut seen = 0.0;
-        text_svg_with(element, &self.palette, |index, line| {
+        // A run is a line, or one letter of a spaced one: `seen` goes on from run to run.
+        text_svg_with(element, &self.palette, self.measure, |index, run| {
             let Some(clock) = clock else {
-                return escape_xml(line);
+                return escape_xml(run);
             };
             if clock.cue.kind == EnterKind::Pieces {
                 #[allow(clippy::cast_precision_loss)]
@@ -723,11 +727,11 @@ impl Writer<'_> {
                 return format!(
                     "{}{}",
                     hidden_before(clock.at(whole - 1e-6)),
-                    escape_xml(line)
+                    escape_xml(run)
                 );
             }
             let mut out = String::new();
-            for letter in letters_of(line) {
+            for letter in letters_of(run) {
                 // There as soon as the entrance is past the letters before it
                 // (`reveal::partial_text`).
                 let _ = write!(
@@ -1012,12 +1016,13 @@ pub struct PlayedScene<'a> {
 /// `everything` is the whole board, which a group's box is worked out over
 /// (`reveal::scratch_boxes`). The paper and the colours are `options`' and the theme's, as
 /// every export's are; no scene is carried in it, whatever `options` says: it is a film of
-/// the drawing, and not the drawing.
+/// the drawing, and not the drawing. `measure` places the letters of a spaced text.
 pub fn scene_that_draws_itself<'a>(
     scene: &PlayedScene<'a>,
     everything: impl Iterator<Item = &'a DrawElement>,
     options: &ExportOptions,
     theme: &crate::render::DrawTheme,
+    measure: &Measure,
 ) -> String {
     let PlayedScene {
         id: name,
@@ -1056,6 +1061,7 @@ pub fn scene_that_draws_itself<'a>(
         .collect();
     let mut writer = Writer {
         palette: ExportPalette::of(theme, options),
+        measure,
         defs: String::new(),
         prefix: format!("d{prefix}-"),
         count: 0,

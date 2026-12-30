@@ -109,13 +109,18 @@ impl DrawEngine {
         let local_y = unrotated.y + element.height / 2.0;
         let line_height_px =
             layout::font_size_of(element) * crate::scene::resolved_line_height(element);
-        let wrap_width = self.wrap_width(element).unwrap_or(f64::INFINITY);
+        // Along the line everything is in the letters' own widths, as the face has them:
+        // the box is that many times narrower or wider.
+        let set = layout::setting_of(element);
+        let font = set.font;
+        let local_x = local_x / set.squeeze;
+        let wrap_width = self
+            .wrap_width(element)
+            .map_or(f64::INFINITY, |width| set.unsqueezed(width));
         let align = crate::scene::resolved_text_align(element);
-        let anchor_x = crate::render::text_anchor_x(align, element.width);
-        let family = crate::scene::resolved_font_family(element).unwrap_or(FontKey::LEGACY);
-        let font = FontKey::new(family, layout::font_size_of(element));
+        let anchor_x = crate::render::text_anchor_x(align, element.width) / set.squeeze;
         let byte_offset = self.with_measure(|measure| {
-            let line_fn = |s: &str| (measure.line_width)(s, font);
+            let line_fn = |s: &str| measure.advance(s, font);
             let metrics = measure.cache.metrics(font, &line_fn);
             let lines = crate::text::wrap_lines(text, wrap_width, &metrics);
             let Some(row) = lines
@@ -179,6 +184,7 @@ impl DrawEngine {
         element.font_family = Some(self.next_font_family);
         element.line_height =
             crate::text::font::family(self.next_font_family).map(|family| family.line_height);
+        self.next_lettering.write(&mut element);
         element.text_align = self.next_text_align;
         element.vertical_align = self.next_vertical_align;
         element.size_scale = size_scale;
@@ -202,7 +208,7 @@ impl DrawEngine {
         let (width, height) = self.with_measure(|measure| {
             measure.size(
                 "",
-                layout::font_of(&label),
+                layout::setting_of(&label),
                 crate::scene::resolved_line_height(&label),
             )
         });
@@ -596,7 +602,7 @@ impl DrawEngine {
                 (font, 1.0)
             } else if size.is_finite() && size > 0.0 {
                 (
-                    FontKey::new(font.family(), super::DEFAULT_FONT_SIZE),
+                    font.at_size(super::DEFAULT_FONT_SIZE),
                     size / super::DEFAULT_FONT_SIZE,
                 )
             } else {
@@ -653,7 +659,7 @@ impl DrawEngine {
             let prev = self.with_measure(|measure| {
                 measure.size(
                     element.text.as_deref().unwrap_or_default(),
-                    layout::font_of(element),
+                    layout::setting_of(element),
                     crate::scene::resolved_line_height(element),
                 )
             });

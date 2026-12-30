@@ -45,6 +45,9 @@ pub struct PaintView<'a> {
     /// family. The layer key includes this so a frame painted with the fallback is never
     /// reused. Not part of the scene revision — it is local to this client.
     pub fonts_epoch: u64,
+    /// The widths the board's texts were laid out by, for the painter to place the letters
+    /// of a spaced line without measuring them again (`render/lettering.rs`).
+    pub text_cache: &'a crate::text::MeasureCache,
     /// The elements the gesture in progress changes each frame, drawn live over a cached
     /// picture of everything else. Empty between gestures. See `engine/live.rs`.
     pub live: &'a std::collections::HashSet<String>,
@@ -707,6 +710,7 @@ impl DrawEngine {
             elements,
             scene_revision,
             fonts_epoch,
+            text_cache: &self.text_cache,
             live: self.scene.live(),
             static_revision: self.scene.static_revision(),
             erasing: &self.erasing,

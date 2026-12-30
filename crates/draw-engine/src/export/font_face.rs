@@ -125,7 +125,8 @@ pub const SHIPPED_FONT_FACES: &[ShippedFace] = &[
     },
     // The two condensed faces, which are this project's and not the oracle's
     // (`text/font.rs`). Oswald's two files are one variable face: a declaration names no
-    // weight, as the oracle's names none, and a face declared so draws its 400.
+    // weight, as the oracle's names none, and a face declared so draws its 400 — until a
+    // text asks for another (`weights_asked`).
     ShippedFace {
         id: 60,
         name: "Oswald",
@@ -268,8 +269,31 @@ pub fn font_face_files(elements: &[&DrawElement]) -> Vec<&'static str> {
 }
 
 /// One declaration: the oracle's own text, with the family and a `data:` URL in it.
-fn declaration(family: &str, payload: &str) -> String {
-    format!("@font-face {{ font-family: {family}; src: url({payload}); }}")
+///
+/// `weights` is ours, and only for a face some text asks another weight of
+/// ([`crate::text::font::weight_plan`]). Chromium, WebKit and Firefox take a variable
+/// file's own range when none is declared (run 2026-12-30: 700 comes out as wide either
+/// way); it is written for a viewer that reads no weight as the normal one, as CSS did
+/// before there were variable files, and would thicken that by a rule of its own.
+fn declaration(family: &str, weights: Option<(u16, u16)>, payload: &str) -> String {
+    let weights = weights.map_or(String::new(), |(lightest, heaviest)| {
+        format!(" font-weight: {lightest} {heaviest};")
+    });
+    format!("@font-face {{ font-family: {family};{weights} src: url({payload}); }}")
+}
+
+/// The range of weights `face` is declared with: its own, when one of these texts is drawn
+/// at a weight it has to be asked for.
+fn weights_asked(elements: &[&DrawElement], face: &ShippedFace) -> Option<(u16, u16)> {
+    let asked = elements.iter().any(|element| {
+        !element.is_deleted
+            && element.kind == crate::scene::DrawElementType::Text
+            && crate::scene::resolved_font_family_id(element) == Some(face.id)
+            && crate::text::layout::font_of(element).weight().is_some()
+    });
+    crate::text::font::family(face.id)
+        .and_then(|family| family.weights)
+        .filter(|_| asked)
 }
 
 /// The `<defs>` an SVG of these elements carries its font declarations in.
@@ -284,9 +308,14 @@ fn declaration(family: &str, payload: &str) -> String {
 pub fn font_face_defs(elements: &[&DrawElement]) -> String {
     let declarations: Vec<String> = families_used(elements)
         .into_iter()
-        .flat_map(|face| face.files.iter().map(|path| (face.name, *path)))
-        .filter_map(|(family, path)| {
-            bytes_of(path).map(|bytes| declaration(family, &data_url(bytes)))
+        .flat_map(|face| {
+            let weights = weights_asked(elements, face);
+            face.files
+                .iter()
+                .map(move |path| (face.name, weights, *path))
+        })
+        .filter_map(|(family, weights, path)| {
+            bytes_of(path).map(|bytes| declaration(family, weights, &data_url(bytes)))
         })
         .collect();
     format!(

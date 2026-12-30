@@ -65,6 +65,17 @@ pub struct TextEditLayout {
     pub line_height: f64,
     /// An Excalidraw family id, `0` for the system stack of a text with none.
     pub font_family: u8,
+    /// The weight to ask of the face, for one that has several and is not at its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_weight: Option<u16>,
+    /// The stroke round the letters for a weight the face has not got, in the font size's
+    /// own units; 0 for none.
+    pub thickening: f64,
+    /// The space after each letter, in em; 0 for a text in a script drawn whole.
+    pub letter_spacing: f64,
+    /// How wide the letters are drawn, 1 as the face has them. `width` is the box as it is
+    /// on the board, so the editor's own is this many times narrower.
+    pub squeeze: f64,
     pub text_align: TextAlign,
     pub vertical_align: VerticalAlign,
     /// Radians: the label's shape's, `0` on an arrow.
@@ -242,6 +253,9 @@ impl DrawEngine {
         } else {
             size / layout::DEFAULT_FONT_SIZE
         };
+        let set = layout::setting_of(element);
+        // The browser would take a joined script apart to space it; the canvas does not.
+        let apart = crate::text::takes_spacing(element.text.as_deref().unwrap_or_default());
         Some(TextEditLayout {
             id: element.id.clone(),
             x: screen.x,
@@ -252,6 +266,10 @@ impl DrawEngine {
             line_height: crate::scene::resolved_line_height(element),
             font_family: crate::scene::resolved_font_family(element)
                 .unwrap_or(crate::text::FontKey::LEGACY),
+            font_weight: set.font.weight(),
+            thickening: layout::thickening_of(element) * size / by,
+            letter_spacing: if apart { set.font.spacing() } else { 0.0 },
+            squeeze: set.squeeze,
             text_align: crate::scene::resolved_text_align(element),
             vertical_align: crate::scene::resolved_vertical_align(element),
             angle: element.angle,

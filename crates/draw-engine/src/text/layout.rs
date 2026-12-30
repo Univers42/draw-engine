@@ -23,8 +23,9 @@
 
 use crate::camera::Point;
 use crate::scene::element::{
-    is_auto_resize, resolved_font_family, resolved_line_height, resolved_text_align,
-    resolved_vertical_align, source_text, DrawElement, DrawElementType, TextAlign, VerticalAlign,
+    is_auto_resize, resolved_font_family, resolved_letter_spacing, resolved_line_height,
+    resolved_squeeze, resolved_text_align, resolved_vertical_align, source_text, DrawElement,
+    DrawElementType, TextAlign, VerticalAlign,
 };
 use crate::scene::figure::{self, FigureKind, FigureParams};
 
@@ -34,7 +35,8 @@ use crate::scene::sticky::{
     STICKY_NOTE_MIN_SIZE, STICKY_NOTE_PADDING,
 };
 
-use super::{FontKey, MeasureCache};
+use super::font::weight_plan;
+use super::{styled_width, FontKey, MeasureCache};
 
 /// Excalidraw's `BOUND_TEXT_PADDING` (`packages/common/src/constants.ts@1118751f:417`):
 /// the air between a label and its shape's outline.
@@ -166,22 +168,80 @@ pub const DEFAULT_FONT_SIZE: f64 = 20.0;
 #[derive(Clone, Copy)]
 pub struct Measure<'a> {
     pub cache: &'a MeasureCache,
-    /// The advance width of one line (never holding `\n`) in a font, kerning included.
+    /// The advance width of one line (never holding `\n`) in a font, kerning included and
+    /// the space between its letters not: [`Self::advance`] adds that.
     pub line_width: &'a dyn Fn(&str, FontKey) -> f64,
 }
 
+/// How a text is set: the font its letters are shaped in, and how wide they are drawn —
+/// 1 as the face has them, 0.5 half as wide.
+///
+/// The letter width is geometry and nothing else: a line is shaped and measured as its
+/// face has it, and every width is taken through it here. So it is not in [`FontKey`], and
+/// a slider passed over it fills no cache.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Setting {
+    pub font: FontKey,
+    pub squeeze: f64,
+}
+
+impl From<FontKey> for Setting {
+    fn from(font: FontKey) -> Self {
+        Self { font, squeeze: 1.0 }
+    }
+}
+
+impl Setting {
+    pub fn at_size(self, size: f64) -> Self {
+        Self {
+            font: self.font.at_size(size),
+            ..self
+        }
+    }
+
+    /// The width a line of letters as the face has them may be, to be `width` once drawn.
+    ///
+    /// With a hair to spare: a text kept at the width it was measured at is asked for that
+    /// width divided back, which can come out a rounding under the line it held, and wrap
+    /// its last word.
+    pub fn unsqueezed(self, width: f64) -> f64 {
+        const HAIR: f64 = 1e-12;
+        if self.squeeze == 1.0 {
+            width
+        } else {
+            width / self.squeeze * (1.0 + HAIR)
+        }
+    }
+}
+
+/// How `text` is set.
+pub fn setting_of(text: &DrawElement) -> Setting {
+    Setting {
+        font: font_of(text),
+        squeeze: resolved_squeeze(text),
+    }
+}
+
 impl Measure<'_> {
+    /// The advance of one line in `font`, the space between its letters included.
+    pub fn advance(&self, line: &str, font: FontKey) -> f64 {
+        styled_width((self.line_width)(line, font), line, font)
+    }
+
     /// `text` soft-wrapped to `max_width` (`wrapText`), through the per-hard-line memo.
-    pub fn wrap(&self, text: &str, max_width: f64, font: FontKey) -> String {
-        let line_width = |line: &str| (self.line_width)(line, font);
-        self.cache.wrap_text(text, max_width, font, &line_width)
+    pub fn wrap(&self, text: &str, max_width: f64, set: impl Into<Setting>) -> String {
+        let set = set.into();
+        let line_width = |line: &str| self.advance(line, set.font);
+        self.cache
+            .wrap_text(text, set.unsqueezed(max_width), set.font, &line_width)
     }
 
     /// `measureText`: the widest line, and a line height per line. An empty line
     /// measures as a space, as the oracle's does, so a text of blank lines still has a
     /// width to click.
-    pub fn size(&self, text: &str, font: FontKey, line_height: f64) -> (f64, f64) {
-        let line_width = |line: &str| (self.line_width)(line, font);
+    pub fn size(&self, text: &str, set: impl Into<Setting>, line_height: f64) -> (f64, f64) {
+        let Setting { font, squeeze } = set.into();
+        let line_width = |line: &str| self.advance(line, font);
         let mut width = 0.0_f64;
         let mut lines = 0usize;
         for line in text.split('\n') {
@@ -189,16 +249,23 @@ impl Measure<'_> {
             width = width.max(self.cache.line_width(font, line, &line_width));
             lines += 1;
         }
-        (width, lines as f64 * font.size() * line_height)
+        (width * squeeze, lines as f64 * font.size() * line_height)
     }
 }
 
-/// The font a text is measured and drawn in.
+/// The font a text is measured and drawn in. The one place a text's is made: see
+/// [`FontKey`].
 pub fn font_of(text: &DrawElement) -> FontKey {
-    FontKey::new(
-        resolved_font_family(text).unwrap_or(FontKey::LEGACY),
-        font_size_of(text),
-    )
+    let family = resolved_font_family(text);
+    FontKey::new(family.unwrap_or(FontKey::LEGACY), font_size_of(text))
+        .at_weight(weight_plan(family, text.font_weight).ask)
+        .spaced(resolved_letter_spacing(text))
+}
+
+/// How wide a stroke is laid round `text`'s letters for the weight its face has not got,
+/// in em ([`weight_plan`]).
+pub fn thickening_of(text: &DrawElement) -> f64 {
+    weight_plan(resolved_font_family(text), text.font_weight).thicken
 }
 
 pub fn font_size_of(text: &DrawElement) -> f64 {
@@ -579,17 +646,17 @@ pub fn fitting_font_size(label: &DrawElement, container: &DrawElement, measure: 
 
 fn unit_fitting_font_size(label: &DrawElement, container: &DrawElement, measure: &Measure) -> f64 {
     const MIN: f64 = crate::selection::transform::MIN_FONT_SIZE;
-    let font = font_of(label);
+    let set = setting_of(label);
     let line_height = resolved_line_height(label);
     let drawn = label.text.as_deref().unwrap_or("");
-    let max_width = bound_text_max_width(container, font.size());
+    let mut size = set.font.size();
+    let max_width = bound_text_max_width(container, size);
     let max_height = bound_text_max_height(container, label.height);
-    let wrapped = measure.wrap(drawn, max_width, font);
-    let (mut width, mut height) = measure.size(&wrapped, font, line_height);
-    let mut size = font.size();
+    let wrapped = measure.wrap(drawn, max_width, set);
+    let (mut width, mut height) = measure.size(&wrapped, set, line_height);
     while (width > max_width || height > max_height) && size > MIN {
         size = (size - 1.0).max(MIN);
-        (width, height) = measure.size(drawn, FontKey::new(font.family(), size), line_height);
+        (width, height) = measure.size(drawn, set.at_size(size), line_height);
     }
     size
 }
@@ -648,14 +715,14 @@ fn unit_layout_text(
             container: (laid.container != *note).then_some(laid.container),
         };
     }
-    let font = font_of(text);
+    let set = setting_of(text);
     let line_height = resolved_line_height(text);
     let source = source_text(text);
     let lines = match wrap_width(text, container) {
-        Some(max_width) => measure.wrap(source, max_width, font),
+        Some(max_width) => measure.wrap(source, max_width, set),
         None => source.to_owned(),
     };
-    let (width, height) = measure.size(&lines, font, line_height);
+    let (width, height) = measure.size(&lines, set, line_height);
 
     let mut next = text.clone();
     next.original_text = Some(source.to_owned());
@@ -845,7 +912,7 @@ pub fn min_text_width(text: &DrawElement, measure: &Measure) -> f64 {
 
 fn unit_min_text_width(text: &DrawElement, measure: &Measure) -> f64 {
     measure
-        .size("", font_of(text), resolved_line_height(text))
+        .size("", setting_of(text), resolved_line_height(text))
         .0
         + BOUND_TEXT_PADDING * 2.0
 }
@@ -879,15 +946,15 @@ pub fn min_container_size(label: &DrawElement, measure: &Measure) -> (f64, f64) 
 
 fn unit_min_container_size(label: &DrawElement, measure: &Measure) -> (f64, f64) {
     use super::TextMetrics;
-    let font = font_of(label);
-    let line_width = |line: &str| (measure.line_width)(line, font);
+    let Setting { font, squeeze } = setting_of(label);
+    let line_width = |line: &str| measure.advance(line, font);
     let metrics = measure.cache.metrics(font, &line_width);
     let widest = DUMMY_TEXT
         .chars()
         .map(|c| metrics.char_width(c))
         .fold(0.0_f64, f64::max);
     (
-        widest + BOUND_TEXT_PADDING * 2.0,
+        widest * squeeze + BOUND_TEXT_PADDING * 2.0,
         font.size() * resolved_line_height(label) + BOUND_TEXT_PADDING * 2.0,
     )
 }
@@ -1125,12 +1192,12 @@ fn unit_sticky_layout(
     let min = STICKY_NOTE_MIN_FONT_SIZE.min(ceiling);
     let max_width = (base_width - STICKY_NOTE_PADDING * 2.0).max(1.0);
     let max_height = (base_height - STICKY_NOTE_BODY_INSET_Y).max(0.0);
-    let family = resolved_font_family(label).unwrap_or(FontKey::LEGACY);
+    let set = setting_of(label);
     let line_height = resolved_line_height(label);
     let fit = |size: f64| {
-        let font = FontKey::new(family, size);
-        let text = measure.wrap(&source, max_width, font);
-        let (width, height) = measure.size(&text, font, line_height);
+        let set = set.at_size(size);
+        let text = measure.wrap(&source, max_width, set);
+        let (width, height) = measure.size(&text, set, line_height);
         FontFit {
             text,
             font_size: size,
@@ -1140,7 +1207,7 @@ fn unit_sticky_layout(
     };
     let blank = source.trim().is_empty();
     let fitted = if blank {
-        let (width, height) = measure.size("", FontKey::new(family, ceiling), line_height);
+        let (width, height) = measure.size("", set.at_size(ceiling), line_height);
         FontFit {
             text: String::new(),
             font_size: ceiling,

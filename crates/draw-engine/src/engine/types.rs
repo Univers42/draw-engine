@@ -400,11 +400,14 @@ pub fn merge_style_patch(
         opacity: patch.opacity.or(base.opacity),
         roundness: patch.roundness.or(base.roundness),
         // Never carried in `next_style`: the next text's font lives in the engine's own
-        // `next_font_size`/`next_font_family`/`next_text_align`, which `apply_style` writes
-        // directly — see `engine/selection_style.rs`.
+        // `next_font_size`/`next_font_family`/`next_text_align`/`next_lettering`, which
+        // `apply_style` writes directly — see `engine/selection_style.rs`.
         font_family: None,
         font_size: None,
         text_align: None,
+        font_weight: None,
+        letter_spacing: None,
+        squeeze: None,
         // Never carried either: a figure's kind/sides/ratio edit only ever reaches an
         // already selected figure. The next figure's own params live in the engine's
         // `next_figure`, which `apply_style` writes directly for a kind pick.

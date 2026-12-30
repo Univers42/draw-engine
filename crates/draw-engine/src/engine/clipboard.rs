@@ -867,12 +867,15 @@ impl DrawEngine {
         if scope.elements.is_empty() {
             return None;
         }
-        Some(crate::scene_to_svg(
-            &scope.elements,
-            &scope.frame,
-            options,
-            &self.theme,
-        ))
+        Some(self.with_measure(|measure| {
+            crate::export::scene_to_svg_measured(
+                &scope.elements,
+                &scope.frame,
+                options,
+                &self.theme,
+                measure,
+            )
+        }))
     }
 
     /// The scene `frame_id` as one SVG that draws itself: its entrances, on the timeline
@@ -897,18 +900,22 @@ impl DrawEngine {
             .copied()
             .filter(|element| !element.is_deleted && !crate::scene::is_frame(element))
             .collect();
-        Some(crate::export::scene_svg::scene_that_draws_itself(
-            &crate::export::scene_svg::PlayedScene {
-                id: frame_id,
-                elements,
-                cues: crate::scene::playback::scene_cues(self.scene.iter_ordered(), frame_id),
-                step: crate::scene::playback::scene_step_ms(frame),
-                frame: scope.frame,
-            },
-            self.scene.iter_ordered(),
-            options,
-            &self.theme,
-        ))
+        let scene = crate::export::scene_svg::PlayedScene {
+            id: frame_id,
+            elements,
+            cues: crate::scene::playback::scene_cues(self.scene.iter_ordered(), frame_id),
+            step: crate::scene::playback::scene_step_ms(frame),
+            frame: scope.frame,
+        };
+        Some(self.with_measure(|measure| {
+            crate::export::scene_svg::scene_that_draws_itself(
+                &scene,
+                self.scene.iter_ordered(),
+                options,
+                &self.theme,
+                measure,
+            )
+        }))
     }
 
     /// What an export is **of**: the box and the elements, for the current selection.

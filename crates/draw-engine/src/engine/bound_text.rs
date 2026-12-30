@@ -129,7 +129,11 @@ impl DrawEngine {
         let at = layout::bound_text_position(container, &text);
         let source = source_text(&text).to_owned();
         let (width, height) = self.with_measure(|measure| {
-            measure.size(&source, layout::font_of(&text), resolved_line_height(&text))
+            measure.size(
+                &source,
+                layout::setting_of(&text),
+                resolved_line_height(&text),
+            )
         });
         text.container_id = None;
         // Only a note's label has a ceiling (`:95`).

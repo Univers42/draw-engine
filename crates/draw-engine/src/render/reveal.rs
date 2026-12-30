@@ -480,8 +480,9 @@ pub fn wipe_clip(width: f64, height: f64, from: WipeFrom, progress: f64) -> Vec<
 /// small ones each crossing a stroke of it. A group is the run of a scene's children that
 /// share their outermost group, the run an entrance is (`scene/playback.rs` ›
 /// `scene_cues`). The box is the one at rest, turned or not, and a little over
-/// ([`SCRATCH_MARGIN_UNITS`] times the largest member's unit, and its widest line), so
-/// the last pass leaves nothing of an edge still covered.
+/// ([`SCRATCH_MARGIN_UNITS`] times the largest member's unit, its widest line, and what a
+/// text's lettering puts outside its box), so the last pass leaves nothing of an edge still
+/// covered.
 pub fn scratch_boxes<'a>(
     ordered: impl Iterator<Item = &'a DrawElement>,
     reveal: &std::collections::HashMap<String, Reveal>,
@@ -540,7 +541,11 @@ pub fn scratch_boxes<'a>(
                     max_x: a.max_x.max(b.max_x),
                     max_y: a.max_y.max(b.max_y),
                 }));
-                margin = margin.max(SCRATCH_MARGIN_UNITS * unit_of(member) + member.stroke_width);
+                margin = margin.max(
+                    SCRATCH_MARGIN_UNITS * unit_of(member)
+                        + member.stroke_width
+                        + super::bounds::lettering_reach(member),
+                );
             }
             let Some(bounds) = bounds else {
                 continue;

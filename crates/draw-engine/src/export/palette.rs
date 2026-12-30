@@ -225,6 +225,15 @@ fn rgb_to_hex(r: u8, g: u8, b: u8, alpha: f64) -> String {
     format!("{hex}{:02x}", (alpha.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
+/// `color` with nothing seen through it, and how much of it there is: 1 for a colour that
+/// is solid already, which is given back as it was written, and for one this cannot read.
+pub(crate) fn solid_and_alpha(color: &str) -> (String, f64) {
+    match parse_css_color(color) {
+        Some((r, g, b, alpha)) if alpha < 1.0 => (rgb_to_hex(r, g, b, 1.0), alpha),
+        _ => (color.to_owned(), 1.0),
+    }
+}
+
 /// A CSS colour as channels and an alpha, or `None` for one this cannot read.
 pub(crate) fn parse_css_color(color: &str) -> Option<(u8, u8, u8, f64)> {
     let value = color.trim();

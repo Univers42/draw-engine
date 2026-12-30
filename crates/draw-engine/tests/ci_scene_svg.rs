@@ -8,6 +8,7 @@
 mod common;
 use common::*;
 use draw_engine::export::ExportOptions;
+use draw_engine::render::lettering::text_plan;
 use draw_engine::render::reveal::ease_out;
 use draw_engine::render::reveal::*;
 use draw_engine::scene::draw_plan::{DrawPlan, TraceLines};
@@ -260,6 +261,120 @@ fn letters_are_there_when_the_player_has_them() {
             .filter(|c| *c != '\n' && *c != '\u{301}')
             .count();
         assert_eq!(there, wanted, "at {t}");
+    }
+}
+
+/// Every letter 0.6 of the size wide, whatever the face.
+fn even(line: &str, font: draw_engine::text::FontKey) -> f64 {
+    line.chars().count() as f64 * font.size() * 0.6
+}
+
+/// A letter of the file: its baseline, where it starts along it, itself, and when it is
+/// there.
+#[derive(Clone, Debug)]
+struct Letter {
+    y: f64,
+    x: f64,
+    is: String,
+    from: f64,
+}
+
+/// The letters of a spaced text, each in the `<tspan x>` that places it.
+fn placed_letters(svg: &str) -> Vec<Letter> {
+    let mut letters: Vec<Letter> = Vec::new();
+    for line in svg.split("<text ").skip(1) {
+        let line = line.split("</text>").next().expect("closed");
+        let y = attribute(&format!(" {line}"), "y").expect("a baseline");
+        for letter in line.split("<tspan x=").skip(1) {
+            let x = letter.split('"').nth(1).expect("a place");
+            letters.push(Letter {
+                y: y.parse().expect("a number"),
+                x: x.parse().expect("a number"),
+                is: letter
+                    .split('<')
+                    .filter_map(|tag| tag.split('>').nth(1))
+                    .collect(),
+                from: shown_at(letter).first().copied().unwrap_or(0.0),
+            });
+        }
+    }
+    letters
+}
+
+/// A title with all three of the lettering rows set comes in where it will stand: at each
+/// moment the file shows the letters the player has, in the places the player has them.
+#[test]
+fn a_spaced_thickened_squeezed_title_has_its_letters_where_the_player_has_them() {
+    for kind in [EnterKind::Draw, EnterKind::Pieces] {
+        let mut title = told("a", text_at(40.0, 30.0, 400.0, 240.0), kind);
+        title.text = Some("Harbour\nof <3".into());
+        title.original_text = title.text.clone();
+        title.font_size = Some(100.0);
+        title.font_family = Some(2);
+        title.text_align = Some(TextAlign::Center);
+        title.font_weight = Some(900);
+        title.letter_spacing = Some(0.1);
+        title.squeeze = Some(0.5);
+        let mut engine = engine_with_scene(vec![
+            frame(),
+            told("b", box_at(0.0, 300.0, 10.0, 10.0), EnterKind::Draw),
+            title,
+        ]);
+        engine.set_measure_line(even);
+        engine.fonts_loaded();
+        let elements = engine.get_scene();
+        let title = elements.iter().find(|el| el.id == "a").expect("the title");
+        let text = title.text.clone().expect("words");
+        let svg = engine
+            .export_scene_svg(FRAME, &ExportOptions::default())
+            .expect("a scene");
+
+        // Five steps past the one weight it has, drawn half as wide.
+        assert_eq!(svg.matches("stroke-width=\"7.5\"").count(), 2, "{kind:?}");
+        assert_eq!(svg.matches("transform=\"scale(0.5 1)\"").count(), 2);
+        let letters = placed_letters(&svg);
+        assert_eq!(
+            letters.iter().map(|l| l.is.as_str()).collect::<String>(),
+            "Harbourof &lt;3",
+            "{kind:?}: every letter in a place of its own"
+        );
+        // 60 of the letter and 10 of the gap; the shorter line begins a letter further in.
+        assert_close(letters[1].x - letters[0].x, 70.0);
+        assert_close(letters[7].x - letters[0].x, 70.0);
+
+        let cues = cues(&elements);
+        let cue = cues.iter().find(|cue| cue.id == "a").expect("its turn");
+        let cache = draw_engine::text::MeasureCache::new();
+        let measure = draw_engine::text::Measure {
+            cache: &cache,
+            line_width: &even,
+        };
+        let mut before = 0;
+        for share in [0.2, 0.55, 0.9] {
+            let t = cue.start + (cue.end - cue.start) * share + 0.01;
+            let progress = progress(&cues, "a", t);
+            let shown = match kind {
+                EnterKind::Draw => partial_text(&text, progress),
+                _ => partial_lines(&text, progress),
+            };
+            let plan = text_plan(title, shown, &measure);
+            let wanted: Vec<(f64, f64)> = plan
+                .lines
+                .iter()
+                .flat_map(|line| line.runs.iter().map(|(x, _)| (line.y, *x)))
+                .map(|(y, x)| (y * plan.by, x * plan.by))
+                .collect();
+            let there: Vec<&Letter> = letters.iter().filter(|l| l.from <= t).collect();
+            assert_eq!(there.len(), wanted.len(), "{kind:?} at {share}");
+            for (letter, (y, x)) in there.iter().zip(wanted) {
+                assert_close_msg(letter.x, x, format!("{kind:?} at {share}: {letter:?}"));
+                assert_close_msg(letter.y, y, format!("{kind:?} at {share}: {letter:?}"));
+            }
+            if kind == EnterKind::Draw {
+                assert!(there.len() > before && there.len() < letters.len());
+            }
+            before = there.len();
+        }
     }
 }
 
@@ -579,6 +694,7 @@ fn a_colour_that_is_not_one_cannot_write_into_the_file() {
         ("head", DrawElementType::Arrow),
         ("pen", DrawElementType::Freedraw),
         ("word", DrawElementType::Text),
+        ("bold", DrawElementType::Text),
         ("note", DrawElementType::StickyNote),
     ] {
         let mut element = told(id, box_at(10.0, 10.0, 80.0, 50.0), EnterKind::Draw);
@@ -588,6 +704,11 @@ fn a_colour_that_is_not_one_cannot_write_into_the_file() {
         element.fill_style = FillStyle::Solid;
         element.stroke_color = bad.into();
         element.background_color = bad.into();
+        // A thickened text writes its colour twice, and takes it apart to do so.
+        if id == "bold" {
+            element.font_weight = Some(900);
+            element.letter_spacing = Some(0.1);
+        }
         shapes.push(element);
     }
     let engine = engine_with_scene(shapes);
@@ -602,6 +723,10 @@ fn a_colour_that_is_not_one_cannot_write_into_the_file() {
             let scope = engine.export_scope(false, &options);
             let picture = engine.export_svg_of(&scope, &options).expect("a picture");
             for (what, svg) in [("film", film), ("picture", picture)] {
+                assert!(
+                    svg.contains("paint-order"),
+                    "setup: {what} has the bold one"
+                );
                 assert!(svg.contains("<path"), "setup: {what} has something in it");
                 assert!(!svg.contains("<script"), "{what}: {background} {dark_mode}");
             }

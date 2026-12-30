@@ -673,3 +673,28 @@ fn a_group_is_uncovered_over_the_box_of_all_of_it() {
     assert_eq!(boxes["b"], card);
     assert_eq!(boxes["words"], card);
 }
+
+/// A clip stays on what it uncovered, in a scene's file for good: a thickened letter's
+/// stroke goes outside the text's box, and more than the margin every thing has where the
+/// letters are large.
+#[test]
+fn the_box_a_text_is_uncovered_through_holds_a_thickened_letter() {
+    use draw_engine::{EnterKind, Reveal};
+    let left = |title: &draw_engine::DrawElement| {
+        let reveal = Reveal {
+            progress: 0.5,
+            kind: EnterKind::Scratch,
+            ..Reveal::BLANK
+        };
+        let reveal = std::iter::once(("title".to_owned(), reveal)).collect();
+        scratch_boxes(std::iter::once(title), &reveal)["title"].min_x
+    };
+    let mut title = in_scene(text_at(100.0, 100.0, 900.0, 600.0), "title");
+    title.font_size = Some(500.0);
+    title.font_family = Some(2);
+    let plain = left(&title);
+    assert_close(100.0 - plain, SCRATCH_MARGIN_UNITS + title.stroke_width);
+    title.font_weight = Some(900);
+    // 0.075 of the size, half of it outside.
+    assert_close(plain - left(&title), 18.75);
+}

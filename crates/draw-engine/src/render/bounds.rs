@@ -20,6 +20,19 @@ const MAX_RANDOMNESS_OFFSET: f64 = 2.0;
 /// transform can never clip a stroke.
 const SAFETY: f64 = 2.0;
 
+/// How far a text's lettering puts ink outside its box: a thickened letter's stroke is half
+/// outside it, and letters set closer than their own widths end past the box their
+/// advances add up to. Nothing for a text with neither, and for whatever is no text.
+pub(crate) fn lettering_reach(element: &DrawElement) -> f64 {
+    if element.kind != DrawElementType::Text {
+        return 0.0;
+    }
+    let em = crate::text::layout::thickening_of(element) / 2.0
+        + (-crate::scene::resolved_letter_spacing(element)).max(0.0);
+    em * crate::text::layout::font_size_of(element)
+        * crate::scene::resolved_squeeze(element).max(1.0)
+}
+
 /// The world-space box an element can paint into.
 ///
 /// Rotation-aware: the element's corners are rotated about its centre and the axis-
@@ -49,6 +62,8 @@ pub fn render_bounds(element: &DrawElement) -> WorldBounds {
     if element.kind == DrawElementType::Arrow {
         pad += MAX_ARROWHEAD_REACH * unit;
     }
+
+    pad += lettering_reach(element);
 
     let (min_x, min_y, max_x, max_y) = if element.angle == 0.0 {
         (rect.x, rect.y, rect.x + rect.width, rect.y + rect.height)

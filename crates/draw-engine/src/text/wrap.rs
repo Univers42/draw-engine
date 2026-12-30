@@ -220,6 +220,53 @@ fn emoji_at(cs: &[char], q: usize) -> Option<usize> {
     Some(end)
 }
 
+/// Whether `c` is of a script whose letters cannot be taken apart: they join (Arabic,
+/// Syriac, Mongolian), stack or reorder round a base (the scripts of India and South-East
+/// Asia), or run right to left, where placing them one by one from the left would write
+/// the word backwards.
+fn drawn_whole(c: char) -> bool {
+    matches!(c as u32,
+        0x0590..=0x08FF
+        | 0x0900..=0x109F
+        | 0x1780..=0x18AF
+        | 0xFB1D..=0xFDFF
+        | 0xFE70..=0xFEFE
+        | 0x10800..=0x10FFF
+        | 0x11000..=0x11FFF
+        | 0x1E800..=0x1EFFF)
+}
+
+/// The letters of `line`, as the bytes each takes: what letter spacing goes between
+/// (`text/measure.rs` › `styled_width`). One is what the wrapper never breaks inside — an
+/// emoji sequence, or a char with the marks that combine with it. `None` for a line that
+/// is drawn whole ([`drawn_whole`]), which takes no spacing.
+pub(crate) fn letters(line: &str) -> Option<Vec<(usize, usize)>> {
+    if !takes_spacing(line) {
+        return None;
+    }
+    let (chars, mut at): (Vec<char>, Vec<usize>) = line.char_indices().map(|(i, c)| (c, i)).unzip();
+    at.push(line.len());
+    let mut letters = Vec::with_capacity(chars.len());
+    let mut from = 0;
+    while from < chars.len() {
+        let mut to = emoji_at(&chars, from).unwrap_or(from + 1);
+        while chars.get(to).is_some_and(|&c| {
+            !nfc_boundary_before(c)
+                || matches!(c, '\u{200B}'..='\u{200D}' | '\u{FE00}'..='\u{FE0F}')
+        }) {
+            to += 1;
+        }
+        letters.push((at[from], at[to]));
+        from = to;
+    }
+    Some(letters)
+}
+
+/// Whether space can go between the letters of `text`: it holds nothing drawn whole.
+pub fn takes_spacing(text: &str) -> bool {
+    !text.chars().any(drawn_whole)
+}
+
 /// `getEmojiRegex().test(word)` (:585). The regex matches wherever a flag or an
 /// `EMOJI.MOST` char starts, and regional indicators are `Emoji_Presentation`, so this is
 /// "holds an `EMOJI.MOST` char".

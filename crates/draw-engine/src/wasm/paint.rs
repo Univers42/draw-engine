@@ -292,8 +292,9 @@ fn paint_uncovered(
 }
 
 thread_local! {
-    /// The canvas a picture's last tenth is put together on, kept from one frame to the
-    /// next and let go when the show is over ([`forget_coming_up`]).
+    /// The canvas a thing is put together on before it is laid on the board
+    /// ([`on_a_layer`]) — a picture's last tenth, a thickened text at half strength — kept
+    /// from one frame to the next and let go when the show is over ([`forget_coming_up`]).
     static COMING_UP: std::cell::RefCell<
         Option<(web_sys::HtmlCanvasElement, CanvasRenderingContext2d)>,
     > = const { std::cell::RefCell::new(None) };
@@ -320,12 +321,36 @@ fn paint_coming_up(
     whole: &impl Fn(&CanvasRenderingContext2d),
     drawn: &impl Fn(&CanvasRenderingContext2d),
 ) {
+    let together = |layer: &CanvasRenderingContext2d| {
+        layer.set_global_alpha(rest);
+        whole(layer);
+        let _ = layer.set_global_composite_operation("lighter");
+        layer.set_global_alpha(1.0 - rest);
+        drawn(layer);
+    };
+    let corners = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
+    // No canvas to be had: what is drawn is there, and the rest comes at the end.
+    on_a_layer(ctx, matrix, corners, &together, || drawn(ctx));
+}
+
+/// Puts something together on a canvas of its own and lays it on the board in one go, at
+/// the strength the context has. `corners` hold it, in the coordinates `matrix` takes to the
+/// board's pixels: only what of them is on the board is made. `together` paints it on the
+/// layer, whose matrix is set; `without` paints it when there is no canvas to be had.
+///
+/// One canvas, kept from one call to the next ([`forget_coming_up`]).
+fn on_a_layer(
+    ctx: &CanvasRenderingContext2d,
+    matrix: [f64; 6],
+    corners: [[f64; 2]; 4],
+    together: &impl Fn(&CanvasRenderingContext2d),
+    without: impl FnOnce(),
+) {
     let Some(board) = ctx.canvas() else {
         return;
     };
     // The pixels of the board its box can reach.
-    let corners = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]
-        .map(|corner| crate::render::deep::through(matrix, corner));
+    let corners = corners.map(|corner| crate::render::deep::through(matrix, corner));
     let span = |axis: usize, most: u32| {
         let along = corners.map(|corner| corner[axis]);
         let from = along.iter().copied().fold(f64::INFINITY, f64::min);
@@ -349,19 +374,14 @@ fn paint_coming_up(
             *kept = make_layer(held.0.max(need.0), held.1.max(need.1));
         }
         let Some((canvas, layer)) = kept.as_ref() else {
-            // No canvas to be had: what is drawn is there, and the rest comes at the end.
-            drawn(ctx);
+            without();
             return;
         };
         layer.save();
         layer.clear_rect(0.0, 0.0, width, height);
         let [a, b, c, d, e, f] = matrix;
         let _ = layer.set_transform(a, b, c, d, e - left, f - top);
-        layer.set_global_alpha(rest);
-        whole(layer);
-        let _ = layer.set_global_composite_operation("lighter");
-        layer.set_global_alpha(1.0 - rest);
-        drawn(layer);
+        together(layer);
         layer.restore();
 
         // At the strength the element is painted at, which the context still has.
@@ -2413,7 +2433,7 @@ fn paint_element(
         },
         DrawElementType::Freedraw => paint_freedraw(ctx, view, element),
         DrawElementType::Image => paint_image(ctx, view, element),
-        DrawElementType::Text => paint_text(ctx, view, element),
+        DrawElementType::Text => paint_text(ctx, view, element, frame.text_cache),
         DrawElementType::StickyNote => paint_sticky(ctx, view, element),
         _ => paint_shape(ctx, view, element),
     }
@@ -2920,7 +2940,19 @@ fn freehand_path(
 /// which is what puts the glyphs where the box measured them. A text with none — every
 /// board saved before families — keeps `"top"`, the top of each line on the top of its
 /// line box, exactly as it has always been drawn. See [`crate::render::text_line_placement`].
-fn paint_text(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawElement) {
+///
+/// # The letters
+///
+/// What is put down is the engine's plan ([`crate::render::lettering::text_plan`]), which
+/// the SVG writes too: the font asked for, one run a line or one a letter where they are
+/// spaced, a scale across for their width, and a stroke round them for a weight the face
+/// has not got.
+fn paint_text(
+    ctx: &CanvasRenderingContext2d,
+    view: [f64; 6],
+    element: &DrawElement,
+    cache: &crate::text::MeasureCache,
+) {
     let text = element.text.as_deref().unwrap_or("");
     // Still being traced as its scene is played: letter by letter.
     let text = tracing(element).map_or(text, |progress| partial_text(text, progress));
@@ -2932,33 +2964,114 @@ fn paint_text(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawElem
     if text.is_empty() {
         return;
     }
-    let (first, line_height) = crate::render::text_line_placement(element);
+    let plan = crate::render::lettering::text_plan(
+        element,
+        text,
+        &crate::text::Measure {
+            cache,
+            line_width: &super::measure_font_line,
+        },
+    );
 
     with_element_transform(ctx, view, element, || {
+        let baseline = crate::render::text_baseline(element);
+        if plan.thickening > 0.0 {
+            let ink =
+                INK.with(|ink| themed(ink.borrow_mut().drawn(&element.stroke_color)).into_owned());
+            let (solid, through) = crate::export::palette::solid_and_alpha(&ink);
+            let alpha = STATE.with(|s| s.borrow().alpha).unwrap_or(1.0);
+            if through < 1.0 || alpha < 1.0 {
+                paint_thickened_through(ctx, element, &plan, baseline, &solid, alpha * through);
+                return;
+            }
+        }
         // In the font the text has at 100%, scaled: a canvas asked for a font of a fifth
         // of a pixel — a text typed at 10,000% — paints every glyph on one spot
         // (`font::shaped`). The measure asks for the same font, so the box still fits.
-        let (font, by) = crate::text::font::shaped(
-            crate::text::layout::font_of(element),
-            crate::text::layout::unit_of(element),
-        );
-        set_font_cached(ctx, font);
-        if by != 1.0 {
-            let _ = ctx.scale(by, by);
+        set_font_cached(ctx, plan.font);
+        if plan.by != 1.0 || plan.squeeze != 1.0 {
+            let _ = ctx.scale(plan.by * plan.squeeze, plan.by);
         }
-        ctx.set_text_baseline(crate::render::text_baseline(element));
+        ctx.set_text_baseline(baseline);
         set_ink_fill(ctx, &element.stroke_color);
         // The two used to be a hard-coded pair chosen by `container_id`: centre for a
         // label, left for anything else. They are element properties now, and the anchor
         // and the canvas setting have to be derived from the same value — `fill_text`
         // places the line's anchor at x, and which end that is depends on `textAlign`.
-        let align = crate::scene::resolved_text_align(element);
-        ctx.set_text_align(crate::render::canvas_text_align(align));
-        let anchor_x = crate::render::text_anchor_x(align, element.width) / by;
-        for (i, line) in text.split('\n').enumerate() {
-            let _ = ctx.fill_text(line, anchor_x, (i as f64 * line_height + first) / by);
+        ctx.set_text_align(crate::render::canvas_text_align(plan.align));
+        if plan.thickening > 0.0 {
+            set_ink_stroke(ctx, &element.stroke_color);
+            set_line_width_cached(ctx, plan.thickening);
+            set_dash_cached(ctx, None);
+            // Its own, given back: every other stroke on this context has the corner a
+            // context is made with.
+            ctx.set_line_join("round");
+        }
+        put_down(ctx, &plan);
+        if plan.thickening > 0.0 {
+            ctx.set_line_join("miter");
         }
     });
+}
+
+/// Writes every run of `plan` on a context set for it: the letters, and the stroke round
+/// them when they are thickened.
+fn put_down(ctx: &CanvasRenderingContext2d, plan: &crate::render::lettering::TextPlan<'_>) {
+    for line in &plan.lines {
+        for &(x, run) in &line.runs {
+            let _ = ctx.fill_text(run, x, line.y);
+            if plan.thickening > 0.0 {
+                let _ = ctx.stroke_text(run, x, line.y);
+            }
+        }
+    }
+}
+
+/// A thickened text that something shows through: put together solid, off the board, and
+/// laid on it in one go at `alpha`. The stroke lies over the fill along every edge, so
+/// painted on the board itself at half strength each letter had a darker rim — and in the
+/// SVG, whose opacity is the whole text's, it has none.
+fn paint_thickened_through(
+    ctx: &CanvasRenderingContext2d,
+    element: &DrawElement,
+    plan: &crate::render::lettering::TextPlan<'_>,
+    baseline: &str,
+    solid: &str,
+    alpha: f64,
+) {
+    let matrix = ELEMENT_MATRIX.with(std::cell::Cell::get);
+    // Its box, and the room letters take outside theirs: a stroke's half, an accent, a
+    // tail. One letter's size on every side holds all of them.
+    let air = crate::text::layout::font_size_of(element) * plan.squeeze.max(1.0);
+    let (w, h) = (element.width.abs(), element.height.abs());
+    let corners = [
+        [-air, -air],
+        [w + air, -air],
+        [w + air, h + air],
+        [-air, h + air],
+    ];
+    let letters = |layer: &CanvasRenderingContext2d| {
+        layer.set_font(&crate::text::font::font_string(plan.font));
+        let _ = layer.scale(plan.by * plan.squeeze, plan.by);
+        layer.set_text_baseline(baseline);
+        layer.set_text_align(crate::render::canvas_text_align(plan.align));
+        let ink = color_value(solid);
+        FILL_KEY
+            .with(|key| js_sys::Reflect::set(layer.as_ref(), key, &ink))
+            .ok();
+        STROKE_KEY
+            .with(|key| js_sys::Reflect::set(layer.as_ref(), key, &ink))
+            .ok();
+        layer.set_line_width(plan.thickening);
+        layer.set_line_join("round");
+        put_down(layer, plan);
+    };
+    set_alpha_cached(ctx, alpha);
+    on_a_layer(ctx, matrix, corners, &letters, || letters(ctx));
+    // With no canvas to be had the letters went straight on, in a font, a colour and a
+    // width set past the caches.
+    STATE.with(|s| s.borrow_mut().reset());
+    FONT.with(|f| *f.borrow_mut() = None);
 }
 
 thread_local! {

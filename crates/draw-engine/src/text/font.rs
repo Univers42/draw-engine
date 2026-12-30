@@ -28,6 +28,11 @@ pub struct Family {
     pub units_per_em: f64,
     pub ascender: f64,
     pub descender: f64,
+    /// The weight its file is drawn at when none is asked for (`OS/2.usWeightClass`).
+    pub own_weight: u16,
+    /// The lightest and the heaviest it can be asked for, for a face whose file holds a
+    /// range of them; `None` for one with a single weight.
+    pub weights: Option<(u16, u16)>,
 }
 
 /// Excalifont, the family new text is written in (`DEFAULT_FONT_FAMILY`,
@@ -47,6 +52,8 @@ pub const FAMILIES: [Family; 10] = [
         units_per_em: 1000.0,
         ascender: 886.0,
         descender: -374.0,
+        own_weight: 400,
+        weights: None,
     },
     Family {
         id: 2,
@@ -55,6 +62,8 @@ pub const FAMILIES: [Family; 10] = [
         units_per_em: 2048.0,
         ascender: 1577.0,
         descender: -471.0,
+        own_weight: 400,
+        weights: None,
     },
     Family {
         id: 3,
@@ -63,6 +72,8 @@ pub const FAMILIES: [Family; 10] = [
         units_per_em: 2048.0,
         ascender: 1900.0,
         descender: -480.0,
+        own_weight: 400,
+        weights: None,
     },
     Family {
         id: 5,
@@ -71,6 +82,8 @@ pub const FAMILIES: [Family; 10] = [
         units_per_em: 1000.0,
         ascender: 886.0,
         descender: -374.0,
+        own_weight: 400,
+        weights: None,
     },
     Family {
         id: 6,
@@ -79,6 +92,8 @@ pub const FAMILIES: [Family; 10] = [
         units_per_em: 1000.0,
         ascender: 1011.0,
         descender: -353.0,
+        own_weight: 500,
+        weights: None,
     },
     Family {
         id: 7,
@@ -87,6 +102,8 @@ pub const FAMILIES: [Family; 10] = [
         units_per_em: 1000.0,
         ascender: 923.0,
         descender: -220.0,
+        own_weight: 400,
+        weights: None,
     },
     Family {
         id: 8,
@@ -95,6 +112,8 @@ pub const FAMILIES: [Family; 10] = [
         units_per_em: 1000.0,
         ascender: 750.0,
         descender: -250.0,
+        own_weight: 400,
+        weights: None,
     },
     Family {
         id: 9,
@@ -103,12 +122,14 @@ pub const FAMILIES: [Family; 10] = [
         units_per_em: 2048.0,
         ascender: 1854.0,
         descender: -434.0,
+        own_weight: 400,
+        weights: None,
     },
     // Oswald, "Version 4.103": `head.unitsPerEm` 1000, `hhea` 1193 / -289. Its line height
     // is its own ascent and descent, 1,482 / 1,000, to two places: at the 1.25 the
     // hand-drawn faces use, its accents would stand 0.12 em outside the line box
-    // (`vertical_offset`). One variable file per shard, `wght` 200 to 700; a text has no
-    // weight to ask for yet, so it is drawn at 400.
+    // (`vertical_offset`). One variable file per shard, `wght` 200 to 700, drawn at 400
+    // unless a text asks for another (`weight_plan`).
     Family {
         id: 60,
         css: "Oswald, sans-serif, Segoe UI Emoji",
@@ -116,6 +137,8 @@ pub const FAMILIES: [Family; 10] = [
         units_per_em: 1000.0,
         ascender: 1193.0,
         descender: -289.0,
+        own_weight: 400,
+        weights: Some((200, 700)),
     },
     // League Gothic, "Version 2.001": `head.unitsPerEm` 2000, `hhea` 1935 / -465, so
     // 2,400 / 2,000. The name is a Reserved Font Name and goes in whole.
@@ -126,6 +149,8 @@ pub const FAMILIES: [Family; 10] = [
         units_per_em: 2000.0,
         ascender: 1935.0,
         descender: -465.0,
+        own_weight: 400,
+        weights: None,
     },
 ];
 
@@ -142,10 +167,72 @@ pub fn css_stack(family_id: Option<u8>) -> &'static str {
 }
 
 /// The Canvas2D / CSS `font` shorthand for a measured font (`getFontString`,
-/// `packages/common/src/utils.ts@1118751f:141-147`).
+/// `packages/common/src/utils.ts@1118751f:141-147`), the weight first when the face is
+/// asked for one it has. Nothing is said for one it has not: a browser told `700` of a
+/// face with a single weight makes a bold of its own, and each makes a different one.
 pub fn font_string(font: FontKey) -> String {
     let family = (font.family() != FontKey::LEGACY).then_some(font.family());
-    format!("{}px {}", font.size(), css_stack(family))
+    let weight = font
+        .weight()
+        .map_or(String::new(), |weight| format!("{weight} "));
+    format!("{weight}{}px {}", font.size(), css_stack(family))
+}
+
+/// The weights a text may carry, the contract's (`fontWeight`): by the hundred.
+pub const FONT_WEIGHTS: std::ops::RangeInclusive<u16> = 100..=900;
+
+/// The weight a text with no family is drawn at: the system stack's normal.
+const LEGACY_WEIGHT: u16 = 400;
+
+/// How much wider a hundred of weight makes a stroke of the letters, in em.
+///
+/// Read off a face that has both (2026-12-29, by pixel count): Oswald's own 700 has 1.50
+/// times the ink of its 400, and its 400 with a stroke of 0.04 em round it has 1.43 times,
+/// with 0.05 em 1.54.
+///
+/// ponytail: one constant for every face, and a thickened letter keeps its advance where a
+/// real bold is a little wider. Letter spacing is the knob for that.
+const THICKEN_EM: f64 = 0.015;
+
+/// How a face is drawn at a weight.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WeightPlan {
+    /// What the face is asked for, when that is not what it gives unasked.
+    pub ask: Option<u16>,
+    /// The width of the stroke laid round the letters for what the face cannot give, in
+    /// em; 0 for none.
+    pub thicken: f64,
+}
+
+/// The weight a family is drawn at when nothing is asked, and the lightest it goes: its
+/// own, for a face with one weight — nothing can be taken off a letter.
+pub fn own_and_lightest(family_id: Option<u8>) -> (u16, u16) {
+    family_id
+        .and_then(family)
+        .map_or((LEGACY_WEIGHT, LEGACY_WEIGHT), |face| {
+            (
+                face.own_weight,
+                face.weights
+                    .map_or(face.own_weight, |(lightest, _)| lightest),
+            )
+        })
+}
+
+/// How `family_id` is drawn at `weight` (`None` is its own): the weight itself where the
+/// face has it, a stroke round the letters where it has not, and both past the heaviest a
+/// range holds. Lighter than the lightest is the lightest.
+pub fn weight_plan(family_id: Option<u8>, weight: Option<u16>) -> WeightPlan {
+    let (own, lightest) = own_and_lightest(family_id);
+    let weight = weight.unwrap_or(own).max(lightest);
+    let heaviest = family_id
+        .and_then(family)
+        .and_then(|face| face.weights)
+        .map_or(own, |(_, heaviest)| heaviest);
+    let real = weight.min(heaviest);
+    WeightPlan {
+        ask: (real != own).then_some(real),
+        thicken: f64::from(weight - real) / 100.0 * THICKEN_EM,
+    }
 }
 
 /// The sizes a browser shapes a font at faithfully: what an element's size could be before
@@ -178,13 +265,10 @@ pub fn shaped(font: FontKey, size_scale: f64) -> (FontKey, f64) {
         return if scale == 1.0 {
             (font, 1.0)
         } else {
-            (FontKey::new(font.family(), unit), scale)
+            (font.at_size(unit), scale)
         };
     }
-    (
-        FontKey::new(font.family(), SHAPING_SIZE),
-        font.size() / SHAPING_SIZE,
-    )
+    (font.at_size(SHAPING_SIZE), font.size() / SHAPING_SIZE)
 }
 
 /// Where the first line's alphabetic baseline sits below the top of its line box
@@ -247,6 +331,35 @@ mod tests {
     }
 
     #[test]
+    fn a_weight_is_asked_of_a_face_that_has_it_and_drawn_round_one_that_has_not() {
+        let plan = |family, weight| {
+            let plan = weight_plan(family, weight);
+            (plan.ask, (plan.thicken * 1e6).round() / 1e6)
+        };
+        assert_eq!(plan(Some(60), None), (None, 0.0));
+        assert_eq!(plan(Some(60), Some(400)), (None, 0.0), "its own, unasked");
+        assert_eq!(plan(Some(60), Some(700)), (Some(700), 0.0));
+        assert_eq!(plan(Some(60), Some(200)), (Some(200), 0.0));
+        assert_eq!(plan(Some(60), Some(100)), (Some(200), 0.0));
+        assert_eq!(plan(Some(60), Some(900)), (Some(700), 0.03));
+        assert_eq!(plan(Some(6), Some(800)), (None, 0.045));
+        assert_eq!(plan(Some(6), Some(300)), (None, 0.0));
+        assert_eq!(plan(None, Some(700)), (None, 0.045), "the system stack");
+    }
+
+    /// Taken to a size the browser shapes, a font keeps what else it is.
+    #[test]
+    fn a_shaped_font_keeps_its_weight_and_its_spacing() {
+        for (size, scale) in [(80.0, 4.0), (0.0002, 1.0), (5e6, 1.0)] {
+            let font = FontKey::new(60, size).at_weight(Some(700)).spaced(0.1);
+            let (shaped, by) = shaped(font, scale);
+            assert_eq!(shaped.weight(), Some(700));
+            assert_eq!(shaped.spacing(), 0.1);
+            assert!((shaped.size() * by - size).abs() <= size * 1e-12);
+        }
+    }
+
+    #[test]
     fn a_font_string_names_the_stack() {
         assert_eq!(
             font_string(FontKey::new(5, 20.0)),
@@ -261,6 +374,10 @@ mod tests {
         assert_eq!(
             font_string(FontKey::new(60, 20.0)),
             "20px Oswald, sans-serif, Segoe UI Emoji"
+        );
+        assert_eq!(
+            font_string(FontKey::new(60, 20.0).at_weight(Some(700)).spaced(0.1)),
+            "700 20px Oswald, sans-serif, Segoe UI Emoji"
         );
         assert_eq!(
             font_string(FontKey::legacy(16.0)),
