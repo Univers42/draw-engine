@@ -316,6 +316,14 @@ describe("dispatchKeyDown", () => {
     assert.deepEqual(sideways.calls, ["pageBy:1,0"]);
   });
 
+  it("leaves Alt+Page Up and Alt+Page Down to the host, which goes from scene to scene", () => {
+    for (const key of ["PageUp", "PageDown"]) {
+      const { engine, calls } = recording();
+      assert.equal(dispatchKeyDown(session(engine), event({ key, code: key, altKey: true })), "pass");
+      assert.deepEqual(calls, []);
+    }
+  });
+
   it("flips a selection with Shift+H / Shift+V, else maps H to the hand tool", () => {
     // `activateTool`, not `setTool`: the hand is a toggle tool, so pressing H while
     // already panning goes back to the tool it interrupted. A toolbar click stays on

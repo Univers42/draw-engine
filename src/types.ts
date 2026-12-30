@@ -858,7 +858,9 @@ export type DrawNotice =
   /** Undo took back a press of Next piece, which nothing on the board shows. */
   | "piece-taken-back"
   /** And redo pressed it again. */
-  | "piece-asked-again";
+  | "piece-asked-again"
+  /** The eraser went over something it takes no part of, and nothing went. */
+  | "erase-takes-no-part";
 
 export interface DrawEngineOptions {
   canvas: HTMLCanvasElement;

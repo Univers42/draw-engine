@@ -571,3 +571,83 @@ fn one_thing_is_previewed_at_the_pace_of_the_hand_and_without_it() {
     };
     assert!(length(Some(DrawsWith::Right)) > length(None));
 }
+
+/// The still moment is chosen among fifty: of a whole board that has to be looked at once
+/// and not fifty times, or a hover freezes the page (1.2 s for these, measured in the
+/// browser before).
+#[test]
+fn the_still_moment_of_a_big_selection_costs_a_few_moments_and_not_fifty() {
+    let mut elements = vec![scene_frame()];
+    for index in 0..7_500 {
+        let mut element = stroke(&format!("s{index}"), f64::from(index % 500));
+        element.points = Some(
+            (0..40)
+                .map(|step| [f64::from(step) * 8.0, f64::from(step % 5)])
+                .collect(),
+        );
+        elements.push(element);
+    }
+    let ids: Vec<String> = elements[1..].iter().map(|each| each.id.clone()).collect();
+    let mut engine = engine_with_scene(elements);
+    engine.select(ids.clone());
+    let wave = moving_as(Some(MotionKind::Wave));
+    engine.preview_animation(wave, Some(0.0));
+    // The quickest of a few goes: what else the machine does is in the slow ones.
+    let mut quickest = |t_ms: fn(u32) -> Option<f64>| {
+        (1..=3)
+            .map(|go| {
+                let from = std::time::Instant::now();
+                engine.preview_animation(wave, t_ms(go));
+                from.elapsed().as_secs_f64()
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    let one = quickest(|go| Some(1000.0 + f64::from(go) * 16.0));
+    let still = quickest(|_| None);
+    assert!(
+        still < one * 10.0,
+        "one moment takes {one:.3} s and the still one {still:.3} s"
+    );
+    let view = engine.paint_view();
+    assert_eq!(
+        view.motion.len(),
+        ids.len(),
+        "and it is shown of all of them"
+    );
+}
+
+/// What a board made before there were previews paints, to the letter: its colours, how
+/// wide its lines are and where they lie. The words were written by the engine as it was
+/// at `52eddb2`, before any of this file.
+#[test]
+fn an_old_boards_ink_is_what_it_was() {
+    let plain = |mut element: DrawElement, stroke: &str, width: f64| {
+        element.roughness = 0.0;
+        element.stroke_color = stroke.into();
+        element.stroke_width = width;
+        element
+    };
+    let mut fill = plain(box_at(100.0, 80.0, 120.0, 60.0), "#1971c2", 4.0);
+    fill.background_color = "#ffec99".into();
+    fill.fill_style = FillStyle::Solid;
+    fill.roundness = None;
+    let mut line = plain(
+        connector(40.0, 200.0, 240.0, 260.0, DrawElementType::Line),
+        "#e03131",
+        2.0,
+    );
+    line.roundness = None;
+    let mut engine = engine_with_scene(vec![fill, line, stroke("ink", 300.0)]);
+    let was = svg_of(&engine, 10.0);
+    assert_eq!(was.split("</defs>").nth(1), Some(OLD_INK));
+    // Looked at and let go, it is the same file.
+    engine.select(vec!["ink".into()]);
+    engine.preview_animation(entering_as(EnterKind::Scratch), Some(200.0));
+    engine.preview_animation(None, None);
+    engine.select(Vec::new());
+    assert_eq!(svg_of(&engine, 10.0), was);
+}
+
+const OLD_INK: &str = r##"<rect width="380" height="270" fill="#ffffff"/><g transform="translate(-30 -70)"><rect x="100" y="80" width="120" height="60" rx="0" stroke="#1971c2" stroke-width="4" fill="#ffec99" opacity="1"/>
+<line x1="40" y1="200" x2="240" y2="260" stroke="#e03131" stroke-width="2" stroke-linecap="round" fill="none" opacity="1"/>
+<polyline points="100,300 250,330 400,300" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" opacity="1"/></g></svg>"##;

@@ -1039,6 +1039,10 @@ impl DrawEngine {
 
     /// Shift+3: the selection, or everything, at whatever zoom fills the room —
     /// `actionZoomToFitSelection` (`actionCanvas.tsx@1118751f:336-376`).
+    ///
+    /// Divergence, 2026-12-30: on an empty board it does nothing. The oracle fits the
+    /// origin, which has no size, and lands at its zoom limit, 3000%; on a French keyboard
+    /// Shift+3 is how a "3" is typed, so a person met that by reaching for a tool.
     pub fn zoom_to_fit_selection(&mut self) {
         self.fit_to_view(true, crate::ViewportFit::Contain);
     }
@@ -1064,7 +1068,7 @@ impl DrawEngine {
 
     /// The three fits' shared body: `getCommonBounds` of the selection when asked and
     /// there is one, else of every element — `[0, 0, 0, 0]` on an empty board, as the
-    /// oracle's is — through `zoomToFitBounds` into the room. Eased where the oracle
+    /// oracle's is, but for the fit that fills — through `zoomToFitBounds` into the room. Eased where the oracle
     /// jumps, like every discrete camera move here ([`CAMERA_ZOOM_MS`]).
     fn fit_to_view(&mut self, selection: bool, fit: crate::ViewportFit) {
         let selected = if selection {
@@ -1083,13 +1087,15 @@ impl DrawEngine {
                 crate::scene::natural_zoom(selected.iter()),
             )
         };
-        let bounds = bounds.unwrap_or(WorldBounds {
+        let origin = (fit != crate::ViewportFit::Contain).then_some(WorldBounds {
             min_x: 0.0,
             min_y: 0.0,
             max_x: 0.0,
             max_y: 0.0,
         });
-        self.fit_bounds(bounds, natural, fit);
+        if let Some(bounds) = bounds.or(origin) {
+            self.fit_bounds(bounds, natural, fit);
+        }
     }
 
     /// Eases the camera to where `bounds` fits the room ([`Self::room_offsets`]).
@@ -1156,6 +1162,44 @@ impl DrawEngine {
         self.fit_bounds(bounds, natural, crate::ViewportFit::ScaleDown);
         self.camera_anim
             .map_or(0.0, |anim| (anim.end_ms - self.now_ms).max(0.0))
+    }
+
+    /// The scene a person is looking at: the frame that is most of what is seen, and most
+    /// of which is seen — the largest share the two have in common (what both hold over
+    /// what either does), so that a frame holding the whole board does not win over the
+    /// scene that fills the screen, nor a sliver of a small one. The first of two alike;
+    /// `None` when no frame is in sight.
+    ///
+    /// What is seen is what the host's chrome leaves ([`Self::set_viewport_offsets`]), and
+    /// a camera on its way is judged where it is going, as [`Self::show_in_room`] does.
+    pub fn scene_in_view(&self) -> Option<String> {
+        let camera = self.camera_anim.map_or(self.camera, |anim| anim.to);
+        let ui = self.viewport_offsets;
+        let (left, top) = (ui.left, ui.top);
+        let (right, bottom) = (self.width - ui.right, self.height - ui.bottom);
+        let seen = (right - left).max(0.0) * (bottom - top).max(0.0);
+        let mut best: Option<(f64, &str)> = None;
+        for frame in self.scene.iter_ordered() {
+            if frame.is_deleted || !crate::scene::is_frame(frame) {
+                continue;
+            }
+            let Some(bounds) = crate::scene::scene_outline_bounds(std::iter::once(frame)) else {
+                continue;
+            };
+            let from = crate::world_to_screen(camera, bounds.min_x, bounds.min_y);
+            let to = crate::world_to_screen(camera, bounds.max_x, bounds.max_y);
+            let width = to.x.min(right) - from.x.max(left);
+            let height = to.y.min(bottom) - from.y.max(top);
+            if width <= 0.0 || height <= 0.0 {
+                continue;
+            }
+            let shared = width * height;
+            let share = shared / (seen + (to.x - from.x) * (to.y - from.y) - shared);
+            if best.is_none_or(|(most, _)| share > most) {
+                best = Some((share, frame.id.as_str()));
+            }
+        }
+        best.map(|(_, id)| id.to_owned())
     }
 
     fn animate_camera_to(&mut self, target: Camera, duration_ms: f64) {

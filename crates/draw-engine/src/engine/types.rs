@@ -87,6 +87,9 @@ pub enum Notice {
     /// went from Constant to Variable by itself. Said because the lines now look different.
     /// The oracle does the same and says nothing (`App.tsx@1118751f:8668-8676`).
     PenFollowsPressure,
+    /// The eraser went over something it takes no part of — a text, a frame, a picture; a
+    /// fill, when it trims — and nothing went. A fresh design, 2026-12-30.
+    EraseTakesNoPart,
 }
 
 /// What is touching the board: the platform's `PointerEvent.pointerType`. A freehand

@@ -82,6 +82,21 @@ export interface KeySession {
 
 const BRACKET_KEYS: Partial<Record<string, "]" | "[">> = { BracketRight: "]", BracketLeft: "[" };
 
+/**
+ * The digit whose place a key is at, when the key types nothing this board knows: the row
+ * above the letters types `& é " ' (` on a French keyboard, and its digits need Shift. A
+ * letter, a digit or `/` it does type is what it is, wherever the key sits — Dvorak has
+ * `/` right of P, BÉPO has z there — and AltGr, which arrives as Ctrl+Alt, is typing.
+ *
+ * Every chord against three keyboards: `layouts.test.ts`.
+ */
+export function digitByPlace(event: Pick<KeyEvent, "key" | "code" | "shiftKey" | "altKey">): string | null {
+  if (event.shiftKey || event.altKey || typesAKnownKey(event.key)) return null;
+  return /^Digit([0-9])$/.exec(event.code)?.[1] ?? null;
+}
+
+const typesAKnownKey = (key: string): boolean => /^[a-z0-9/]$/i.test(key);
+
 const FLOWCHART_ARROWS: Partial<Record<string, FlowchartDirection>> = {
   ArrowUp: "up",
   ArrowDown: "down",
@@ -157,17 +172,19 @@ function handleModChords(session: KeySession, event: KeyEvent, key: string): boo
     engine.zoomOut();
     return true;
   }
-  if (event.key === "0") {
+  if (event.key === "0" || digitByPlace(event) === "0") {
     engine.zoomReset();
     return true;
   }
   // Excalidraw sends to the end with Shift on Windows and Linux, with Alt on macOS
   // (`actionZindex.tsx`); both work here on every platform. Either modifier changes what
   // the key prints, so held, the physical key decides — as the oracle's `event.code` does.
+  // Bare, the place decides too, unless the key types something of ours: a French keyboard
+  // has `^` and `$` there, and its `[` is AltGr+5.
   const bracket =
     event.key === "]" || event.key === "["
       ? event.key
-      : event.shiftKey || event.altKey
+      : event.shiftKey || event.altKey || !typesAKnownKey(event.key)
         ? BRACKET_KEYS[event.code]
         : undefined;
   if (bracket) {
@@ -253,7 +270,7 @@ function handlePlainKeys(session: KeySession, event: KeyEvent): boolean {
   // Shift is part of the chord for exactly one tool — Shift+X is autoshape where X is
   // freedraw — and `activateTool` rather than `setTool` because the hand and the eraser
   // go back to the tool they interrupted when their key is pressed a second time.
-  const tool = toolForChord(event.key, event.shiftKey);
+  const tool = toolForChord(digitByPlace(event) ?? event.key, event.shiftKey);
   if (tool) {
     engine.activateTool(tool);
     return true;
@@ -301,7 +318,7 @@ export function dispatchKeyDown(session: KeySession, event: KeyEvent): KeyResult
     // With anything but one element selected, Alt+Arrow is a plain nudge in the oracle.
     if (event.altKey && !mod) return handlePlainKeys(session, event) ? "prevent" : "pass";
   }
-  const flowchartShape = FLOWCHART_SHAPE_KEYS[event.key];
+  const flowchartShape = FLOWCHART_SHAPE_KEYS[digitByPlace(event) ?? event.key];
   if (mod && flowchartShape && engine.isCreatingFlowchart()) {
     engine.flowchartSetShape(flowchartShape);
     return "prevent";

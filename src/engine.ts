@@ -321,6 +321,14 @@ export class DrawEngine {
     return this.inner.showInRoom(id ?? undefined);
   }
 
+  /**
+   * The scene being looked at: the one that fills most of the part of the board the chrome
+   * leaves free, by its frame's id. `null` when none is in sight.
+   */
+  sceneInView(): string | null {
+    return this.inner.sceneInView() ?? null;
+  }
+
   /** Shift+3: the selection — everything when nothing is — filling the view. */
   zoomToFitSelection(): void {
     this.inner.zoomToFitSelection();
