@@ -377,7 +377,7 @@ fn what_sticks_out_of_a_scene_is_cut_off_with_the_scene_out_of_the_window() {
         "a scene out of sight has no name"
     );
     // Nor for a colour picked there, where all there is is the paper.
-    let sampled = engine.sample_view(150.0, 90.0);
+    let sampled = engine.sample_view(150.0, 90.0, &[]);
     assert!(sampled.frame_clips.contains_key("sign"));
 }
 

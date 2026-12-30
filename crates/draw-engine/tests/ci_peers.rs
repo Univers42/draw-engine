@@ -477,3 +477,15 @@ fn a_colour_is_picked_off_their_gesture_where_it_shows() {
         "nor past the edge"
     );
 }
+
+/// And cut off where she has the frame now, as the screen cuts it.
+#[test]
+fn a_colour_picked_off_their_gesture_is_cut_off_where_the_frame_shows() {
+    let (mut ana, mut ben) = ana_and_ben(400.0, 300.0);
+    drags_the_frame(&mut ana, 50.0);
+    shown_to(&mut ben, &ana);
+    let under = ben.sampled_at(550.0, 230.0);
+    assert!(under.iter().any(|(el, _)| el.id == "k"));
+    let clip = ben.sample_view(550.0, 230.0, &under).frame_clips["k"];
+    assert_eq!((clip.min_x, clip.max_x), (150.0, 550.0));
+}

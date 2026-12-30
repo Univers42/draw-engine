@@ -8,16 +8,22 @@
 //!
 //! ponytail: `color()`, `color-mix()`, relative colours, `calc()` and the system's own words
 //! (`CanvasText`, `currentColor`) are not read: what is painted in one is picked as the colour
-//! of its pixel and not as it is written, and paper in one is taken for white. A colour outside
-//! sRGB is cut to it channel by channel, as a canvas stores it.
+//! of its pixel and not as it is written, and paper in one is taken for white. Nor are three
+//! spellings a browser forgives: a comment inside a colour, numbers run together
+//! (`rgb(10%20%30%)`), and a last bracket left out. A colour outside sRGB is cut to it channel
+//! by channel, as a canvas stores it.
+//!
+//! What a browser does **not** paint is no colour here either: it left the ink as it was, and
+//! an answer would be a colour nobody saw.
 
-use super::palette::parse_css_color;
+use super::palette::parse_hex;
 
 /// `color` as channels and an alpha, or `None` for one this cannot read.
 pub(crate) fn read_css_color(color: &str) -> Option<(u8, u8, u8, f64)> {
-    let color = color.trim();
-    if color.starts_with('#') {
-        return parse_css_color(color);
+    // The spaces of CSS, which are ASCII's: another one makes it no colour.
+    let color = color.trim_ascii();
+    if let Some(hex) = color.strip_prefix('#') {
+        return parse_hex(hex);
     }
     let color = color.to_ascii_lowercase();
     if color == "transparent" {
@@ -28,14 +34,7 @@ pub(crate) fn read_css_color(color: &str) -> Option<(u8, u8, u8, f64)> {
         return Some((r, g, b, 1.0));
     }
     let (space, rest) = color.split_once('(')?;
-    let parts: Vec<&str> = rest
-        .strip_suffix(')')?
-        .split([',', '/', ' ', '\t', '\n'])
-        .filter(|part| !part.is_empty())
-        .collect();
-    if !(3..=4).contains(&parts.len()) {
-        return None;
-    }
+    let (parts, alpha) = arguments(space, rest.strip_suffix(')')?)?;
     // Each with what 100% of it is.
     let of = |index: usize, whole: f64| number(parts[index], whole);
     let [r, g, b] = match space {
@@ -55,25 +54,67 @@ pub(crate) fn read_css_color(color: &str) -> Option<(u8, u8, u8, f64)> {
         _ => return None,
     }
     .map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8);
-    let alpha = match parts.get(3) {
+    let alpha = match alpha {
         Some(part) => number(part, 1.0)?.clamp(0.0, 1.0),
         None => 1.0,
     };
     Some((r, g, b, alpha))
 }
 
+/// The three channels between the brackets of `space`, and its alpha if it says one, by the
+/// grammar of CSS Color 4: spaces between the channels and a slash before the alpha.
+///
+/// Commas between all of them is the old way (section 4.1.2), which only `rgb()` and `hsl()`
+/// have: numbers or percentages and not both, percentages alone after a hue, and no `none`.
+fn arguments<'a>(space: &str, inside: &'a str) -> Option<([&'a str; 3], Option<&'a str>)> {
+    if !inside.contains(',') {
+        let (channels, alpha) = match inside.split_once('/') {
+            Some((channels, alpha)) => (channels, Some(alpha.trim_ascii())),
+            None => (inside, None),
+        };
+        let channels: Vec<&str> = channels.split_ascii_whitespace().collect();
+        return Some((channels.try_into().ok()?, alpha));
+    }
+    // A space or a slash left within one of them, or nothing at all, is no number.
+    let parts: Vec<&str> = inside.split(',').map(str::trim_ascii).collect();
+    let (channels, alpha) = match parts[..] {
+        [a, b, c] => ([a, b, c], None),
+        [a, b, c, alpha] => ([a, b, c], Some(alpha)),
+        _ => return None,
+    };
+    let [first, second, third] = channels.map(|part| part.ends_with('%'));
+    let old = match space {
+        "rgb" | "rgba" => first == second && second == third,
+        "hsl" | "hsla" => second && third,
+        _ => false,
+    };
+    (old && !parts.contains(&"none")).then_some((channels, alpha))
+}
+
+/// A number as CSS writes one: Rust's, but for a point with no digit after it.
+fn plain(text: &str) -> Option<f64> {
+    if let Some((_, after)) = text.split_once('.') {
+        if !after.starts_with(|c: char| c.is_ascii_digit()) {
+            return None;
+        }
+    }
+    text.parse().ok().filter(|n: &f64| n.is_finite())
+}
+
 /// A number, or a share of `whole`. `none` is nothing of it.
 fn number(part: &str, whole: f64) -> Option<f64> {
-    let read = |text: &str| text.parse::<f64>().ok().filter(|n| n.is_finite());
     match part.strip_suffix('%') {
         _ if part == "none" => Some(0.0),
-        Some(share) => Some(read(share)? * whole / 100.0),
-        None => read(part),
+        Some(share) => Some(plain(share)? * whole / 100.0),
+        None => plain(part),
     }
 }
 
-/// A hue in degrees, from 0 to 360.
+/// A hue in degrees, from 0 to 360: an angle or a bare number, and never a percentage.
 fn turned(part: &str) -> Option<f64> {
+    if part == "none" {
+        return Some(0.0);
+    }
     // `grad` before `rad`, which it ends with.
     let units = [
         ("deg", 1.0),
@@ -85,7 +126,7 @@ fn turned(part: &str) -> Option<f64> {
         .iter()
         .find_map(|(unit, degrees)| Some((part.strip_suffix(unit)?, *degrees)))
         .unwrap_or((part, 1.0));
-    Some((number(angle, 360.0)? * unit).rem_euclid(360.0))
+    Some((plain(angle)? * unit).rem_euclid(360.0))
 }
 
 /// A strength and a hue as the two axes they lie between.

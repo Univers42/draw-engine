@@ -375,7 +375,7 @@ impl DrawEngine {
     /// `previews` is what of it a peer is changing, as `painted` has it: a frame is where it
     /// is **shown**, as its children are (`staticScene.ts@1118751f:361-365`). Empty for a
     /// picture of the committed scene.
-    fn clips_of(&self, painted: &[&DrawElement], previews: &Previews<'_>) -> FrameClips {
+    pub(super) fn clips_of(&self, painted: &[&DrawElement], previews: &Previews<'_>) -> FrameClips {
         painted
             .iter()
             .filter_map(|child| {
@@ -560,7 +560,8 @@ impl DrawEngine {
     /// The board through `camera` onto a square of `side` pixels, one to one, with none of
     /// the editor's furniture and **no element in it**: what a colour is sampled by
     /// (`sample.rs`), which puts one in at a time. Cut off at the edge of its frame, as on
-    /// screen: the clips are the ones the screen has.
+    /// screen: the clips are the ones the screen has, and what is only past its edge has none
+    /// yet ([`Self::sample_view`]).
     pub(super) fn bare_view(&self, camera: Camera, side: f64) -> PaintView<'_> {
         let mut view = self.paint_view();
         view.camera = camera;

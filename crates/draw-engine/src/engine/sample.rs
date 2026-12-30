@@ -159,7 +159,7 @@ impl DrawEngine {
             .filter(|el| underlays || !el.is_underlay())
             .filter(|el| crate::render::bounds::intersects_viewport(el, &under))
             // Nor what its scene cuts off here, all of the square being past its edge. What
-            // the edge crosses is painted, and cut off there ([`Self::bare_view`]).
+            // the edge crosses is painted, and cut off there ([`Self::sample_view`]).
             .filter(|el| {
                 let frame = el
                     .frame_id
@@ -193,16 +193,29 @@ impl DrawEngine {
     /// The view the square round a screen point is painted by: this board's own camera,
     /// moved so that the point is in the middle of [`SAMPLE_SIDE`] pixels, and nothing in it
     /// yet — each thing under the point is put in alone.
-    pub fn sample_view(&self, sx: f64, sy: f64) -> PaintView<'_> {
+    ///
+    /// `under` is what [`Self::sampled_at`] found there. The square reaches past the edge of
+    /// the window, where the screen paints nothing and so has no clip for it: each of `under`
+    /// is asked for its own. The screen's others stay, for what the show has moved.
+    pub fn sample_view(
+        &self,
+        sx: f64,
+        sy: f64,
+        under: &[(DrawElement, Vec<String>)],
+    ) -> PaintView<'_> {
         let side = f64::from(SAMPLE_SIDE);
-        self.bare_view(
+        let mut view = self.bare_view(
             Camera {
                 x: self.camera.x - sx + side / 2.0,
                 y: self.camera.y - sy + side / 2.0,
                 ..self.camera
             },
             side,
-        )
+        );
+        let under: Vec<&DrawElement> = under.iter().map(|(element, _)| element).collect();
+        view.frame_clips
+            .extend(self.clips_of(&under, &self.previews()));
+        view
     }
 
     /// The colour of the paper, as it is stored: what a point with nothing on it gives. A
