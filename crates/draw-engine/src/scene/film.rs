@@ -49,8 +49,10 @@ pub struct FilmSize {
 
 /// A picture of the shape `width` by `height`, its short side `short`, and no wider than
 /// `widest`. Both sides are even, as an encoder that halves the colour's size asks; neither
-/// is over [`MAX_FILM_SIDE`]. `None` for a box with no extent.
+/// is over [`MAX_FILM_SIDE`]. `None` for a box with no extent, or a limit under two pixels.
 fn sized(width: f64, height: f64, short: f64, widest: f64) -> Option<(u32, u32)> {
+    // The widest even width there is room for: rounding to it cannot pass the limit.
+    let widest = (widest / 2.0).floor() * 2.0;
     if !(width > 0.0 && height > 0.0 && short > 0.0 && widest > 0.0)
         || !(width / height).is_finite()
     {
