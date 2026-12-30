@@ -144,6 +144,14 @@ pub const PLAN_DRAWN_BY: f64 = 0.9;
 /// box's units, and so not filled by a disc. A turn alone does not say: a gentle one
 /// leaves as wide a notch in a line ten times as fat as a sharp one does in a thin one.
 const NOTCH: f64 = 0.25;
+/// The longer side of the smallest box [`NOTCH`] is said for. A smaller one was brought in
+/// at depth and is seen as large as any other, so its widest notch is as much smaller.
+const NOTCH_BOX: f64 = 100.0;
+
+/// The widest notch left in what is laid over a box `width` by `height`.
+fn notch_in(width: f64, height: f64) -> f64 {
+    NOTCH * (width.max(height) / NOTCH_BOX).min(1.0)
+}
 
 /// What of a picture is uncovered at a moment of its being drawn in, in the picture's own
 /// box (`0, 0` its top-left corner, in its own units): everything the painter clips it to.
@@ -192,8 +200,8 @@ fn winding(ring: &[[f64; 2]]) -> f64 {
 
 impl Uncovered {
     /// Lays a fat line along `points`, `half` to a side, round at its ends and at every
-    /// turn sharp enough to need it.
-    fn lay(&mut self, points: &[[f64; 2]], half: f64) {
+    /// turn that would leave a notch wider than `notch`.
+    fn lay(&mut self, points: &[[f64; 2]], half: f64, notch: f64) {
         let Some((&first, rest)) = points.split_first() else {
             return;
         };
@@ -219,7 +227,7 @@ impl Uncovered {
             if let Some(was) = before {
                 let turn = (heading - was + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
                     - std::f64::consts::PI;
-                if turn.abs() * half > NOTCH {
+                if turn.abs() * half > notch {
                     self.discs.push([from[0], from[1], half]);
                 }
             }
@@ -280,7 +288,11 @@ pub fn scribble(width: f64, height: f64, progress: f64) -> Uncovered {
     let mut uncovered = Uncovered::default();
     let (way, half) = scribble_way(width, height);
     if progress > 0.0 {
-        uncovered.lay(&partial_points(&way, progress.min(1.0)), half);
+        uncovered.lay(
+            &partial_points(&way, progress.min(1.0)),
+            half,
+            notch_in(width, height),
+        );
     }
     if progress >= 1.0 {
         uncovered.tip = None;
@@ -329,7 +341,7 @@ pub fn uncover(
             let way = line_way(&line.points, plan.aspect);
             let points: Vec<[f64; 2]> = line.points.iter().map(place).collect();
             if way <= left {
-                uncovered.lay(&points, line.half * unit);
+                uncovered.lay(&points, line.half * unit, notch_in(width, height));
                 left -= way;
             } else {
                 // Cut where the pen is, by the length it has gone — measured on the
@@ -344,7 +356,7 @@ pub fn uncover(
                     .iter()
                     .map(|p| [p[0] * width, p[1] * plan.aspect * height])
                     .collect();
-                uncovered.lay(&cut, line.half * unit);
+                uncovered.lay(&cut, line.half * unit, notch_in(width, height));
                 all_drawn = false;
                 break 'drawing;
             }
