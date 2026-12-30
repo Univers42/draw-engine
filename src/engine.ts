@@ -9,6 +9,7 @@ import {
   DEFAULT_FIGURE_PARAMS,
   DEFAULT_GRID,
   EMPTY_SELECTION_STYLE,
+  NO_TRACING,
   Scene,
 } from "./types";
 import { parseJson, wireCallbacks } from "./wasmLoad";
@@ -17,6 +18,7 @@ import type {
   Arrowhead,
   ArrowType,
   Camera,
+  CaptionAfter,
   ClipboardCopy,
   ClipboardFormatName,
   ClipboardSupport,
@@ -30,6 +32,7 @@ import type {
   DrawTool,
   Act,
   ActPatch,
+  AnimationDraft,
   EditOutcome,
   EnterSpeed,
   Entrance,
@@ -47,8 +50,11 @@ import type {
   Motion,
   MotionAmount,
   MotionKind,
+  NoPiece,
+  PieceBegun,
   PngExport,
   RestoreOutcome,
+  Sampled,
   ScenePlan,
   SceneShape,
   SceneVoice,
@@ -62,6 +68,8 @@ import type {
   TextAlign,
   TextEditLayout,
   ThumbnailExport,
+  TracingFacts,
+  UnderlayPlaced,
   VerticalAlign,
   VoiceFacts,
   ZOrderMode,
@@ -289,9 +297,27 @@ export class DrawEngine {
     this.inner.zoomToFit();
   }
 
+  /** The scene `frameId`, whole and clear of that chrome, no closer than 100%: ours, for a
+   *  picture just laid in it. Selects nothing. Whether there is such a scene. */
+  zoomToFitScene(frameId: string): boolean {
+    return this.inner.zoomToFitScene(frameId);
+  }
+
   /** Shift+2: the selection — everything when nothing is — no closer than 100%. */
   zoomToFitSelectionInViewport(): void {
     this.inner.zoomToFitSelectionInViewport();
+  }
+
+  /**
+   * Brings the element `id` — a scene — wholly into the part of the board the chrome
+   * leaves free (`setViewportOffsets`); `null` brings the selection. As Shift+2 fits, no
+   * closer than 100%; and when it is all there already, nothing moves.
+   *
+   * How long until the camera is there, in milliseconds: 0 when it does not move, or is
+   * there at once because less motion was asked for.
+   */
+  showInRoom(id: string | null): number {
+    return this.inner.showInRoom(id ?? undefined);
   }
 
   /** Shift+3: the selection — everything when nothing is — filling the view. */
@@ -580,6 +606,105 @@ export class DrawEngine {
     screenY: number,
   ): string | null {
     return this.inner.insertImage(dataUrl, naturalWidth, naturalHeight, screenX, screenY) ?? null;
+  }
+
+  /**
+   * Puts a picture under the pen: faint, in no export and no play, never picked. In the
+   * scene `frameId`, or with none given in the scene she draws in; on a board with no scene
+   * at all, in one made for it, of the video's shape. One step of undo; nothing is left
+   * selected. `null` for a picture that could not be measured.
+   */
+  insertUnderlay(
+    dataUrl: string,
+    naturalWidth: number,
+    naturalHeight: number,
+    frameId: string | null = null,
+  ): UnderlayPlaced | null {
+    const placed = this.inner.insertUnderlayJson(
+      dataUrl,
+      naturalWidth,
+      naturalHeight,
+      frameId ?? undefined,
+    );
+    return placed ? parseJson<UnderlayPlaced | null>(placed, null) : null;
+  }
+
+  /** Makes the picture `id` a tracing picture of the scene it lies in, or an ordinary one
+   *  again. One step; whether anything changed. */
+  setUnderlay(id: string, on: boolean): boolean {
+    return this.inner.setUnderlay(id, on);
+  }
+
+  /** Shows a tracing picture at `percent` without committing it: the slider in motion. */
+  previewUnderlayStrength(id: string, percent: number): void {
+    this.inner.previewUnderlayStrength(id, percent);
+  }
+
+  /** Sets how strongly a tracing picture shows, 10 to 100. One step. Its own setter: the
+   *  pen's opacity is never touched. */
+  setUnderlayStrength(id: string, percent: number): void {
+    this.inner.setUnderlayStrength(id, percent);
+  }
+
+  /** Takes one tracing picture away. One step. */
+  removeUnderlay(id: string): boolean {
+    return this.inner.removeUnderlay(id);
+  }
+
+  /** Takes every tracing picture of a scene away — of the whole board, with no scene.
+   *  One step; how many went. */
+  removeUnderlays(frameId: string | null = null): number {
+    return this.inner.removeUnderlays(frameId ?? undefined);
+  }
+
+  /** Takes a tracing picture in hand, to be moved and resized by the ordinary handles until
+   *  something else, or nothing, is selected. Leaves the Select tool out. */
+  adjustUnderlay(id: string): boolean {
+    return this.inner.adjustUnderlay(id);
+  }
+
+  /** Lets go of the one in hand. */
+  endAdjusting(): void {
+    this.inner.endAdjusting();
+  }
+
+  /** Shows the tracing pictures, or hides them to see the drawing alone. A way of looking,
+   *  like the onion skin: nothing is written. */
+  setUnderlaysShown(shown: boolean): void {
+    this.inner.setUnderlaysShown(shown);
+  }
+
+  /** Keeps them off the board while it is presented or recorded, beside her own Show or
+   *  Hide, which is what comes back after. */
+  setUnderlaysHushed(hushed: boolean): void {
+    this.inner.setUnderlaysHushed(hushed);
+  }
+
+  getUnderlaysShown(): boolean {
+    return this.inner.underlaysShown();
+  }
+
+  /** What `selectionStyle().tracing` says, asked alone: the camera moves the scene she is
+   *  looking at, and the rest of the panel does not follow it. */
+  tracingFacts(): TracingFacts {
+    return parseJson<TracingFacts>(this.inner.tracingFactsJson(), NO_TRACING);
+  }
+
+  /**
+   * The colour at a screen point: of the topmost thing with ink there, word for word as it
+   * is stored; of a picture, the mean of the few pixels round the point — a tracing picture
+   * at full strength; of bare paper, the paper, and it says so. Writes nothing. `null`
+   * where the browser gives no canvas.
+   */
+  sampleColour(screenX: number, screenY: number): Sampled | null {
+    const sampled = this.inner.sampleColourJson(screenX, screenY);
+    return sampled ? parseJson<Sampled | null>(sampled, null) : null;
+  }
+
+  /** The topmost tracing picture at a screen point, by id: what a menu opened there is
+   *  about. `null` where there is none she can see and do something to. */
+  underlayAt(screenX: number, screenY: number): string | null {
+    return this.inner.underlayAt(screenX, screenY) ?? null;
   }
 
   setNextStyle(style: StylePatch): void {
@@ -1359,6 +1484,27 @@ export class DrawEngine {
   }
 
   /**
+   * Shows, at rest, the selection and nothing else as it is `tMs` into its entrance or
+   * into its motion, with `draft` in place of what it says: what a choice looks like on
+   * the drawing before it is kept. How long the whole of it lasts, in milliseconds, and 0
+   * when there is nothing to see. `null` ends it.
+   *
+   * `tMs` left out is one still moment of it, for a person who asked for less motion: an
+   * entrance half-way in, a motion where it is furthest from rest.
+   *
+   * What is shown is what the film plays (`setPlayback`), except that everything selected
+   * enters together, a thing that takes no time to arrive is missing for 0.3 s first, and
+   * a motion lasts four seconds and comes back to rest.
+   *
+   * A way of looking, as `previewAct` is: nothing is written, no step of undo, nothing
+   * synced. Any edit, a change of selection, a press on the board, `previewAct` and
+   * `setPlayback` end it, and none begins while a scene is played.
+   */
+  previewAnimation(draft: AnimationDraft | null, tMs?: number): number {
+    return this.inner.previewAnimation(draft ? JSON.stringify(draft) : undefined, tMs);
+  }
+
+  /**
    * Sets how long the selected scenes stay (`hold`, milliseconds) and how they give way;
    * their rhythm (`step`: pictures of the video to a step, 0 for a smooth scene); and how
    * everything in them enters that does not say how itself (`enter`). Each one thing to
@@ -1366,6 +1512,33 @@ export class DrawEngine {
    */
   setSceneTiming(patch: SceneTiming): void {
     this.inner.setSceneTiming(JSON.stringify(patch));
+  }
+
+  /**
+   * What is made next in the scene she draws in begins a new piece, after a pause when
+   * `afterPause`. Writes nothing: no element, no step of undo. Asked for twice before
+   * anything is made, it is one new piece.
+   */
+  nextPiece(afterPause = false): PieceBegun | NoPiece {
+    return parseJson<PieceBegun | NoPiece>(this.inner.nextPieceJson(afterPause), {
+      none: "no-scene",
+    });
+  }
+
+  /** The pause before the selection's piece, or with nothing selected the one she is on, in
+   *  milliseconds; `null` for none of its own. One step. */
+  setPieceWait(ms: number | null): boolean {
+    return this.inner.setPieceWait(ms ?? undefined);
+  }
+
+  /** Takes a scene's pieces and their pauses away. One step; how many things changed. */
+  forgetPieces(frameId: string): number {
+    return this.inner.forgetPieces(frameId);
+  }
+
+  /** Has a scene bring its pieces in one a step, each simply there. One step. */
+  playInSteps(frameId: string): boolean {
+    return this.inner.playInSteps(frameId);
   }
 
   /**
@@ -1524,12 +1697,15 @@ export class DrawEngine {
 
   /**
    * Sets the sentence of the scene `frameId`, and with it the length its `words` come to.
-   * An empty sentence takes both away. One step. The caption on the board that still says
-   * the old sentence says the new one; one she has reworded there is hers and is left.
-   * Whether anything changed: nothing does while someone else in the room holds the scene.
+   * An empty sentence takes both away. With `name`, the scene is called that, in the same
+   * step: for a scene that goes by its sentence. The caption on the board that still says
+   * the old sentence says the new one; one she has reworded there is hers and is left. What
+   * became of the words in its picture, or `null` when nothing changed: nothing does while
+   * someone else in the room holds the scene.
    */
-  setSceneNote(frameId: string, note: string, words: number): boolean {
-    return this.inner.setSceneNote(frameId, note, Math.max(0, Math.round(words)));
+  setSceneNote(frameId: string, note: string, words: number, name?: string): CaptionAfter | null {
+    const after = this.inner.setSceneNote(frameId, note, Math.max(0, Math.round(words)), name);
+    return (after as CaptionAfter | undefined) ?? null;
   }
 
   /**

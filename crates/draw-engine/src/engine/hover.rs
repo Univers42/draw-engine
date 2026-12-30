@@ -189,7 +189,7 @@ impl DrawEngine {
             .single_selected()
             .filter(|_| self.selection_framed() && !posed)
         {
-            if !single.locked() {
+            if !self.locked_here(&single) {
                 // Same order as `begin_select`, so what the cursor promises is what a
                 // press does.
                 if self.radius_handle_at(world).is_some() {

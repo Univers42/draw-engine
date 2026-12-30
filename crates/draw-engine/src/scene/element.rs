@@ -366,6 +366,14 @@ pub fn normalize_pressures(element: &mut DrawElement) {
     }
 }
 
+/// Drops, on the way in, the word that makes a tracing picture (`DrawElement::underlay`)
+/// from anything that is not an image, where it would keep a drawing out of its own video.
+pub fn normalize_underlay(element: &mut DrawElement) {
+    if element.underlay.is_some() && !element.is_underlay() {
+        element.underlay = None;
+    }
+}
+
 /// The family to draw with, or `None` for the system stack every text used before
 /// families existed.
 ///
@@ -804,6 +812,11 @@ pub struct DrawElement {
     pub embed_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked: Option<bool>,
+    /// Only an image's: a picture to draw over (`engine/underlay.rs`). On the board, and in
+    /// nothing the board makes: never picked by accident, never played, never exported.
+    /// Read it through [`Self::is_underlay`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underlay: Option<bool>,
     /// A sticky note's height as the user set it (`baseHeight`): the note grows above it
     /// to hold its label and never shrinks below it. `None` on anything else, and on a
     /// note from before the field, whose height is then its base.
@@ -839,6 +852,12 @@ pub struct DrawElement {
 impl DrawElement {
     pub fn locked(&self) -> bool {
         self.locked.unwrap_or(false)
+    }
+
+    /// Whether this is a tracing picture: an image to draw over, that is in no play and no
+    /// export. The word means nothing on anything else.
+    pub fn is_underlay(&self) -> bool {
+        self.underlay == Some(true) && self.kind == DrawElementType::Image
     }
 
     /// The length, in world units, that stands in this element for one unit of the
@@ -1043,6 +1062,7 @@ pub fn create_element(
         sound: None,
         embed_url: None,
         locked: None,
+        underlay: None,
         base_height: None,
         created: None,
         base_font_size: None,

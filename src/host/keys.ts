@@ -71,8 +71,13 @@ export interface KeyEngine {
 
 export interface KeySession {
   engine: KeyEngine;
-  callbacks: Pick<HostCallbacks, "onToolLockChange" | "onFlowchartCreatingChange">;
+  callbacks: Pick<
+    HostCallbacks,
+    "onToolLockChange" | "onFlowchartCreatingChange" | "onNextPiece"
+  >;
   spaceHeld: boolean;
+  /** Whether a press on the canvas is still down: a stroke, a box, a drag. */
+  down?: boolean;
 }
 
 const BRACKET_KEYS: Partial<Record<string, "]" | "[">> = { BracketRight: "]", BracketLeft: "[" };
@@ -225,7 +230,12 @@ function handlePlainKeys(session: KeySession, event: KeyEvent): boolean {
     return true;
   }
   if (event.key === "Enter") {
-    return engine.editSelectedText();
+    if (engine.editSelectedText()) return true;
+    // Ours: with nothing selected Enter edits nothing, and there it begins the next piece
+    // of the scene — with Shift, after a pause. Not in the middle of a stroke, which would
+    // then be of the piece after it, and once a press however long the key is held.
+    if (event.repeat || session.down || engine.getSelection().length > 0) return false;
+    return session.callbacks.onNextPiece?.(event.shiftKey) ?? false;
   }
   // By the physical key, as Excalidraw matches them (`actionFlip.ts:51`, `:76-77`), so
   // the chord is where it is on every layout. Ctrl+Shift+V never gets here: a modifier

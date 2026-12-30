@@ -229,3 +229,87 @@ mod beside {
         assert_eq!(moved(&engine), (0.0, 24.0 - 200.0));
     }
 }
+
+/// A phone's chrome with a sheet open: a header across the top, and half the screen gone.
+fn under_a_sheet(engine: &mut DrawEngine) {
+    engine.set_viewport_offsets(Offsets {
+        top: 50.0,
+        right: 0.0,
+        bottom: 300.0,
+        left: 0.0,
+    });
+}
+
+fn a_scene(x: f64, y: f64, width: f64, height: f64) -> DrawElement {
+    let mut frame = create_element_default(
+        DrawElementType::Frame,
+        Geometry {
+            x,
+            y,
+            width,
+            height,
+        },
+    );
+    frame.id = "scene".into();
+    frame
+}
+
+/// The box of `element` on the screen.
+fn on_screen(camera: Camera, element: &DrawElement) -> [f64; 4] {
+    let from = world_to_screen(camera, element.x, element.y);
+    let to = world_to_screen(
+        camera,
+        element.x + element.width,
+        element.y + element.height,
+    );
+    [from.x, from.y, to.x, to.y]
+}
+
+#[test]
+fn a_scene_half_under_a_sheet_is_brought_wholly_above_it() {
+    let scene = a_scene(100.0, 100.0, 500.0, 400.0);
+    let mut engine = engine_with_scene(vec![scene.clone()]);
+    under_a_sheet(&mut engine);
+    engine.set_now(0.0);
+    let takes = engine.show_in_room(Some("scene"));
+    assert_close(takes, 250.0);
+    assert_close(engine.show_in_room(Some("scene")), 250.0);
+    let [left, top, right, bottom] = on_screen(landed(&mut engine), &scene);
+    assert!(left >= 0.0 && right <= 800.0, "{left} {right}");
+    assert!(top >= 50.0 && bottom <= 300.0, "{top} {bottom}");
+}
+
+#[test]
+fn a_scene_already_in_the_free_part_does_not_move() {
+    // Eight pixels from the sheet: nearer than a fit leaves it, and in sight all the same.
+    let mut engine = engine_with_scene(vec![a_scene(100.0, 60.0, 300.0, 232.0)]);
+    under_a_sheet(&mut engine);
+    engine.set_now(0.0);
+    assert_close(engine.show_in_room(Some("scene")), 0.0);
+    assert_camera(landed(&mut engine), 0.0, 0.0, 1.0);
+}
+
+#[test]
+fn with_no_scene_the_selection_is_brought_and_with_nothing_nothing_is() {
+    let thing = box_at(2000.0, 0.0, 100.0, 60.0);
+    let mut engine = engine_with_scene(vec![thing.clone()]);
+    under_a_sheet(&mut engine);
+    engine.set_now(0.0);
+    assert_close(engine.show_in_room(None), 0.0);
+    assert_close(engine.show_in_room(Some("nobody")), 0.0);
+    assert_camera(landed(&mut engine), 0.0, 0.0, 1.0);
+    engine.select(vec![thing.id.clone()]);
+    engine.set_now(0.0);
+    assert!(engine.show_in_room(None) > 0.0);
+    // Its middle in the middle of what is left, at 100% and no closer.
+    assert_camera(landed(&mut engine), 400.0 - 2050.0, 175.0 - 30.0, 1.0);
+}
+
+#[test]
+fn asked_for_less_motion_it_is_there_at_once() {
+    let mut engine = engine_with_scene(vec![a_scene(100.0, 400.0, 300.0, 200.0)]);
+    under_a_sheet(&mut engine);
+    engine.set_reduced_motion(true);
+    assert_close(engine.show_in_room(Some("scene")), 0.0);
+    assert!(engine.camera.y < 0.0, "{:?}", engine.camera);
+}

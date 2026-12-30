@@ -39,7 +39,7 @@ impl DrawEngine {
         let Some(element) = self.single_selected() else {
             return Vec::new();
         };
-        if element.locked() || !supports_corner_radius(&element) {
+        if self.locked_here(&element) || !supports_corner_radius(&element) {
             return Vec::new();
         }
         let short = element.width.abs().min(element.height.abs()) * self.camera.scale;

@@ -88,11 +88,21 @@ pub fn export_scope<'a>(
     }
 }
 
+/// What an export can hold at all: everything live but the tracing pictures
+/// (`engine/underlay.rs`), which are for drawing over and are in no picture of the drawing.
+/// Every arm below starts here, so one is left out of what is painted, of the box that is
+/// measured and of the scene that is embedded alike.
+fn exported(scene: &Scene) -> impl Iterator<Item = &DrawElement> + Clone {
+    scene
+        .iter_ordered()
+        .filter(|element| !element.is_underlay())
+}
+
 /// The whole live scene, in z-order.
 fn of_the_whole_scene<'a>(scene: &'a Scene, options: &ExportOptions) -> ExportScope<'a> {
-    let elements: Vec<&DrawElement> = scene.iter_ordered().collect();
+    let elements: Vec<&DrawElement> = exported(scene).collect();
     ExportScope {
-        frame: ExportFrame::for_elements(scene.iter_ordered(), options),
+        frame: ExportFrame::for_elements(exported(scene), options),
         elements,
         kind: ExportScopeKind::Scene,
     }
@@ -110,8 +120,7 @@ pub fn of_the_frame<'a>(
     options: &ExportOptions,
 ) -> ExportScope<'a> {
     let frame_box = element_outline_bounds(frame);
-    let elements: Vec<&DrawElement> = scene
-        .iter_ordered()
+    let elements: Vec<&DrawElement> = exported(scene)
         .filter(|element| {
             let own_frame = element
                 .frame_id
@@ -150,8 +159,7 @@ fn of_the_selection<'a>(
     options: &ExportOptions,
 ) -> ExportScope<'a> {
     let wanted = wanted_ids(scene, selected);
-    let elements: Vec<&DrawElement> = scene
-        .iter_ordered()
+    let elements: Vec<&DrawElement> = exported(scene)
         .filter(|element| wanted.contains(element.id.as_str()))
         .collect();
     ExportScope {
@@ -197,12 +205,13 @@ fn wanted_ids<'a>(scene: &'a Scene, selected: &[&'a DrawElement]) -> HashSet<&'a
 ///
 /// `elements.some(el => selectedElementIds[el.id])` (`selection.ts@1118751f:141-143`), so a
 /// selection pointing at nothing that is on the board is not a selection. That is what makes
-/// the empty case fall through to the scene rather than export an empty canvas.
+/// the empty case fall through to the scene rather than export an empty canvas. A tracing
+/// picture held to be moved is not one either: there is nothing of it to export.
 fn live_selected<'a>(scene: &'a Scene, selected_ids: &[String]) -> Vec<&'a DrawElement> {
     selected_ids
         .iter()
         .filter_map(|id| scene.get(id))
-        .filter(|element| !element.is_deleted)
+        .filter(|element| !element.is_deleted && !element.is_underlay())
         .collect()
 }
 

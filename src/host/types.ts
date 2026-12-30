@@ -48,6 +48,12 @@ export interface DrawCanvasProps {
   onContextMenu?: (point: { x: number; y: number }, kind: "element" | "canvas") => void;
   /** The keep-tool padlock was toggled (Q) — hosts mirror it in the toolbar. */
   onToolLockChange?: (locked: boolean) => void;
+  /**
+   * Enter — Shift+Enter with `afterPause` — pressed on the board with nothing selected and
+   * no gesture under way, which edits nothing: the next piece of the scene. Return true
+   * when it was taken; the host knows which tools draw.
+   */
+  onNextPiece?: (afterPause: boolean) => boolean;
   /** A flowchart cluster started or stopped being previewed (Ctrl/Cmd down vs. released,
    *  or Escape) — hosts use it to show/hide the shape-chooser strip. */
   onFlowchartCreatingChange?: (creating: boolean) => void;
@@ -74,6 +80,7 @@ export type HostCallbacks = Pick<
   | "onNotice"
   | "onContextMenu"
   | "onToolLockChange"
+  | "onNextPiece"
   | "onFlowchartCreatingChange"
   | "onPointerDown"
   | "onPointerMove"

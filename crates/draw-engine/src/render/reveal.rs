@@ -479,10 +479,10 @@ pub fn wipe_clip(width: f64, height: f64, from: WipeFrom, progress: f64) -> Vec<
 /// round all of them as they stand, so one scribble crosses the whole drawing — not nine
 /// small ones each crossing a stroke of it. A group is the run of a scene's children that
 /// share their outermost group, the run an entrance is (`scene/playback.rs` ›
-/// `scene_cues`). The box is the one at rest, turned or not, and a little over
-/// ([`SCRATCH_MARGIN_UNITS`] times the largest member's unit, its widest line, and what a
-/// text's lettering puts outside its box), so the last pass leaves nothing of an edge still
-/// covered.
+/// `scene_cues`) — and in a scene drawn in pieces, the piece (`in_turn`). The box is the
+/// one at rest, turned or not, and a little over ([`SCRATCH_MARGIN_UNITS`] times the
+/// largest member's unit, its widest line, and what a text's lettering puts outside its
+/// box), so the last pass leaves nothing of an edge still covered.
 pub fn scratch_boxes<'a>(
     ordered: impl Iterator<Item = &'a DrawElement>,
     reveal: &std::collections::HashMap<String, Reveal>,
@@ -498,8 +498,17 @@ pub fn scratch_boxes<'a>(
     let mut scenes: Vec<Vec<&DrawElement>> = Vec::new();
     let mut scene_of: HashMap<&str, usize> = HashMap::new();
     let mut labels: HashMap<&str, Vec<&DrawElement>> = HashMap::new();
+    // How things enter in a scene that says: a frame comes after what is in it.
+    let mut enters: HashMap<&str, EnterKind> = HashMap::new();
     for element in ordered.filter(|element| !element.is_deleted) {
-        let Some(frame) = element.frame_id.as_deref() else {
+        if let Some(timing) = &element.scene {
+            enters.insert(element.id.as_str(), timing.enter());
+        }
+        let Some(frame) = element
+            .frame_id
+            .as_deref()
+            .filter(|_| !element.is_underlay())
+        else {
             continue;
         };
         if let Some(shape) = element.container_id.as_deref() {
@@ -512,10 +521,16 @@ pub fn scratch_boxes<'a>(
         });
         scenes[index].push(element);
     }
-    for own in &scenes {
+    for own in scenes {
+        let enter = own[0]
+            .frame_id
+            .as_deref()
+            .and_then(|frame| enters.get(frame))
+            .copied()
+            .unwrap_or(EnterKind::Draw);
+        let (own, ends) = crate::scene::playback::in_turn(own, enter);
         let mut at = 0;
-        while at < own.len() {
-            let end = crate::scene::playback::unit_end(own, at);
+        for end in ends {
             let unit = &own[at..end];
             at = end;
             let all: Vec<&DrawElement> = unit

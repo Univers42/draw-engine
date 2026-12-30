@@ -171,6 +171,8 @@ fn digest(view: &PaintView, moment: Option<u64>) -> u64 {
     // And the onion skin: what it ghosts is the scene's, which the content digest
     // covers, but whether it is on is not.
     eat(&[u8::from(!view.onion.is_empty())]);
+    // Nor is whether the tracing pictures are shown: hiding them changes no element.
+    eat(&[u8::from(view.underlays)]);
     // The fonts epoch changes when a font face finishes loading. A layer painted with
     // the fallback must not be reused after the real face arrives.
     eat(&view.fonts_epoch.to_le_bytes());

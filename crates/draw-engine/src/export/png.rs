@@ -302,7 +302,11 @@ fn root_bounds<'a>(elements: impl IntoIterator<Item = &'a DrawElement> + Clone) 
         .filter(|element| is_frame(element) && !element.is_deleted)
         .map(|element| element.id.as_str())
         .collect();
-    scene_outline_bounds(elements.into_iter().filter(|element| {
+    // Nor a tracing picture, which is in no export: the box is round what is in the picture.
+    let drawn = elements
+        .into_iter()
+        .filter(|element| !element.is_underlay());
+    scene_outline_bounds(drawn.filter(|element| {
         element
             .frame_id
             .as_deref()

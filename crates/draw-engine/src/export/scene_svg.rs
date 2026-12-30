@@ -1162,6 +1162,7 @@ pub fn scene_that_draws_itself<'a>(
     };
     let body: String = drawn
         .iter()
+        .filter(|element| !element.is_underlay())
         .map(|element| {
             let id = element.id.as_str();
             writer.thing(

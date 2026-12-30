@@ -5,26 +5,9 @@ use serde::{Deserialize, Deserializer};
 use wasm_bindgen::prelude::*;
 
 use super::WasmEngine;
-use crate::scene::draw_plan::DrawOrder;
+use crate::engine::{AnimationDraft, EntrancePatch};
 use crate::scene::motion::{MotionAmount, MotionKind};
-use crate::scene::playback::{EnterKind, EnterSpeed, SceneTransition, WipeFrom, MAX_STAY_MS};
-
-/// What `setEntrance` takes: each field present is one thing to set.
-#[derive(Deserialize)]
-struct EntrancePatch {
-    #[serde(default)]
-    kind: Option<EnterKind>,
-    #[serde(default)]
-    speed: Option<EnterSpeed>,
-    #[serde(default)]
-    with: Option<bool>,
-    /// Where an Uncover sets off from.
-    #[serde(default)]
-    from: Option<WipeFrom>,
-    /// The order a picture is drawn in along its plan.
-    #[serde(default)]
-    order: Option<DrawOrder>,
-}
+use crate::scene::playback::{EnterKind, EnterSpeed, SceneTransition, MAX_STAY_MS, MAX_WAIT_MS};
 
 /// What `setMotion` takes. `kind` has to be **said**: `null` takes the motion away, and a
 /// patch that leaves it out is malformed rather than a way to clear one by accident. Each
@@ -98,6 +81,25 @@ impl WasmEngine {
         }
     }
 
+    /// Shows, at rest, the selection as it is `t_ms` into its entrance or into how it
+    /// moves, with a draft in place of what it says: a JSON object of `enter` (what
+    /// `setEntrance` takes) or `move` (`index`, `kind`, `speed`, `amount`, as
+    /// `setMotionAt` takes; with no `index`, as `setMotion` does; with no `kind`, as it
+    /// is), and `acts` for what it does once with it. No `t_ms` is one still moment.
+    /// No draft ends it, and so does a malformed one. How long the whole of it lasts, in
+    /// milliseconds: 0 for nothing to see. Writes nothing.
+    #[wasm_bindgen(js_name = previewAnimation)]
+    pub fn preview_animation(&self, draft: Option<String>, t_ms: Option<f64>) -> f64 {
+        let draft = draft.and_then(|json| serde_json::from_str::<AnimationDraft>(&json).ok());
+        let length = self
+            .cell
+            .borrow_mut()
+            .engine
+            .preview_animation(draft, t_ms.filter(|t| t.is_finite()));
+        self.flush();
+        length
+    }
+
     /// Sets how long the selection stays once it has arrived, in milliseconds, after
     /// which it is gone; nothing — `null`, or what is not a time — and it stays to the
     /// end. One step. See `DrawEngine::set_stays`.
@@ -154,6 +156,48 @@ impl WasmEngine {
             }
             self.flush();
         }
+    }
+
+    /// The next thing made in the scene she draws in begins a new piece, after a pause when
+    /// `after_pause`. Writes nothing. What it came to, as JSON: `PieceBegun`, or `{ "none":
+    /// … }` with why it came to nothing. See `DrawEngine::next_piece`.
+    #[wasm_bindgen(js_name = nextPieceJson)]
+    pub fn next_piece_json(&self, after_pause: bool) -> String {
+        let begun = self.cell.borrow_mut().engine.next_piece(after_pause);
+        self.flush();
+        match begun {
+            Ok(begun) => serde_json::to_string(&begun).unwrap_or_else(|_| "null".into()),
+            Err(why) => serde_json::json!({ "none": why }).to_string(),
+        }
+    }
+
+    /// Sets the pause before the selection's piece, or before the one she is on, in
+    /// milliseconds; nothing, or nought, and it has none of its own. One step.
+    #[wasm_bindgen(js_name = setPieceWait)]
+    pub fn set_piece_wait(&self, ms: Option<f64>) -> bool {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let wait = ms
+            .filter(|ms| ms.is_finite() && *ms >= 0.0)
+            .map(|ms| ms.round().min(f64::from(MAX_WAIT_MS)) as u32);
+        let set = self.cell.borrow_mut().engine.set_piece_wait(wait);
+        self.flush();
+        set
+    }
+
+    /// Takes the pieces of a scene away: it plays in the order of its stack again. One step.
+    #[wasm_bindgen(js_name = forgetPieces)]
+    pub fn forget_pieces(&self, frame_id: &str) -> usize {
+        let count = self.cell.borrow_mut().engine.forget_pieces(frame_id);
+        self.flush();
+        count
+    }
+
+    /// Has a scene bring its pieces in one a step, each simply there at its turn. One step.
+    #[wasm_bindgen(js_name = playInSteps)]
+    pub fn play_in_steps(&self, frame_id: &str) -> bool {
+        let changed = self.cell.borrow_mut().engine.play_in_steps(frame_id);
+        self.flush();
+        changed
     }
 
     /// Every frame as a scene — how long it takes to draw, how long it then stays, how it

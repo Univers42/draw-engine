@@ -710,7 +710,7 @@ pub fn scene_to_svg_measured(
         .collect();
     let body = elements
         .iter()
-        .filter(|el| !el.is_deleted)
+        .filter(|el| !el.is_deleted && !el.is_underlay())
         .map(|el| element_svg(el, |id| labels.get(id).copied(), &palette, measure))
         .collect::<Vec<_>>()
         .join("\n");

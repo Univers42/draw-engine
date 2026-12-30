@@ -31,11 +31,17 @@ pub use edit::{
     materialize_elements, reorder_elements, serialize_selection, ungroup_patches, AlignMode,
     FlipAxis, ZOrderMode,
 };
+pub use engine::CaptionAfter;
 pub use engine::EditOutcome;
 pub use engine::{
-    ActPatch, EnterFacts, FilmFacts, JointFacts, JointMark, JointPlaced, OnionGhost,
-    PosedSelection, RigFacts, SceneFacts, ScenePlan, Shared, ACT_GAP_MS, CEL_GAP, CEL_HOLD_MS,
-    JOINT_SNAP_PX, ONION_OPACITY, PIN_NEAR_SNAPS,
+    sampled_colour, NoPiece, PieceBegun, PieceFacts, Sampled, TracingFacts, TracingPicture,
+    UnderlayPlaced, PIECE_PAUSE_MS, SAMPLE_SIDE, UNDERLAY_STRENGTH, UNDERLAY_STRENGTH_MIN,
+};
+pub use engine::{
+    ActPatch, AnimationDraft, EnterFacts, EntrancePatch, FilmFacts, JointFacts, JointMark,
+    JointPlaced, MotionDraft, OnionGhost, PosedSelection, RigFacts, SceneFacts, ScenePlan, Shared,
+    ACT_GAP_MS, CEL_GAP, CEL_HOLD_MS, JOINT_SNAP_PX, ONION_OPACITY, PIN_NEAR_SNAPS,
+    PREVIEW_BLANK_MS, PREVIEW_MOVE_MS,
 };
 pub use engine::{
     ConvertTo, DrawEngine, EmbedFrame, EngineEvents, EraserMode, FrameRenameRequest, HoverCursor,
@@ -153,7 +159,8 @@ pub use scene::{
 };
 pub use scene::{
     on_step, scene_cues_at, scene_rate, scene_step_ms, step_ms, Leave, LeaveKind, WipeFrom,
-    DEFAULT_STAY_MS, MAX_SCENE_STEP, MAX_STAY_MS, PICTURES_A_SECOND, WIPE_BEATS, WIPE_MS,
+    DEFAULT_STAY_MS, MAX_SCENE_STEP, MAX_STAY_MS, MAX_WAIT_MS, PICTURES_A_SECOND, WIPE_BEATS,
+    WIPE_MS,
 };
 pub use scene::{pictures_to_start, PictureState, PICTURES_AT_ONCE, SCENE_SURROUND};
 pub use scene::{speed_factor, BUILD_MS, DROP_MS, GROUP_BUILD_MS, GROW_MS, SCRATCH_MS, SLIDE_MS};

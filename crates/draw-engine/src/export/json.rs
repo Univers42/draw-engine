@@ -36,12 +36,14 @@ pub fn elements_from_json(json: &str) -> Option<Vec<DrawElement>> {
     // the one door scenes come in through, so nothing downstream has to know the old
     // spelling ever existed. A line's `polygon` flag is sanitized against its own points
     // the same way — see `normalize_polygon` — and so are a stroke's pressures against
-    // its points (`normalize_pressures`).
+    // its points (`normalize_pressures`),
+    // and the word of a tracing picture on anything but a picture (`normalize_underlay`).
     for element in &mut elements {
         crate::scene::element::normalize_group_ids(element);
         crate::scene::element::normalize_polygon(element);
         crate::scene::element::normalize_pressures(element);
         crate::scene::element::normalize_stroke_options(element);
+        crate::scene::element::normalize_underlay(element);
     }
     Some(elements)
 }

@@ -168,7 +168,7 @@ fn the_words_say_what_the_next_width_counts() {
     // A scene that is gone is no scene to draw in.
     draw_at(&mut engine, 300.0, 300.0);
     assert_eq!(unit(&engine), Some(WidthUnit::Video));
-    let frame = engine.drawing_scene().expect("a scene").id.clone();
+    let frame = engine.counting_scene().expect("a scene").id.clone();
     engine.select(vec![frame]);
     engine.delete_selection();
     assert_eq!(unit(&engine), Some(WidthUnit::Board));
@@ -189,7 +189,7 @@ fn a_selections_words_are_its_own() {
     assert_eq!(of(&mut engine, &[&inside]), Some(WidthUnit::Video));
     assert_eq!(of(&mut engine, &[&inside, &outside]), None, "they disagree");
     // Selected with its scene, as Select All selects it, it is still the line's.
-    let frame = engine.drawing_scene().expect("a scene").id.clone();
+    let frame = engine.counting_scene().expect("a scene").id.clone();
     assert_eq!(of(&mut engine, &[&inside, &frame]), Some(WidthUnit::Video));
     engine.set_dynamic_size(false);
     assert_eq!(of(&mut engine, &[&outside]), Some(WidthUnit::Board));

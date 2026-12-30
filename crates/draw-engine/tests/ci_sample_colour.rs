@@ -1,0 +1,154 @@
+//! A colour picked off the board (`engine/sample.rs`): what is under a point, and which
+//! colour a few pixels of it are. The painting between the two is the browser's
+//! (`e2e/eyedropper.spec.ts`).
+
+mod common;
+use common::*;
+use draw_engine::*;
+
+const CLEAR: [u8; 4] = [0, 0, 0, 0];
+
+/// The square of pixels a sample is read off, each as `of(x, y)` says.
+fn square(of: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
+    (0..SAMPLE_SIDE)
+        .flat_map(|y| (0..SAMPLE_SIDE).map(move |x| (x, y)))
+        .flat_map(|(x, y)| of(x, y))
+        .collect()
+}
+
+#[test]
+fn her_own_colour_comes_back_word_for_word() {
+    // The edge of a line, smoothed: half its ink, and a level off after the browser has
+    // multiplied by alpha and divided again.
+    let edge = square(|x, _| if x <= 2 { [193, 65, 13, 140] } else { CLEAR });
+    assert_eq!(
+        sampled_colour(&edge, &["#c2410c", "transparent"]).as_deref(),
+        Some("#c2410c")
+    );
+    // As stored, whatever way it is written.
+    let shape = square(|_, _| [255, 0, 0, 255]);
+    assert_eq!(sampled_colour(&shape, &["#F00"]).as_deref(), Some("#F00"));
+    assert_eq!(
+        sampled_colour(&shape, &["#1e1e1e", "#ff000066"]).as_deref(),
+        Some("#ff000066")
+    );
+}
+
+#[test]
+fn a_filled_shape_answers_with_its_line_or_its_fill_by_which_is_there() {
+    let own = ["#1e1e1e", "#ffc9c9"];
+    let line = square(|_, _| [30, 30, 30, 255]);
+    let fill = square(|_, _| [255, 201, 201, 255]);
+    assert_eq!(sampled_colour(&line, &own).as_deref(), Some("#1e1e1e"));
+    assert_eq!(sampled_colour(&fill, &own).as_deref(), Some("#ffc9c9"));
+}
+
+#[test]
+fn a_thing_beside_the_point_does_not_answer() {
+    assert_eq!(sampled_colour(&square(|_, _| CLEAR), &["#c2410c"]), None);
+    // Two pixels off, and the faint side of an edge.
+    let beside = square(|x, _| if x == 0 { [194, 65, 12, 255] } else { CLEAR });
+    assert_eq!(sampled_colour(&beside, &["#c2410c"]), None);
+    let faint = square(|_, _| [194, 65, 12, 90]);
+    assert_eq!(sampled_colour(&faint, &["#c2410c"]), None);
+    // One pixel off is under the point: a line one pixel wide can be picked.
+    let near = square(|x, _| if x == 1 { [194, 65, 12, 255] } else { CLEAR });
+    assert!(sampled_colour(&near, &["#c2410c"]).is_some());
+}
+
+#[test]
+fn a_picture_answers_with_the_mean_round_the_point() {
+    // Noise about one colour: a single pixel of it would be another code at every click.
+    let grain = square(|x, y| {
+        let level = if (x + y) % 2 == 0 { 110 } else { 90 };
+        [level, 20, 200, 255]
+    });
+    assert_eq!(sampled_colour(&grain, &[]).as_deref(), Some("#6414c8"));
+    assert_eq!(sampled_colour(&square(|_, _| CLEAR), &[]), None);
+}
+
+fn picture(id: &str, underlay: bool) -> DrawElement {
+    let mut card = create_element_default(
+        DrawElementType::Image,
+        Geometry {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 200.0,
+        },
+    );
+    card.id = id.into();
+    card.data_url = Some("data:image/png;base64,Q0FSRA==".into());
+    card.opacity = 30.0;
+    card.underlay = underlay.then_some(true);
+    card
+}
+
+#[test]
+fn what_is_under_a_point_is_asked_topmost_first_and_at_full_strength() {
+    let mut mark = filled(box_at(20.0, 20.0, 100.0, 100.0));
+    mark.id = "mark".into();
+    mark.background_color = "#ff000066".into();
+    mark.opacity = 40.0;
+    let mut away = box_at(500.0, 500.0, 10.0, 10.0);
+    away.id = "away".into();
+    let mut gone = filled(box_at(20.0, 20.0, 100.0, 100.0));
+    gone.id = "gone".into();
+    gone.opacity = 0.0;
+    let mut engine = engine_with_scene(vec![picture("card", true), mark, away, gone]);
+    engine.set_viewport(800.0, 600.0, 2.0);
+
+    let under = engine.sampled_at(60.0, 60.0);
+    let ids: Vec<&str> = under.iter().map(|(el, _)| el.id.as_str()).collect();
+    assert_eq!(ids, ["mark", "card"]);
+    for (element, _) in &under {
+        assert_close(element.opacity, 100.0);
+    }
+    // Painted solid, and answered for as it is stored.
+    assert_eq!(under[0].0.background_color, "#ff0000");
+    assert_eq!(under[0].1[1], "#ff000066");
+    // The tracing picture is painted as any picture is, or an export's door would shut on it.
+    assert!(!under[1].0.is_underlay());
+    assert!(under[1].1.is_empty());
+
+    engine.set_underlays_shown(false);
+    let ids: Vec<String> = engine
+        .sampled_at(60.0, 60.0)
+        .into_iter()
+        .map(|(el, _)| el.id)
+        .collect();
+    assert_eq!(ids, ["mark"], "one that is hidden is not picked");
+}
+
+#[test]
+fn the_square_is_the_boards_own_pixels_round_the_point() {
+    let mut engine = engine_with_scene(vec![box_at(0.0, 0.0, 10.0, 10.0)]);
+    engine.set_viewport(800.0, 600.0, 2.0);
+    engine.camera = Camera {
+        x: 37.0,
+        y: -12.0,
+        scale: 3.0,
+    };
+    let at = engine.screen_to_world(140.0, 90.0);
+    let view = engine.sample_view(140.0, 90.0);
+    let middle = f64::from(SAMPLE_SIDE) / 2.0;
+    let shown = world_to_screen(view.camera, at.x, at.y);
+    assert_close(shown.x, middle);
+    assert_close(shown.y, middle);
+    assert!(view.elements.is_empty() && view.selected.is_empty());
+    assert!(!view.grid.enabled);
+}
+
+#[test]
+fn bare_paper_gives_the_stored_paper() {
+    let mut engine = engine_with_scene(vec![]);
+    let mut theme = light_theme();
+    theme.background = "#FFF9DB".into();
+    engine.set_theme(theme.clone());
+    assert_eq!(engine.paper_colour(), "#fff9db");
+    // A dark sheet whose colours are stored for a light one: its paper is stored white.
+    theme.background = "#121212".into();
+    theme.dark_ink = true;
+    engine.set_theme(theme);
+    assert_eq!(engine.paper_colour(), "#ffffff");
+}

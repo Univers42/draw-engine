@@ -126,7 +126,13 @@ pub enum Restore {
 /// holds references, and re-deriving owned elements at the call sites would put the
 /// decision of *how* to get them in three places.
 pub fn scene_payload(elements: &[&DrawElement]) -> String {
-    let owned: Vec<DrawElement> = elements.iter().map(|element| (*element).clone()).collect();
+    // Never a tracing picture, whoever asks: a picture she posts would carry the one she
+    // drew over inside it. "Save to disk" keeps it: that file is the board.
+    let owned: Vec<DrawElement> = elements
+        .iter()
+        .filter(|element| !element.is_underlay())
+        .map(|element| (*element).clone())
+        .collect();
     let json = crate::scene_to_json(&owned);
     format!(
         "{SCENE_PAYLOAD_VERSION}:{}",
