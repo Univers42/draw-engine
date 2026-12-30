@@ -1047,8 +1047,8 @@ fn dashed(points: &[Pt], line: &Line) -> Vec<Vec<Pt>> {
     let long: f64 = points.windows(2).map(|pair| apart(pair[0], pair[1])).sum();
     #[allow(clippy::cast_precision_loss)]
     let count = long / whole * line.dashes.len() as f64;
-    // Said this way round, a length that is not a number is too many as well.
-    if line.dashes.is_empty() || !(count <= MOST_DASHES) {
+    // A length that is not a number is too many as well.
+    if line.dashes.is_empty() || count.is_nan() || count > MOST_DASHES {
         return vec![points.to_vec()];
     }
     let mut into = line.dash_from.rem_euclid(whole);
