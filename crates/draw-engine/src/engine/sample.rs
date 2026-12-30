@@ -20,7 +20,7 @@
 
 use crate::camera::Camera;
 use crate::engine::{DrawEngine, PaintView};
-use crate::export::palette::parse_css_color;
+use crate::export::css_color::read_css_color;
 use crate::scene::{is_image, needs_frame_clip, DrawElement};
 
 /// The side of the square of pixels a sample is read off.
@@ -42,7 +42,7 @@ const INK: u8 = 128;
 
 /// `color` with nothing seen through it — and unchanged when it paints nothing.
 fn solid(color: &str) -> Option<String> {
-    let (r, g, b, alpha) = parse_css_color(color)?;
+    let (r, g, b, alpha) = read_css_color(color)?;
     (alpha > 0.0 && alpha < 1.0).then(|| format!("#{r:02x}{g:02x}{b:02x}"))
 }
 
@@ -78,7 +78,7 @@ pub fn sampled_colour(pixels: &[u8], own: &[&str]) -> Option<String> {
     let ([r, g, b, _], _) = best?;
     let nearest = own
         .iter()
-        .filter_map(|color| Some((*color, parse_css_color(color)?)))
+        .filter_map(|color| Some((*color, read_css_color(color)?)))
         // One that paints nothing is not what is seen, however it says so.
         .filter(|(_, (.., alpha))| *alpha > 0.0)
         .min_by_key(|(_, (or, og, ob, _))| {
@@ -136,8 +136,8 @@ impl DrawEngine {
             .filter(|el| !el.is_deleted && el.opacity > 0.0 && typed != Some(el.id.as_str()))
             .filter(|el| underlays || !el.is_underlay())
             .filter(|el| crate::render::bounds::intersects_viewport(el, &under))
-            // Nor what its scene cuts off here: the view has the edge of a scene to cut it off
-            // at only where that scene is in the square ([`Self::bare_view`]).
+            // Nor what its scene cuts off here, all of the square being past its edge. What
+            // the edge crosses is painted, and cut off there ([`Self::bare_view`]).
             .filter(|el| {
                 let frame = el.frame_id.as_deref().and_then(|id| self.live_frame(id));
                 frame.is_none_or(|frame| {
@@ -184,7 +184,7 @@ impl DrawEngine {
     /// theme that stores its ink for a light sheet has a white one, however dark it shows.
     pub fn paper_colour(&self) -> String {
         let paper = &self.theme.background;
-        match parse_css_color(paper) {
+        match read_css_color(paper) {
             Some((r, g, b, _)) if !self.theme.dark_ink => format!("#{r:02x}{g:02x}{b:02x}"),
             _ => "#ffffff".to_owned(),
         }

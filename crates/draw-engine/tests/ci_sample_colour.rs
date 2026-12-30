@@ -197,3 +197,63 @@ fn what_its_scene_cuts_off_is_not_under_the_point() {
         .frame_clips
         .contains_key("child"));
 }
+
+/// Every way of writing a colour a board can hold: nothing checks one on its way in, and a
+/// canvas paints them all.
+#[test]
+fn a_line_is_picked_whatever_way_its_colour_is_written() {
+    let red = square(|_, _| [255, 0, 0, 255]);
+    for own in [
+        "red",
+        "RED",
+        "rgb(255 0 0)",
+        "RGB(100%, 0%, 0%)",
+        "rgba(255, 0, 0, 80%)",
+        "hsl(0, 100%, 50%)",
+        "hsla(1turn 100% 50% / 0.5)",
+        "hwb(0 0% 0%)",
+        "lab(54.29% 80.8 69.9)",
+        "lch(54.29 106.8 40.86)",
+        "oklab(62.8% 0.2249 0.1258)",
+        "oklch(0.628 0.2577 29.23)",
+    ] {
+        assert_eq!(
+            sampled_colour(&red, &[own, "#ffffff"]).as_deref(),
+            Some(own),
+            "{own}"
+        );
+    }
+    let purple = square(|_, _| [102, 51, 153, 255]);
+    assert_eq!(
+        sampled_colour(&purple, &["darkslateblue", "rebeccapurple"]).as_deref(),
+        Some("rebeccapurple")
+    );
+    // And one of those that paints nothing is no answer.
+    for clear in ["rgba(255, 0, 0, 0%)", "hsl(0 100% 50% / 0)"] {
+        assert_eq!(
+            sampled_colour(&red, &[clear, "crimson"]).as_deref(),
+            Some("crimson"),
+            "{clear}"
+        );
+    }
+}
+
+#[test]
+fn a_see_through_mark_is_painted_solid_whatever_way_its_colour_is_written() {
+    let mut mark = filled(box_at(20.0, 20.0, 100.0, 100.0));
+    mark.background_color = "hsl(0 100% 50% / 0.3)".into();
+    let mut engine = engine_with_scene(vec![mark]);
+    engine.set_viewport(800.0, 600.0, 2.0);
+    let under = engine.sampled_at(60.0, 60.0);
+    assert_eq!(under[0].0.background_color, "#ff0000");
+    assert_eq!(under[0].1[1], "hsl(0 100% 50% / 0.3)");
+}
+
+#[test]
+fn paper_named_by_a_word_is_that_paper() {
+    let mut engine = engine_with_scene(vec![]);
+    let mut theme = light_theme();
+    theme.background = "ivory".into();
+    engine.set_theme(theme);
+    assert_eq!(engine.paper_colour(), "#fffff0");
+}

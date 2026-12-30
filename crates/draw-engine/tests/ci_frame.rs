@@ -346,6 +346,62 @@ fn only_the_children_that_stick_out_are_clipped() {
     assert!(needs_frame_clip(&backdrop, &frame));
 }
 
+/// A scene, and a sign of it that sticks out to the right.
+fn sticking_out() -> (DrawElement, DrawElement) {
+    let mut frame = frame_at(0.0, 0.0, 400.0, 300.0);
+    frame.id = "scene".into();
+    let mut sign = box_at(350.0, 50.0, 600.0, 80.0);
+    sign.id = "sign".into();
+    sign.frame_id = Some("scene".into());
+    (frame, sign)
+}
+
+#[test]
+fn what_sticks_out_of_a_scene_is_cut_off_with_the_scene_out_of_the_window() {
+    let (frame, sign) = sticking_out();
+    let mut engine = engine_with_scene(vec![sign, frame.clone()]);
+    engine.set_viewport(300.0, 300.0, 1.0);
+    engine.camera = Camera {
+        x: -600.0,
+        y: 0.0,
+        scale: 1.0,
+    };
+    let view = engine.paint_view();
+    assert_eq!(view.elements.len(), 1, "the sign alone is in the window");
+    assert_eq!(
+        view.frame_clips.get("sign"),
+        Some(&frame_clip_bounds(&frame))
+    );
+    assert!(
+        view.frame_names.is_empty(),
+        "a scene out of sight has no name"
+    );
+    // Nor for a colour picked there, where all there is is the paper.
+    let sampled = engine.sample_view(150.0, 90.0);
+    assert!(sampled.frame_clips.contains_key("sign"));
+}
+
+#[test]
+fn only_what_is_painted_is_given_an_edge() {
+    let (frame, sign) = sticking_out();
+    let mut under = sign.clone();
+    under.id = "under".into();
+    under.y = 250.0;
+    let mut engine = engine_with_scene(vec![sign, under, frame]);
+    engine.set_viewport(300.0, 100.0, 1.0);
+    engine.camera = Camera {
+        x: -300.0,
+        y: -40.0,
+        scale: 1.0,
+    };
+    let clipped: Vec<String> = engine.paint_view().frame_clips.into_keys().collect();
+    assert_eq!(
+        clipped,
+        ["sign"],
+        "the scene is in the window, the other is not"
+    );
+}
+
 #[test]
 fn a_frames_name_sits_above_it_rather_than_inside() {
     // Inside, the name would be drawn over the frame's contents and clipped along with
