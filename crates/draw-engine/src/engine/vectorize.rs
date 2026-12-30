@@ -504,10 +504,13 @@ impl DrawEngine {
         let Some(aspect) = shapes.aspect() else {
             return Err(VectorizeRefusal::Malformed);
         };
-        let pieces = shapes.pieces();
-        if pieces.len() > limits.max_trace_shapes {
-            return Err(VectorizeRefusal::TooManyShapes);
+        // A colour this cannot read would be put on the board as another.
+        if !shapes.colours_read() {
+            return Err(VectorizeRefusal::Malformed);
         }
+        let Some(pieces) = shapes.pieces_up_to(limits.max_trace_shapes) else {
+            return Err(VectorizeRefusal::TooManyShapes);
+        };
         let mapping = ImageMapping::new(&image);
         // A width of the picture in units of the board, as `vectorize_to_lines` has it.
         let unit = (image.width * image.height).abs().sqrt() * aspect.sqrt();
@@ -530,6 +533,10 @@ impl DrawEngine {
             .collect();
         if made.is_empty() {
             return Err(VectorizeRefusal::Empty);
+        }
+        // A colour under a line too thin to hide it is two things.
+        if made.len() > limits.max_trace_shapes {
+            return Err(VectorizeRefusal::TooManyShapes);
         }
         self.check_room(made.len(), options)?;
 

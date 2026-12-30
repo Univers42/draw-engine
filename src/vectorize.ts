@@ -169,7 +169,11 @@ export type SvgForm =
 export type SvgShape = SvgForm & {
   /** `a, b, c, d, e, f`: from the shape's own numbers to those of {@link SvgShapes.frame}. */
   matrix: number[];
-  /** Its colour as CSS writes one, or a gradient's stops. */
+  /**
+   * Its colour, or a gradient's stops: in hexadecimal or as `rgb()` or `rgba()`, which is
+   * what a browser makes of a name. Any other way of writing one is refused
+   * (`"malformed"`), and not taken for another colour.
+   */
   fill?: string[];
   fillOpacity?: number;
   evenOdd?: boolean;

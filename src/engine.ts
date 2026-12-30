@@ -1944,7 +1944,8 @@ export class DrawEngine {
   /**
    * What an SVG's own shapes come to as things on the board — how many lines, how many
    * filled shapes — and a picture of them, for whoever offers to put them there. `null`
-   * for what is not an SVG's shapes.
+   * for what is not an SVG's shapes, has a colour in it that is not read, or holds more
+   * than any board does.
    */
   ownShapes(shapes: import("./vectorize").SvgShapes): import("./vectorize").OwnShapes | null {
     const [stats, preview] = engineSvgShapesSay(JSON.stringify(shapes)) ?? [];

@@ -313,6 +313,7 @@ fn what_fades_pops_and_travels_is_where_the_player_has_it() {
             } else {
                 near * 8.0
             };
+            assert_eq!(now.len(), wanted.len(), "{kind:?}: every way it moves");
             for (a, b) in now.iter().zip(&wanted) {
                 assert!(
                     (a - b).abs() < far,

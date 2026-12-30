@@ -798,7 +798,12 @@ fn a_line_that_runs_a_billion_units_past_the_picture_is_read_at_once() {
     let began = std::time::Instant::now();
     let pieces = shapes.pieces();
     let _ = shapes.lines();
-    assert!((4..100).contains(&pieces.len()), "{} pieces", pieces.len());
+    // The broken one is its hundred dashes in the picture, and none of those outside it.
+    assert!(
+        (100..110).contains(&pieces.len()),
+        "{} pieces",
+        pieces.len()
+    );
     let took = began.elapsed();
     assert!(took.as_secs() < 5, "it took {took:?}");
 }

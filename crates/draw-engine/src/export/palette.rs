@@ -56,8 +56,15 @@ pub struct ExportPalette<'a> {
 /// one that closes its attribute would put a script in a drawing somebody only exported.
 /// Every colour of every SVG comes through here, so none has to be escaped where it is
 /// written; a colour that is one has none of these in it and is not copied.
+///
+/// One that is an address — `url(…)`, or a word with a `\` in it, which may spell that — is
+/// no colour at all: some readers would send for it, and tell whoever wrote the board that
+/// the file was opened.
 fn written(color: Cow<'_, str>) -> Cow<'_, str> {
-    if color.contains(['&', '<', '>', '"', '\'']) {
+    if color.contains('\\') || color.to_ascii_lowercase().contains("url(") {
+        Cow::Borrowed("none")
+    } else if color.contains(|c: char| matches!(c, '&' | '<' | '>' | '"' | '\'') || c.is_control())
+    {
         Cow::Owned(super::svg::escape_xml(&color).replace('\'', "&#39;"))
     } else {
         color
