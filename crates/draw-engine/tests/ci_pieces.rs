@@ -640,6 +640,29 @@ fn two_people_who_begin_a_piece_at_once_begin_two() {
     assert_eq!(hers.piece_facts().count, 3);
 }
 
+/// Told to be drawn, a thing is drawn whatever its scene is told later: neither a pause, nor
+/// letting go of the pieces, takes that word back.
+#[test]
+fn a_thing_told_to_be_drawn_is_told_so_after_its_piece_is_forgotten() {
+    let mut engine = paper();
+    draw(&mut engine, 0);
+    engine.next_piece(true).expect("a scene");
+    let b = draw(&mut engine, 1);
+    engine.select(vec![b.clone()]);
+    engine.set_entrance(Some(EnterKind::Draw), None, None);
+    assert_eq!(enter_of(&engine, &b).kind, Some(EnterKind::Draw));
+    let key = key_of(&engine, &b);
+    assert!(engine.set_piece_wait(None));
+    let told = enter_of(&engine, &b);
+    assert_eq!(
+        (told.kind, told.at, told.wait),
+        (Some(EnterKind::Draw), key, None)
+    );
+    engine.forget_pieces(ONE);
+    let told = enter_of(&engine, &b);
+    assert_eq!((told.kind, told.at), (Some(EnterKind::Draw), None));
+}
+
 #[test]
 fn a_scene_whose_pieces_are_forgotten_plays_as_before_the_first_press() {
     let mut engine = paper();
@@ -1335,6 +1358,7 @@ fn a_scratch_crosses_its_piece_and_not_the_picture_under_it() {
             progress: 0.5,
             kind: EnterKind::Scratch,
             from: WipeFrom::Left,
+            by_pen: false,
         },
     )]);
     let bounds = |scene: &[DrawElement]| {

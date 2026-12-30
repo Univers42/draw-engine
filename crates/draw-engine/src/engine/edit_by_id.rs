@@ -3,8 +3,11 @@
 use serde::Deserialize;
 
 use crate::engine::DrawEngine;
+use crate::scene::draw_plan::DrawOrder;
 use crate::scene::element::{DrawElementStylePatch, FillStyle, StrokeStyle};
-use crate::scene::{DrawElement, DrawElementType};
+use crate::scene::hand::DrawsWith;
+use crate::scene::playback::{EnterKind, EnterSpeed, SceneTransition, WipeFrom};
+use crate::scene::{is_frame, DrawElement, DrawElementType};
 
 /// What [`DrawEngine::edit_elements`] did with each id it was given, in the order given.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
@@ -52,6 +55,51 @@ impl EditStyle {
     }
 }
 
+/// How an element comes in, each part one thing to set ([`DrawEngine::set_entrance_in_full`]).
+/// `stay` is how long it stays once it has arrived ([`DrawEngine::set_stays`]), and below
+/// nought is to the end.
+#[derive(Deserialize)]
+struct EditEnter {
+    #[serde(default)]
+    kind: Option<EnterKind>,
+    #[serde(default)]
+    speed: Option<EnterSpeed>,
+    #[serde(default)]
+    with: Option<bool>,
+    #[serde(default)]
+    from: Option<WipeFrom>,
+    #[serde(default)]
+    order: Option<DrawOrder>,
+    #[serde(default)]
+    stay: Option<i64>,
+}
+
+/// What a frame says as a scene, each part one thing to set.
+#[derive(Deserialize)]
+struct EditScene {
+    #[serde(default)]
+    hold: Option<u32>,
+    #[serde(default)]
+    transition: Option<SceneTransition>,
+    /// Pictures of the video to a step, 0 for a smooth scene.
+    #[serde(default)]
+    step: Option<u32>,
+    #[serde(default)]
+    enter: Option<EnterKind>,
+    /// What the whole film is seen drawn with, on every frame, whichever this one is.
+    #[serde(default)]
+    pen: Option<Drawn>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Drawn {
+    None,
+    Pen,
+    Right,
+    Left,
+}
+
 #[derive(Deserialize)]
 struct Edit {
     id: String,
@@ -73,6 +121,12 @@ struct Edit {
     /// What a text says, or what a shape's label says, from now on.
     #[serde(default)]
     text: Option<String>,
+    /// How it comes in when its scene is played: anything but a frame.
+    #[serde(default)]
+    enter: Option<EditEnter>,
+    /// A frame's own: how its scene is played.
+    #[serde(default)]
+    scene: Option<EditScene>,
     #[serde(default)]
     delete: bool,
 }
@@ -90,7 +144,8 @@ enum Did {
 
 impl DrawEngine {
     /// Applies edits that name elements by id — `{"edits":[{"id":…, "x"?, "y"?, "width"?,
-    /// "height"?, "angle"?, "style"?, "text"?, "delete"?}]}` — as **one** step of undo,
+    /// "height"?, "angle"?, "style"?, "text"?, "enter"?, "scene"?, "delete"?}]}` — as
+    /// **one** step of undo,
     /// and leaves the selection as it found it, less whatever the edits deleted.
     ///
     /// For a program that has read the board: an AI, through the host's link. Every edit
@@ -115,6 +170,10 @@ impl DrawEngine {
     /// - a `style` is [`Self::apply_style`];
     /// - a `text` is [`Self::set_element_text`], on a text or on a shape's label through
     ///   the shape — an empty one removes it, as it does there;
+    /// - an `enter` is [`Self::set_entrance_in_full`] and [`Self::set_stays`], on that one
+    ///   element, and a `scene` is a frame's [`Self::set_scene_timing`] and the rest of the
+    ///   Scene rows, its `pen` the whole film's ([`Self::set_draws_with`]): an entrance asked
+    ///   of a frame, or a scene of anything else, is skipped;
     /// - a `delete` is [`Self::delete_selection`], which lets the element's arrows go.
     ///
     /// The steps those would commit are held until the last edit and committed once
@@ -205,7 +264,15 @@ impl DrawEngine {
             },
             None => None,
         };
-        if !edit.delete && !moves && !shapes && edit.style.is_none() && text_of.is_none() {
+        // A label comes in with its shape, a frame does not come in at all, and only a
+        // frame is a scene.
+        let framed = is_frame(&element);
+        if (edit.enter.is_some() && (is_label || framed)) || (edit.scene.is_some() && !framed) {
+            return Did::Skipped;
+        }
+        let plays = edit.enter.is_some() || edit.scene.is_some();
+        if !edit.delete && !moves && !shapes && !plays && edit.style.is_none() && text_of.is_none()
+        {
             return Did::Skipped;
         }
 
@@ -244,7 +311,35 @@ impl DrawEngine {
         if let (Some(id), Some(text)) = (text_of, &edit.text) {
             self.set_element_text(&id, text);
         }
+        if let Some(enter) = &edit.enter {
+            self.set_entrance_in_full(enter.kind, enter.speed, enter.with, enter.from, enter.order);
+            if let Some(stay) = enter.stay {
+                self.set_stays(u32::try_from(stay).ok());
+            }
+        }
+        if let Some(scene) = &edit.scene {
+            self.edit_scene(scene);
+        }
         Did::Edited
+    }
+
+    /// The Scene rows of the selected frame, those that were given.
+    fn edit_scene(&mut self, scene: &EditScene) {
+        self.set_scene_timing(scene.hold, scene.transition);
+        if let Some(step) = scene.step {
+            self.set_scene_step(step);
+        }
+        if let Some(enter) = scene.enter {
+            self.set_scene_entrance(enter);
+        }
+        if let Some(pen) = scene.pen {
+            self.set_draws_with(match pen {
+                Drawn::None => None,
+                Drawn::Pen => Some(DrawsWith::Pen),
+                Drawn::Right => Some(DrawsWith::Right),
+                Drawn::Left => Some(DrawsWith::Left),
+            });
+        }
     }
 
     /// The text element a new text for `element` is written to: itself, or its label —

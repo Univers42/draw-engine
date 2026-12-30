@@ -195,6 +195,15 @@ impl WasmEngine {
         self.flush();
     }
 
+    /// "Wrap selection in frame": the new frame's id, or nothing with nothing selected or a
+    /// frame among it. See `DrawEngine::wrap_selection_in_frame`.
+    #[wasm_bindgen(js_name = wrapSelectionInFrame)]
+    pub fn wrap_selection_in_frame(&self) -> Option<String> {
+        let made = self.cell.borrow_mut().engine.wrap_selection_in_frame();
+        self.flush();
+        made
+    }
+
     /// Ctrl+G: group what is loose, ungroup what is already exactly one group.
     ///
     /// A deliberate divergence — the oracle's Ctrl+G is a no-op on a grouped selection,

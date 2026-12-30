@@ -31,23 +31,26 @@ use super::svg::{
     element_svg, escape_xml, label_mask, picture_in, text_svg_with, PRESSED_STROKE_DETAIL,
 };
 use super::{ExportFrame, ExportOptions, ExportPalette};
-use crate::camera::WorldBounds;
+use crate::camera::{Camera, WorldBounds};
 use crate::freehand::{corners, FURTHEST_CORNER};
 use crate::render::arrowheads::{
     arrowhead_dotted_dash, arrowhead_drawable, arrowhead_shapes, curve_path_ops,
     ArrowheadPrimitive, FillRole, Position,
 };
 use crate::render::default_arrowhead;
+use crate::render::hand::{arm_length, hand_scale, placed_hand};
+use crate::render::hand_art::{hand_art, HandColours};
 use crate::render::opts::{dash_array, generate_rough_options};
 use crate::render::reveal::{
-    arrival, brush_sweeps, ease_out, fill_box, pop_scale, scratch_boxes, scratch_marks,
-    scribble_way, strokes_of, travels, uncovers, wipe_clip, BUILD_CLEAR_SHARE, DROP_LANDS_AT,
-    FILL_FROM, GROW_PEAK_AT, OUTLINE_SHARE, PLAN_DRAWN_BY,
+    arrival, brush_sweeps, ease_out, fill_box, pen_outline, pop_scale, scratch_boxes,
+    scratch_marks, scribble_way, strokes_of, travels, uncovers, wipe_clip, BUILD_CLEAR_SHARE,
+    DROP_LANDS_AT, FILL_FROM, GROW_PEAK_AT, OUTLINE_SHARE, PEN_FILL_FROM, PLAN_DRAWN_BY,
 };
 use crate::render::shape::element_drawable;
-use crate::scene::draw_plan::{area_way, line_way};
+use crate::scene::draw_plan::{area_way, line_way, pen_pieces};
 use crate::scene::element::{DrawElement, DrawElementType, StrokeStyle};
 use crate::scene::geometry::rotation_center;
+use crate::scene::hand::{DrawsWith, Holding, Track};
 use crate::scene::motion::element_matrix;
 use crate::scene::playback::{Cue, EnterKind, Reveal, WipeFrom};
 use crate::text::layout::unit_of;
@@ -485,7 +488,13 @@ impl Writer<'_> {
         let colour = self.palette.fill(&element.background_color).into_owned();
         let stroke = self.palette.color(&element.stroke_color).into_owned();
         // A colour with no line is laid in from the first (`reveal::laying_in`).
-        let laid = (if has_line { FILL_FROM } else { 0.0 }, 1.0);
+        // And a pen that draws the line is done with it first (`PEN_FILL_FROM`).
+        let after_the_line = if clock.is_some_and(|clock| clock.cue.by_pen) {
+            PEN_FILL_FROM
+        } else {
+            FILL_FROM
+        };
+        let laid = (if has_line { after_the_line } else { 0.0 }, 1.0);
         let mut out = String::new();
 
         // A colour: all of it, cut to where the marker has been.
@@ -707,34 +716,51 @@ impl Writer<'_> {
                 .collect()
         };
         let unit = (width * height * plan.aspect).sqrt();
-        let when = |gone: f64| gone / plan.way() * PLAN_DRAWN_BY;
+        let objects = plan.in_order(order);
+        // When each line and each area is drawn: one after another without a pause, and
+        // with the time a pen takes from one to the next when one is seen drawing them.
+        let mut pieces = if clock.cue.by_pen {
+            pen_pieces(&objects, plan.aspect)
+        } else {
+            Vec::new()
+        }
+        .into_iter();
         let mut gone = 0.0;
+        let mut next = |way: f64| -> (f64, f64) {
+            let begins = gone;
+            gone += way;
+            match pieces.next() {
+                Some(piece) => (piece.begins * PLAN_DRAWN_BY, piece.ends * PLAN_DRAWN_BY),
+                None => {
+                    let when = |gone: f64| gone / plan.way() * PLAN_DRAWN_BY;
+                    (when(begins), when(gone))
+                }
+            }
+        };
         let mut out = String::new();
-        for object in plan.in_order(order) {
+        for object in &objects {
             for line in &object.lines {
-                let ends = gone + line_way(&line.points, plan.aspect);
+                let (begins, ends) = next(line_way(&line.points, plan.aspect));
                 out.push_str(&marker(
                     &place(&line.points),
                     line.half * unit,
-                    &clock.drawn_along(when(gone), when(ends)),
+                    &clock.drawn_along(begins, ends),
                 ));
-                gone = ends;
             }
             for ring in &object.areas {
-                let ends = gone + area_way(ring, plan.aspect);
+                let (begins, ends) = next(area_way(ring, plan.aspect));
                 let outline = place(ring);
                 let [l, t, r, b] = outline.iter().fold(
                     [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
                     |[l, t, r, b], p| [l.min(p[0]), t.min(p[1]), r.max(p[0]), b.max(p[1])],
                 );
                 let bands = brush_sweeps(r - l, b - t, 1.0);
-                let id = self.bands(clock, &bands, [l, t], (when(gone), when(ends)));
+                let id = self.bands(clock, &bands, [l, t], (begins, ends));
                 let _ = write!(
                     out,
                     "<path d=\"{}\" fill=\"#fff\" clip-path=\"url(#{id})\"/>",
                     path_through(&outline, true)
                 );
-                gone = ends;
             }
         }
         // What the plan missed.
@@ -864,7 +890,13 @@ fn strokes_svg(sets: &[&OpSet], clock: Option<Clock<'_>>, (from, to): (f64, f64)
             .map(|set| format!("<path d=\"{}\"/>", path_of(&set.ops)))
             .collect();
     };
-    let strokes: Vec<(Vec<Op>, f64)> = sets.iter().flat_map(|set| strokes_of(&set.ops)).collect();
+    let strokes: Vec<(Vec<Op>, f64)> =
+        if clock.cue.by_pen && sets.iter().all(|set| set.kind == OpSetKind::Path) {
+            // Round it once and then again, as the pen that draws it goes.
+            pen_outline(&sets.iter().map(|set| (*set).clone()).collect::<Vec<_>>())
+        } else {
+            sets.iter().flat_map(|set| strokes_of(&set.ops)).collect()
+        };
     let total: f64 = strokes.iter().map(|(_, length)| length).sum();
     let mut out = String::new();
     let mut gone = 0.0;
@@ -1041,6 +1073,191 @@ fn letters_of(line: &str) -> Vec<&str> {
         .collect()
 }
 
+/// The hand a scene is seen drawn by, for the file.
+pub struct DrawnBy {
+    pub with: DrawsWith,
+    pub track: std::rc::Rc<Track>,
+    /// How wide and high the scene is: what the hand's size goes by.
+    pub scene: [f64; 2],
+}
+
+/// How often the hand's place is written down, in milliseconds…
+const HAND_EVERY_MS: f64 = 20.0;
+/// …and between two of those wherever straight from one to the next would pass this far from
+/// where it goes, in pixels: at the corners of a line drawn fast.
+const HAND_OFF_PX: f64 = 0.5;
+
+/// Every `every` milliseconds up to `count` times that, and the moments between them the
+/// track has to be written down at to be followed to within `off`.
+fn hand_moments(track: &Track, every: f64, count: usize, off: f64) -> Vec<f64> {
+    let turns = track.turns();
+    let at = |t: f64| track.at(t).map(|pose| pose.at);
+    // The moment `from`..`to` strays the most at, and then each side of it.
+    fn between(
+        at: &impl Fn(f64) -> Option<[f64; 2]>,
+        turns: &[f64],
+        (from, to): (f64, f64),
+        off: f64,
+        into: &mut Vec<f64>,
+    ) {
+        let (Some(a), Some(b)) = (at(from), at(to)) else {
+            return;
+        };
+        let furthest = turns
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &t)| {
+                let share = (t - from) / (to - from);
+                let place = at(t)?;
+                let straight = [a[0] + (b[0] - a[0]) * share, a[1] + (b[1] - a[1]) * share];
+                let away = (place[0] - straight[0]).hypot(place[1] - straight[1]);
+                (away > off).then_some((index, away))
+            })
+            .max_by(|(_, a), (_, b)| a.total_cmp(b));
+        let Some((index, _)) = furthest else {
+            return;
+        };
+        let t = turns[index];
+        between(at, &turns[..index], (from, t), off, into);
+        into.push(t);
+        between(at, &turns[index + 1..], (t, to), off, into);
+    }
+    let mut moments = Vec::with_capacity(count + 1);
+    for index in 0..=count {
+        #[allow(clippy::cast_precision_loss)]
+        let (from, to) = (index as f64 * every, (index + 1) as f64 * every);
+        moments.push(from);
+        if index < count {
+            let begin = turns.partition_point(|t| *t <= from);
+            let end = turns.partition_point(|t| *t < to);
+            if begin < end {
+                between(&at, &turns[begin..end], (from, to), off, &mut moments);
+            }
+        }
+    }
+    moments
+}
+
+/// The colour the marker's tip is drawn in while its strokes are written out, and then
+/// replaced by `currentColor`: the file has one marker, and it changes its ink.
+const NIB: &str = "#01fe02";
+
+impl Writer<'_> {
+    /// The hand over the picture: its strokes once for each thing it holds, moved and
+    /// turned as the player has it, and not there at all when the file is at rest.
+    fn hand(
+        &mut self,
+        hand: &DrawnBy,
+        step: Option<f64>,
+        (view, camera): ([f64; 2], Camera),
+        colours: HandColours,
+    ) -> String {
+        let Some(ends) = hand.track.ends() else {
+            return String::new();
+        };
+        let every = step.unwrap_or(HAND_EVERY_MS);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let count = (ends / every).ceil() as usize + 1;
+        let side = if hand.with == DrawsWith::Left {
+            -1.0
+        } else {
+            1.0
+        };
+        let scale = hand_scale(hand.scene, view, camera.scale);
+        let (mut moves, mut turns, mut times) = (Vec::new(), Vec::new(), Vec::new());
+        // When each thing it holds is to be seen, and each ink in the marker: from, to.
+        let mut held: Vec<(Holding, f64, f64)> = Vec::new();
+        let mut inks: Vec<(String, f64, f64)> = Vec::new();
+        let whole = every * count as f64;
+        let moments = if step.is_some() {
+            #[allow(clippy::cast_precision_loss)]
+            (0..=count).map(|index| index as f64 * every).collect()
+        } else {
+            let off = HAND_OFF_PX / camera.scale.max(f64::MIN_POSITIVE);
+            hand_moments(&hand.track, every, count, off)
+        };
+        for (index, &t) in moments.iter().enumerate() {
+            let next = moments.get(index + 1).map_or(t + every, |next| *next);
+            let Some(pose) = hand.track.at(crate::scene::playback::on_step(t, step)) else {
+                continue;
+            };
+            let m = placed_hand(&pose, hand.with, camera, hand.scene, view);
+            moves.push(format!("{} {}", num(m[4]), num(m[5])));
+            turns.push(num(side * m[1].atan2(side * m[0]).to_degrees()));
+            times.push(t);
+            match held.last_mut() {
+                Some((holding, _, to)) if *holding == pose.holding && *to >= t => *to = next,
+                _ => held.push((pose.holding, t, next)),
+            }
+            match inks.last_mut() {
+                Some((ink, _, to)) if *ink == pose.ink && *to >= t => *to = next,
+                _ => inks.push((pose.ink.clone(), t, next)),
+            }
+        }
+        let (Some(first), Some(last)) = (moves.first().cloned(), moves.last().cloned()) else {
+            return String::new();
+        };
+        let (turned, left) = (turns[0].clone(), turns[turns.len() - 1].clone());
+        // An animation's times go from nought to one.
+        moves.insert(0, first);
+        turns.insert(0, turned);
+        times.insert(0, 0.0);
+        moves.push(last);
+        turns.push(left);
+        times.push(whole);
+        let shares: Vec<String> = times.iter().map(|t| format!("{:.5}", t / whole)).collect();
+        let animated = |kind: &str, values: &[String]| {
+            format!(
+                "<animateTransform attributeName=\"transform\" type=\"{kind}\" begin=\"0s\" dur=\"{}ms\"{} values=\"{}\" keyTimes=\"{}\"/>",
+                num(whole),
+                if step.is_some() { " calcMode=\"discrete\"" } else { "" },
+                values.join(";"),
+                shares.join(";")
+            )
+        };
+        let during = |name: &str, to: &str, from: f64, until: f64| {
+            format!(
+                "<set attributeName=\"{name}\" to=\"{to}\" begin=\"{}ms\" dur=\"{}ms\"/>",
+                num(from),
+                num(until - from)
+            )
+        };
+        let nib = self.palette.color(NIB).into_owned();
+        let mut looks = String::new();
+        for holding in [Holding::Marker, Holding::Eraser] {
+            let when: String = held
+                .iter()
+                .filter(|(held, _, _)| *held == holding)
+                .map(|(_, from, to)| during("visibility", "visible", *from, *to))
+                .collect();
+            if when.is_empty() {
+                continue;
+            }
+            let arm = arm_length(hand.scene, view, camera.scale);
+            let strokes: String = hand_art(hand.with, holding, NIB, arm, colours)
+                .iter()
+                .map(|stroke| self.body(stroke, None, &|_| None))
+                .collect();
+            let _ = write!(
+                looks,
+                "<g visibility=\"hidden\">{when}{}</g>",
+                strokes.replace(&nib, "currentColor")
+            );
+        }
+        let coloured: String = inks
+            .iter()
+            .map(|(ink, from, to)| during("color", &self.palette.color(ink), *from, *to))
+            .collect();
+        format!(
+            "<g>{}<g>{}<g transform=\"scale({} {})\">{coloured}{looks}</g></g></g>",
+            animated("translate", &moves),
+            animated("rotate", &turns),
+            num(side * scale),
+            num(scale)
+        )
+    }
+}
+
 /// What every id of a file begins with: a number made of all of its frame's id and of what
 /// it holds. Two scenes in one page keep apart, however alike their ids, and so does one
 /// scene written out twice with a change between — or in the dark and in the light.
@@ -1052,7 +1269,10 @@ fn name_of(id: &str, elements: &[&DrawElement], cues: &[Cue], options: &ExportOp
         element.id.hash(&mut hasher);
         (element.version, element.version_nonce).hash(&mut hasher);
     }
-    format!("{cues:?} {options:?}").hash(&mut hasher);
+    // A film no pen is seen drawing has the ids it had before there was one to say no of.
+    format!("{cues:?} {options:?}")
+        .replace(", by_pen: false", "")
+        .hash(&mut hasher);
     format!("d{:016x}-", hasher.finish())
 }
 
@@ -1066,6 +1286,8 @@ pub struct PlayedScene<'a> {
     /// How long a step of it lasts, in a stepped one.
     pub step: Option<f64>,
     pub frame: ExportFrame,
+    /// The hand that draws it, when one is seen to.
+    pub hand: Option<DrawnBy>,
 }
 
 /// `scene` as an SVG that plays its entrances when it is opened, once, and ends as the
@@ -1094,6 +1316,7 @@ pub fn scene_that_draws_itself<'a>(
         cues,
         step,
         frame,
+        hand,
     } = scene;
     let camera = frame.camera();
     let depth = Some(frame.scale / options.scale)
@@ -1136,6 +1359,7 @@ pub fn scene_that_draws_itself<'a>(
                     progress: 0.5,
                     kind: cue.kind,
                     from: cue.from,
+                    by_pen: cue.by_pen,
                 },
             )
         })
@@ -1177,12 +1401,20 @@ pub fn scene_that_draws_itself<'a>(
         .join("\n");
     let by = depth.unwrap_or(1.0);
     let (width, height) = (frame.width * by, frame.height * by);
+    let hand = hand.as_ref().map_or(String::new(), |hand| {
+        let sees = Camera {
+            x: camera.x * by,
+            y: camera.y * by,
+            scale: camera.scale * by,
+        };
+        writer.hand(hand, *step, ([width, height], sees), HandColours::on(theme))
+    });
     let (x, y) = depth.map_or((camera.x, camera.y), |_| (0.0, 0.0));
     let paper = writer.palette.paper().map_or(String::new(), |fill| {
         format!("<rect width=\"{width}\" height=\"{height}\" fill=\"{fill}\"/>")
     });
     format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">{source}{fonts}{paper}<g transform=\"translate({x} {y})\"><defs>{defs}</defs>{body}</g></svg>",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">{source}{fonts}{paper}<g transform=\"translate({x} {y})\"><defs>{defs}</defs>{body}</g>{hand}</svg>",
         source = super::roundtrip::svg_source_comment(),
         fonts = super::font_face::font_face_defs(elements),
         defs = writer.defs,

@@ -32,7 +32,7 @@ use crate::scene::playback::{
     MAX_HOLD_MS, MAX_SCENE_STEP,
 };
 use crate::scene::rig::{acts_done_ms, ACTED_HOLD_MS};
-use crate::scene::{is_frame, DrawElement};
+use crate::scene::{frame_children, is_frame, DrawElement};
 
 /// One scene, for the host that plays them: how long it takes to draw, how long it then
 /// stays, and how it gives way to the next.
@@ -119,6 +119,10 @@ pub struct SceneFacts {
     pub without_hold: Option<LengthFrom>,
     /// The one scene selected: its frame's id. `None` for several.
     pub frame_id: Option<String>,
+    /// Nothing is in any of them, so there is nothing to play: a frame takes only what
+    /// lies wholly inside it, and one drawn a little too small round a picture is as
+    /// empty as one drawn on blank board.
+    pub empty: bool,
     /// Their rhythm: how many pictures of the video a step lasts, and 0 for a smooth
     /// scene. `None` when they differ.
     pub step: Option<u32>,
@@ -129,6 +133,9 @@ pub struct SceneFacts {
     /// How everything in them enters that does not say how itself: Draw when the scene
     /// says nothing.
     pub enter: Option<EnterKind>,
+    /// What the whole film is drawn with (`hand.rs`), whichever scenes are selected: `None`
+    /// for nothing, and never for a selection that differs — there is one answer.
+    pub pen: Option<crate::scene::hand::DrawsWith>,
 }
 
 /// The value every item shares, or `None` when they differ or there are none.
@@ -153,7 +160,7 @@ impl DrawEngine {
             .iter_ordered()
             .filter(|element| !element.is_deleted && is_frame(element))
             .map(|frame| {
-                let (draw_ms, hold_ms) = self.played_timing(frame);
+                let (draw_ms, hold_ms, _) = self.played_timing(frame);
                 ScenePlan {
                     frame_id: frame.id.clone(),
                     draw_ms,
@@ -167,8 +174,8 @@ impl DrawEngine {
 
     /// How long the scene `frame` takes to draw — until its last child has arrived — and
     /// how long it then stays, **as it is played**: what the player, the exporter and the
-    /// panel are all told.
-    fn played_timing(&self, frame: &DrawElement) -> (f64, f64) {
+    /// panel are all told. And which line of the length rule that hold is.
+    fn played_timing(&self, frame: &DrawElement) -> (f64, f64, LengthFrom) {
         let cues = scene_cues(self.scene.iter_ordered(), &frame.id);
         let draw_ms = cues_end(&cues);
         let arrived: HashMap<&str, f64> =
@@ -177,9 +184,19 @@ impl DrawEngine {
         // The one length rule (`scene/length.rs`): a typed hold as it is stored, else what
         // a voice or the scene's words leave after the drawing, else the default. And
         // never so short that an act is cut off.
-        let hold = length_says(frame).hold_after(draw_ms);
-        let hold_ms = acted.map_or(hold, |done| hold.max(done + ACTED_HOLD_MS - draw_ms));
-        (draw_ms, hold_ms)
+        let says = length_says(frame);
+        let (mut hold_ms, mut from) = (says.hold_after(draw_ms), says.source());
+        // Nor so short that the camera leaves with the hand still in the picture.
+        let hand_gone = self.hand_track(&frame.id, &cues).ends();
+        for (until, what) in [
+            (acted.map(|done| done + ACTED_HOLD_MS), LengthFrom::Acts),
+            (hand_gone, LengthFrom::Pen),
+        ] {
+            if let Some(until) = until.filter(|until| until - draw_ms > hold_ms) {
+                (hold_ms, from) = (until - draw_ms, what);
+            }
+        }
+        (draw_ms, hold_ms, from)
     }
 
     /// Shows the scene `frame_id` as it looks `t_ms` after it began: what has not begun
@@ -209,7 +226,15 @@ impl DrawEngine {
         // asked of the moment the step began. Only that — what moves once it has arrived
         // goes by the clocks as they are, and an arrival is on a step either way.
         let step = self.scene.get(frame_id).and_then(scene_step_ms);
-        let mut reveal = reveal_at(&cues, on_step(t_ms, step));
+        let shown_at = on_step(t_ms, step);
+        let mut reveal = reveal_at(&cues, shown_at);
+        // The hand is of the same picture as what it draws: a stepped scene has it a step
+        // at a time too. Only it moving is a new picture, and not one of the board.
+        let hand = self.hand_at(frame_id, &cues, shown_at);
+        if hand != self.hand {
+            self.hand = hand;
+            self.request_draw();
+        }
         // When each thing of this scene has arrived: what its motion is taken up from
         // (`scene/motion.rs` › `taken_up`).
         self.arrivals = cues.into_iter().map(|cue| (cue.id, cue.end)).collect();
@@ -279,6 +304,7 @@ impl DrawEngine {
         self.scene_clock = 0.0;
         self.motion_clock = 0.0;
         self.playback_frame = None;
+        self.hand = None;
         self.moving = false;
         self.motion_shown = HashMap::new();
         self.arrivals = HashMap::new();
@@ -484,8 +510,10 @@ impl DrawEngine {
     }
 
     /// Changes the entrance of everything selected by `change`, as one step of undo,
-    /// synced and saved like any edit. An entrance that says nothing the defaults do not
-    /// is not stored — nor one that says only what its scene says of everything in it.
+    /// synced and saved like any edit. What the defaults say is not stored, and neither is
+    /// an entrance that says nothing else; but a **kind someone chose** is, Draw too. A
+    /// scene can be told later how its things enter when they do not say, and one that was
+    /// told to be drawn has said.
     ///
     /// In a scene drawn in pieces it is their whole pieces that are changed, when
     /// `whole_pieces`: a piece enters as its first member says, and one stroke of it told
@@ -502,8 +530,8 @@ impl DrawEngine {
             .filter_map(|element| {
                 let mut entrance = element.enter.clone().unwrap_or_default();
                 change(&mut entrance);
-                let said = !entrance.says_nothing_in(self.scene_entrance_of(element));
-                let next = said.then_some(entrance);
+                let entrance = entrance.without_defaults();
+                let next = (entrance != Entrance::default()).then_some(entrance);
                 (next != element.enter).then(|| {
                     let mut patched = element.clone();
                     patched.enter = next;
@@ -517,11 +545,8 @@ impl DrawEngine {
     }
 
     /// Sets how the selection enters, each `Some` being one thing to set and each `None`
-    /// one to leave as it is. One step of undo, synced and saved like any edit. An
-    /// entrance that says nothing the defaults do not is not stored.
-    ///
-    /// In a scene whose things enter some other way than drawn (`SceneTiming::enter`), a
-    /// thing told to be drawn keeps the word: left out, it would enter as the scene says.
+    /// one to leave as it is. One step of undo, synced and saved like any edit. A kind is
+    /// kept whatever it is; of the rest, what nothing said means is not stored.
     pub fn set_entrance(
         &mut self,
         kind: Option<EnterKind>,
@@ -765,14 +790,8 @@ impl DrawEngine {
         let timed: Vec<(u32, u32, LengthFrom)> = selected
             .iter()
             .map(|frame| {
-                let (draw_ms, hold_ms) = self.played_timing(frame);
-                let says = length_says(frame);
-                let shown = says.hold.unwrap_or(hold_ms);
-                let from = if hold_ms > says.hold_after(draw_ms) {
-                    LengthFrom::Acts
-                } else {
-                    says.source()
-                };
+                let (draw_ms, hold_ms, from) = self.played_timing(frame);
+                let shown = length_says(frame).hold.unwrap_or(hold_ms);
                 (
                     shown.round() as u32,
                     (draw_ms + hold_ms).round() as u32,
@@ -807,6 +826,9 @@ impl DrawEngine {
                 [only] => Some(only.id.clone()),
                 _ => None,
             },
+            empty: selected
+                .iter()
+                .all(|frame| frame_children(self.scene.iter_ordered(), &frame.id).is_empty()),
             step,
             // Of one of them, when they share a step: they are shown at one rate today,
             // and a scene with a rate of its own would make this differ where steps agree.
@@ -819,6 +841,7 @@ impl DrawEngine {
                     .as_ref()
                     .map_or(EnterKind::Draw, SceneTiming::enter)
             })),
+            pen: self.draws_with(),
         })
     }
 }

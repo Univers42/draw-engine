@@ -107,6 +107,46 @@ pub fn simplify_keeping(
         .unzip()
 }
 
+/// Past this a kept point of an outline is rounded off by a curve that can be seen, in
+/// degrees.
+const ROUNDED_DEG: f64 = 10.0;
+
+/// [`simplify_keeping`] for the outline of a stroke with a width of its own: a point the
+/// line turns at brings the two that were beside it.
+///
+/// The path is smoothed through half-way points ([`smooth_closed_corners_at`]), so a turn is
+/// rounded off by as much as its neighbours are far. A corner read off a picture is turned
+/// over three or four samples a pixel apart, none of them a corner by itself; simplified to
+/// one with the whole of a side to each hand, it was cut across from the middle of one side
+/// to the middle of the next, and what lay between that and the line's other side was ink. A
+/// turn that keeps its own neighbours is rounded off as it was drawn, at any zoom.
+fn simplify_turning(
+    points: &[[f64; 2]],
+    tolerance: f64,
+    corners: &[bool],
+) -> (Vec<[f64; 2]>, Vec<bool>) {
+    if points.len() <= 2 || tolerance <= 0.0 {
+        return simplify_keeping(points, tolerance, corners);
+    }
+    let corner = |index: usize| corners.get(index).copied().unwrap_or(false);
+    let mut keep = kept(points, tolerance, corners);
+    let held: Vec<usize> = (0..points.len()).filter(|index| keep[*index]).collect();
+    // An outline is closed: its last point is beside its first.
+    let (count, all) = (held.len(), points.len());
+    for (index, &at) in held.iter().enumerate() {
+        let (before, after) = (held[(index + count - 1) % count], held[(index + 1) % count]);
+        let turn = crate::freehand::turn_between(points[before], points[at], points[after]);
+        if !corner(at) && turn > ROUNDED_DEG {
+            keep[(at + all - 1) % all] = true;
+            keep[(at + 1) % all] = true;
+        }
+    }
+    (0..points.len())
+        .filter(|index| keep[*index])
+        .map(|index| (points[index], corner(index)))
+        .unzip()
+}
+
 /// Which of `points` Ramer-Douglas-Peucker keeps: the ends, everything `always` marks,
 /// and whatever strays further than `tolerance` from the line through what is kept.
 pub(super) fn kept(points: &[[f64; 2]], tolerance: f64, always: &[bool]) -> Vec<bool> {
@@ -467,11 +507,13 @@ pub fn freehand_shape_of(
             scale,
         };
     }
-    let (simplified, kept_corners) = simplify_keeping(
-        &outline,
-        lod_tolerance(lod_level(detail_scale * scale)),
-        &corners,
-    );
+    let tolerance = lod_tolerance(lod_level(detail_scale * scale));
+    // A stroke whose width is worked out keeps the outline it always had, to the character.
+    let (simplified, kept_corners) = if ink.pressures().is_some() {
+        simplify_turning(&outline, tolerance, &corners)
+    } else {
+        simplify_keeping(&outline, tolerance, &corners)
+    };
     // A stroke so small it simplifies away entirely still has to show up as something.
     if simplified.len() >= 3 {
         FreehandShape {

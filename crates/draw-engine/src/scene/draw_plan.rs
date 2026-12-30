@@ -644,6 +644,79 @@ pub fn area_way(ring: &[[f64; 2]], aspect: f64) -> f64 {
     1.5 * ((right - left) + (bottom - top) / aspect)
 }
 
+/// How much quicker a pen goes from one line of a picture to the next than along one.
+const LIFTED_SPEED: f64 = 3.0;
+
+/// One line or one colour area of a picture a pen is seen drawing: when, as shares of the
+/// time its plan is drawn in, and which stretch of the way through the plan it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PenPiece {
+    pub begins: f64,
+    pub ends: f64,
+    /// How far along the plan's way it begins, in widths of the picture, and how long it is.
+    pub gone: f64,
+    pub way: f64,
+}
+
+/// When a pen draws each line and each area of `objects`, in order: with the time it takes
+/// to be lifted and put down again between them. By itself a picture is drawn without a
+/// moment between its lines (`render/reveal.rs` › `uncover`), and the pen would be half-way
+/// across it while the next line was already being drawn.
+pub fn pen_pieces(objects: &[PlanObject], aspect: f64) -> Vec<PenPiece> {
+    let far = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot((a[1] - b[1]) / aspect);
+    let mut pieces = Vec::new();
+    let mut at: Option<[f64; 2]> = None;
+    let (mut clock, mut gone) = (0.0, 0.0);
+    let mut piece = |from: [f64; 2], to: [f64; 2], way: f64| {
+        clock += at.map_or(0.0, |at| far(at, from) / LIFTED_SPEED);
+        pieces.push(PenPiece {
+            begins: clock,
+            ends: clock + way,
+            gone,
+            way,
+        });
+        clock += way;
+        gone += way;
+        at = Some(to);
+    };
+    for object in objects {
+        for line in &object.lines {
+            if let (Some(from), Some(to)) = (line.points.first(), line.points.last()) {
+                piece(*from, *to, line_way(&line.points, aspect));
+            }
+        }
+        for ring in &object.areas {
+            let (mut first, mut last) = ([f64::MAX; 2], [f64::MIN; 2]);
+            for p in ring {
+                first = [first[0].min(p[0]), first[1].min(p[1])];
+                last = [last[0].max(p[0]), last[1].max(p[1])];
+            }
+            if !ring.is_empty() {
+                piece(first, last, area_way(ring, aspect));
+            }
+        }
+    }
+    let whole = pieces
+        .last()
+        .map_or(1.0, |last| last.ends)
+        .max(f64::MIN_POSITIVE);
+    for piece in &mut pieces {
+        piece.begins /= whole;
+        piece.ends /= whole;
+    }
+    pieces
+}
+
+/// How far along its plan's way a picture is at `share` of the time a pen draws it in.
+pub fn pen_gone(pieces: &[PenPiece], share: f64) -> f64 {
+    let begun = pieces.partition_point(|piece| piece.begins <= share);
+    begun.checked_sub(1).map_or(0.0, |index| {
+        let piece = &pieces[index];
+        let part = (share - piece.begins) / (piece.ends - piece.begins).max(f64::MIN_POSITIVE);
+        piece.gone + piece.way * part.clamp(0.0, 1.0)
+    })
+}
+
 /// Standard base64 with padding, read strictly: the alphabet `export/base64.rs` writes.
 fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let text = text.as_bytes();

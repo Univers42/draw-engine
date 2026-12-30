@@ -239,9 +239,10 @@ fn kept_count(keys: &[f64]) -> usize {
     last
 }
 
-/// `enter` as it is stored: nothing, when it says nothing in a scene of `scene`.
-fn stored(enter: Entrance, scene: EnterKind) -> Option<Entrance> {
-    (!enter.says_nothing_in(scene)).then_some(enter)
+/// `enter` as it is stored: nothing, when it says nothing. A kind somebody chose is said,
+/// Draw too, and outlives the pieces (`playback.rs` › `change_entrance`).
+fn stored(enter: Entrance) -> Option<Entrance> {
+    Some(enter.without_defaults()).filter(|enter| *enter != Entrance::default())
 }
 
 /// The bit of a new key that is its own: from an element's id, over nothing and under a
@@ -470,7 +471,6 @@ impl DrawEngine {
             }
             pieces.highest()
         };
-        let scene = self.entrance_in(&frame);
         let changed: Vec<DrawElement> = pieces
             .places
             .iter()
@@ -482,7 +482,7 @@ impl DrawEngine {
                     // It waits for the one before, so it does not start with it.
                     enter.with = None;
                 }
-                with_entrance(place.element, stored(enter, scene))
+                with_entrance(place.element, stored(enter))
             })
             .collect();
         if !changed.is_empty() {
@@ -498,7 +498,6 @@ impl DrawEngine {
         if self.live_frame(frame).is_none() {
             return 0;
         }
-        let scene = self.entrance_in(frame);
         let changed: Vec<DrawElement> = self
             .scene
             .iter_ordered()
@@ -506,7 +505,7 @@ impl DrawEngine {
             .filter_map(|el| {
                 let mut enter = el.enter.clone()?;
                 (enter.at, enter.wait) = (None, None);
-                with_entrance(el, stored(enter, scene))
+                with_entrance(el, stored(enter))
             })
             .collect();
         self.piece_notes.remove(frame);
@@ -737,7 +736,7 @@ impl DrawEngine {
         let changed = given
             .into_iter()
             .chain(before)
-            .map(|(element, enter)| (element, stored(enter, scene)))
+            .map(|(element, enter)| (element, stored(enter)))
             .filter(|(element, enter)| *enter != element.enter)
             .map(|(element, enter)| (element.id.clone(), enter))
             .collect();

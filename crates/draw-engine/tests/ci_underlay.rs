@@ -706,6 +706,7 @@ fn handed_to_the_writer_of_that_svg_directly_it_is_left_out_too() {
             elements,
             cues: scene_cues(all.iter(), "one"),
             step: None,
+            hand: None,
             frame: ExportFrame::for_elements(all.iter(), &options),
         },
         all.iter(),

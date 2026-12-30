@@ -153,6 +153,10 @@ pub struct SvgShape {
     /// How far into its dashes the line begins.
     #[serde(default)]
     pub dash_from: f64,
+    /// How long the path is to be taken to be, when it says (`pathLength`): what its
+    /// dashes are said in then. 0 when it does not.
+    #[serde(default)]
+    pub path_length: f64,
     /// Its line stops flat at its ends (`stroke-linecap: butt`), which is what nothing
     /// said means.
     #[serde(default)]
@@ -489,14 +493,27 @@ fn seen_runs(points: &[Pt], seen: impl Fn(Pt) -> bool) -> Vec<Vec<Pt>> {
     runs
 }
 
-/// `points` cut to the picture: the stretches of it inside `0, 0` to `1, height`.
+/// `points` cut to the picture: the stretches of it inside `0, 0` to `1, height`. What is
+/// past an edge by no more than [`AT_THE_EDGE`] is on it.
 fn line_in_picture(points: &[Pt], height: f64) -> Vec<Vec<Pt>> {
     let limits = [(0, 0.0, 1.0), (1, 0.0, height)];
+    let onto = |v: f64, most: f64| {
+        let near = v.clamp(0.0, most);
+        if (v - near).abs() <= AT_THE_EDGE {
+            near
+        } else {
+            v
+        }
+    };
+    let points: Vec<Pt> = points
+        .iter()
+        .map(|p| [onto(p[0], 1.0), onto(p[1], height)])
+        .collect();
     if points
         .iter()
         .all(|p| limits.iter().all(|&(i, lo, hi)| (lo..=hi).contains(&p[i])))
     {
-        return vec![points.to_vec()];
+        return vec![points];
     }
     let mut runs: Vec<Vec<Pt>> = Vec::new();
     let mut run: Vec<Pt> = Vec::new();
@@ -684,7 +701,7 @@ impl SvgShapes {
             let opacity = shape.opacity.clamp(0.0, 1.0);
             // No wider than the picture is across: it covers all of it as it is.
             let line_width = (shape.stroke_width.max(0.0) * grown).min(1.0 + height);
-            let line = Paint::of(&shape.stroke, shape.stroke_opacity * opacity)
+            let mut line = Paint::of(&shape.stroke, shape.stroke_opacity * opacity)
                 .filter(|_| line_width > 0.0 && grown.is_finite())
                 .map(|paint| Line {
                     paint,
@@ -711,6 +728,13 @@ impl SvgShapes {
                     let closed = points.len() >= 4 && points.first() == points.last();
                     runs.push(Run { points, closed });
                 }
+            }
+            if let Some(line) = line.as_mut().filter(|_| shape.path_length > 0.0) {
+                let edges = runs.iter().flat_map(|run| run.points.windows(2));
+                let long: f64 = edges.map(|edge| apart(edge[0], edge[1])).sum();
+                let grown = long / shape.path_length;
+                line.dashes = pattern(&shape.dashes, grown);
+                line.dash_from = shape.dash_from * grown;
             }
             let bounds = Bounds::of(runs.iter().flat_map(|run| &run.points));
             let picture = Bounds {
@@ -809,9 +833,18 @@ impl SvgShapes {
                 .filter(|over| over.hides() || over.cuts(2.0 * half, rgb))
                 .filter(|over| over.bounds_with_line().meets(&part.bounds))
                 .collect();
-            // The edge of a colour that ends where the picture does is no edge of anything.
+            // The edge of a colour that ends where the picture does is no edge of anything:
+            // a sky, a floor, whatever has a corner of the picture in it. One that only
+            // stands against a side of it, as an icon does in its box, has an edge there.
+            let ground = part.line.is_none()
+                && [0.0, 1.0].iter().any(|across| {
+                    let x = AT_THE_EDGE + across * (1.0 - 2.0 * AT_THE_EDGE);
+                    [AT_THE_EDGE, height - AT_THE_EDGE]
+                        .iter()
+                        .any(|&y| part.colours([x, y], &work))
+                });
             let on_the_edge = |p: Pt| {
-                part.line.is_none()
+                ground
                     && (p[0].min(1.0 - p[0]) < AT_THE_EDGE || p[1].min(height - p[1]) < AT_THE_EDGE)
             };
             let seen = |p: Pt| !on_the_edge(p) && !hiding.iter().any(|over| over.covers(p, &work));
@@ -943,19 +976,16 @@ impl SvgShapes {
                     for stretch in line_in_picture(&dash, height) {
                         // All of a closed line has no ends.
                         let whole = run.closed && stretch == run.points;
-                        let points = if line.flat_ends && !whole {
-                            shortened(&stretch, line.width / 2.0)
+                        let (points, width) = if line.flat_ends && !whole {
+                            with_flat_ends(stretch, line.width)
                         } else {
-                            stretch
+                            (stretch, line.width)
                         };
-                        if points.is_empty() {
-                            continue;
-                        }
                         pieces.push(OwnPiece {
                             form: OwnForm::Stroke {
                                 points: placed(points),
                                 rgb: line.paint.rgb,
-                                width: line.width,
+                                width,
                             },
                             alpha: line.paint.alpha,
                             groups: groups.clone(),
@@ -1358,14 +1388,37 @@ fn dashed(points: &[Pt], line: &Line, height: f64, work: &Work) -> Vec<Vec<Pt>> 
     out
 }
 
-/// `points` with `by` taken off each end along its length — for a line whose ends are flat
-/// drawn by a pen whose ends are round, so that it still ends where it did. One no longer
-/// than it is wide comes to a dot in its middle, and a sliver of one to nothing.
+/// The line `width` wide through `points` that stops flat at its ends, as a pen whose ends
+/// are round draws it: its points and how wide the pen is.
+///
+/// Half the width is taken off each end, so that the ink ends where the line did. One
+/// shorter than it is wide — a gauge's mark, a sliver of a broken line — is a bar the other
+/// way: across it, and as wide as it was long.
+fn with_flat_ends(points: Vec<Pt>, width: f64) -> (Vec<Pt>, f64) {
+    let length: f64 = points.windows(2).map(|p| apart(p[0], p[1])).sum();
+    if length >= width {
+        return (shortened(&points, width / 2.0), width);
+    }
+    let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
+        return (points, width);
+    };
+    let along = apart(first, last);
+    if along <= 0.0 {
+        return (points, width);
+    }
+    let middle = toward(first, last, 0.5);
+    let reach = (width - length) / 2.0 / along;
+    let out = [(first[1] - last[1]) * reach, (last[0] - first[0]) * reach];
+    let bar = vec![
+        [middle[0] - out[0], middle[1] - out[1]],
+        [middle[0] + out[0], middle[1] + out[1]],
+    ];
+    (bar, length)
+}
+
+/// `points` with `by` taken off each end along its length.
 fn shortened(points: &[Pt], by: f64) -> Vec<Pt> {
     let length: f64 = points.windows(2).map(|p| apart(p[0], p[1])).sum();
-    if length < 0.7 * by {
-        return Vec::new();
-    }
     // Never quite to its middle, so that something is left of it.
     let by = by.min(length * 0.49);
     let trimmed = |points: Vec<Pt>| -> Vec<Pt> {

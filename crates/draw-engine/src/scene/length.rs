@@ -41,6 +41,9 @@ pub enum LengthFrom {
     /// What the things in it do (`scene/rig.rs`), which goes on past what the rule comes
     /// to: the scene waits for it. Never [`LengthSays::source`]'s own answer.
     Acts,
+    /// The hand that draws it (`scene/hand.rs`), which has to leave the picture: the scene
+    /// waits for that too. Never [`LengthSays::source`]'s own answer either.
+    Pen,
 }
 
 /// What a frame says about its length, in milliseconds. The drawing is not here: it is

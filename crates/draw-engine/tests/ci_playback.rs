@@ -488,9 +488,12 @@ fn an_entrance_is_set_on_the_selection_as_one_step_and_a_default_is_not_stored()
     assert_eq!(facts.speed, Some(EnterSpeed::Fast));
     assert_eq!(facts.with, Some(false));
 
-    // Back to how an element enters with nothing said: nothing is stored.
+    // Back to how an element enters with nothing said: only the kind someone chose is kept.
     engine.set_entrance(Some(EnterKind::Draw), Some(EnterSpeed::Normal), Some(false));
-    assert_eq!(enter(&engine, "a"), None);
+    assert_eq!(
+        serde_json::to_string(&enter(&engine, "a")).unwrap(),
+        r#"{"kind":"draw"}"#
+    );
 
     engine.undo();
     assert_eq!(
@@ -499,6 +502,35 @@ fn an_entrance_is_set_on_the_selection_as_one_step_and_a_default_is_not_stored()
     );
     engine.undo();
     assert_eq!(enter(&engine, "a"), None, "each change is one step back");
+}
+
+#[test]
+fn after_and_normal_are_what_nothing_said_means_and_are_not_stored() {
+    let mut engine = engine_with_scene(vec![
+        scene_frame(),
+        inside(box_at(0.0, 0.0, 100.0, 80.0), "a"),
+    ]);
+    engine.select(vec!["a".into()]);
+    let stored = |engine: &DrawEngine| {
+        let element = engine.get_scene().into_iter().find(|el| el.id == "a");
+        serde_json::to_string(&element.expect("a").enter).unwrap()
+    };
+    // The panel's own buttons, one after another: Pop, With, After, Slow, Normal.
+    engine.set_entrance(Some(EnterKind::Pop), None, None);
+    engine.set_entrance(None, None, Some(true));
+    assert_eq!(stored(&engine), r#"{"kind":"pop","with":true}"#);
+    engine.set_entrance(None, None, Some(false));
+    assert_eq!(stored(&engine), r#"{"kind":"pop"}"#);
+    engine.set_entrance(None, Some(EnterSpeed::Slow), None);
+    assert_eq!(stored(&engine), r#"{"kind":"pop","speed":"slow"}"#);
+    engine.set_entrance(None, Some(EnterSpeed::Normal), None);
+    assert_eq!(stored(&engine), r#"{"kind":"pop"}"#);
+    let facts = engine.selection_style().enter.expect("facts");
+    assert_eq!(
+        (facts.speed, facts.with),
+        (Some(EnterSpeed::Normal), Some(false)),
+        "and the rows read as they were set"
+    );
 }
 
 #[test]

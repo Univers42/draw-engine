@@ -540,3 +540,34 @@ fn a_board_nobody_previews_on_is_painted_as_before() {
         was
     );
 }
+
+/// In a film a hand draws, one thing looked at goes at the hand's pace and round its shape
+/// as a pen does, the choice being the film's and not its own scene's. And with no hand: it
+/// is on nobody's drawing until a scene is played.
+#[test]
+fn one_thing_is_previewed_at_the_pace_of_the_hand_and_without_it() {
+    let length = |pen: Option<DrawsWith>| {
+        let mut other = scene_frame();
+        other.id = "another".into();
+        other.x = 2000.0;
+        other.scene = pen.map(|pen| SceneTiming {
+            pen: Some(pen),
+            ..SceneTiming::default()
+        });
+        let shape = inside(box_at(100.0, 100.0, 400.0, 300.0), "shape");
+        let mut engine = engine_with_scene(vec![scene_frame(), other, shape]);
+        engine.set_viewport(1200.0, 720.0, 1.0);
+        let film = {
+            let cues = scene_cues(engine.get_scene().iter(), FRAME);
+            cues[0].end - cues[0].start
+        };
+        engine.select(vec!["shape".into()]);
+        let length = engine.preview_animation(entering_as(EnterKind::Draw), Some(100.0));
+        assert!((length - film).abs() < 1e-9, "{pen:?}: {length} for {film}");
+        assert!(engine.paint_view().hand.is_none(), "{pen:?}");
+        let reveal = engine.playback_reveal()["shape"];
+        assert_eq!(reveal.by_pen, pen.is_some());
+        length
+    };
+    assert!(length(Some(DrawsWith::Right)) > length(None));
+}

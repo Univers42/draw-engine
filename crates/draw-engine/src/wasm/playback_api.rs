@@ -6,6 +6,7 @@ use wasm_bindgen::prelude::*;
 
 use super::WasmEngine;
 use crate::engine::{AnimationDraft, EntrancePatch};
+use crate::scene::hand::DrawsWith;
 use crate::scene::motion::{MotionAmount, MotionKind};
 use crate::scene::playback::{EnterKind, EnterSpeed, SceneTransition, MAX_STAY_MS, MAX_WAIT_MS};
 
@@ -198,6 +199,18 @@ impl WasmEngine {
         let changed = self.cell.borrow_mut().engine.play_in_steps(frame_id);
         self.flush();
         changed
+    }
+
+    /// Sets what the whole film is drawn with, on every frame and as one step: `"pen"`,
+    /// `"right"` or `"left"` — a hand holding one — and nothing for anything else, `null`
+    /// among it. See `DrawEngine::set_draws_with`.
+    #[wasm_bindgen(js_name = setDrawsWith)]
+    pub fn set_draws_with(&self, with: Option<String>) {
+        let with = with.and_then(|word| {
+            serde_json::from_value::<DrawsWith>(serde_json::Value::String(word)).ok()
+        });
+        self.cell.borrow_mut().engine.set_draws_with(with);
+        self.flush();
     }
 
     /// Every frame as a scene — how long it takes to draw, how long it then stays, how it

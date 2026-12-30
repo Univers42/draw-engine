@@ -10,6 +10,7 @@
 //! touch it, a line's width and no further: the line then lies over the edge of the
 //! colour, as it does on paper.
 
+use super::grid::dilate;
 use super::ink::Ink;
 use crate::rings::{compose, simplify, Pt};
 
@@ -303,6 +304,12 @@ pub(crate) fn areas(
     // And a patch with no middle is no area either, however long it is: a band of an
     // in-between colour along the edge of an area is that area's soft edge — a few pixels
     // wide once a small picture has been enlarged to be read — and joins it.
+    //
+    // What goes is counted only when some of it stands clear of the dark ink: a crumb
+    // along an outline is that line's soft edge, and no mark anyone would miss (`ink.rs`
+    // counts its own the same way).
+    let near_ink = dilate(&ink.dark, w, h, 2);
+    let missed = |pixels: &[u32]| pixels.iter().any(|&at| near_ink[at as usize] == 0);
     let mut left_out = 0usize;
     let (patch, all) = patches(&label, w, h);
     for pixels in &all {
@@ -349,7 +356,7 @@ pub(crate) fn areas(
         } else {
             0
         };
-        if into == 0 {
+        if into == 0 && missed(pixels) {
             left_out += 1;
         }
         for &at in pixels {
@@ -414,7 +421,7 @@ pub(crate) fn areas(
             .collect();
         let rings = compose(loops, most_points);
         if rings.is_empty() {
-            left_out += 1;
+            left_out += usize::from(missed(own));
             continue;
         }
         let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];

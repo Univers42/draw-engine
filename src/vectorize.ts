@@ -184,6 +184,8 @@ export type SvgShape = SvgForm & {
   dashes?: number[];
   /** How far into its dashes the line begins. */
   dashFrom?: number;
+  /** How long the shape says its line is (`pathLength`): what its dashes are measured by. */
+  pathLength?: number;
   /** The line stops flat at its ends (`stroke-linecap: butt`). */
   flatEnds?: boolean;
   /** Its own and that of every group it is in. */

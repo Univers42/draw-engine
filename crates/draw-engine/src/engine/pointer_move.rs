@@ -226,7 +226,11 @@ impl DrawEngine {
                         // And how hard the pen pressed there, for a stroke that records
                         // it: `[...newElement.pressures, event.pressure]`
                         // (`App.tsx@1118751f:11189-11191`).
-                        super::pointer::record_pressure(&mut element, self.pointer_pressure);
+                        super::pointer::record_pressure(
+                            &mut element,
+                            self.pointer_pressure,
+                            self.pressed_at,
+                        );
                         self.scene.put(element);
                         self.request_draw();
                     }

@@ -106,3 +106,50 @@ pub fn text_plan<'a>(element: &DrawElement, shown: &'a str, measure: &Measure) -
         lines,
     }
 }
+
+/// One line of a text as a pen writes it, in the units of the text's own box: where the
+/// nib is as each letter of it is done.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WrittenLine {
+    /// What the letters stand on.
+    pub base: f64,
+    /// Where the first letter begins.
+    pub left: f64,
+    /// Where each character ends, the space after it left out.
+    pub ends: Vec<f64>,
+}
+
+/// Where the letters of `element`'s text are put down, line by line: read off its
+/// [`text_plan`], so that a pen is under the letter that comes in however the text is
+/// aligned, spaced or widened. Left to right: what runs the other way is not followed.
+pub fn written_lines(element: &DrawElement, measure: &Measure) -> Vec<WrittenLine> {
+    let text = element.text.as_deref().unwrap_or("");
+    let plan = text_plan(element, text, measure);
+    let across = plan.by * plan.squeeze;
+    // A text from before families is placed by the top of its line.
+    let drop = if crate::scene::resolved_font_family(element).is_some() {
+        0.0
+    } else {
+        crate::text::layout::font_size_of(element) * 0.8
+    };
+    plan.lines
+        .iter()
+        .map(|line| {
+            let mut left = None;
+            let mut ends = Vec::new();
+            for &(x, run) in &line.runs {
+                let from = x - super::text_anchor_x(plan.align, measure.advance(run, plan.font));
+                left.get_or_insert(from * across);
+                ends.extend(run.char_indices().map(|(at, letter)| {
+                    let so_far = &run[..at + letter.len_utf8()];
+                    (from + (measure.line_width)(so_far, plan.font)) * across
+                }));
+            }
+            WrittenLine {
+                base: line.y * plan.by + drop,
+                left: left.unwrap_or(0.0),
+                ends,
+            }
+        })
+        .collect()
+}

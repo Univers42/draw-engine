@@ -3,7 +3,7 @@
 //!
 //! **The film's settings** — its rate and its paper — are on every frame, and are written
 //! on all of them by one call ([`DrawEngine::set_film`]), one step of undo. A frame made
-//! later takes them from those there are.
+//! later takes them from those there are; and what the film is drawn with (`hand.rs`).
 //!
 //! **Making one** is a mode, entered by [`DrawEngine::begin_film`] and left by
 //! [`DrawEngine::end_film`]. In it the viewport is the picture — so many pixels, one to
@@ -124,7 +124,8 @@ impl DrawEngine {
             said(|timing| timing.rate.is_some()),
             said(|timing| timing.paper.is_some()),
         );
-        if !rated && !papered {
+        let pen = self.draws_with();
+        if !rated && !papered && pen.is_none() {
             return;
         }
         let facts = self.film_facts();
@@ -135,6 +136,7 @@ impl DrawEngine {
         if papered {
             timing.paper = facts.paper;
         }
+        timing.pen = pen;
     }
 
     /// The picture a film of this board is made of: its size for a short side of `short`

@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use super::draw_plan::DrawOrder;
 use super::element::{DrawElement, DrawElementType};
+use super::hand::{at_a_pens_pace, film_draws_with, DrawsWith, Walk, PEN_GROUP_MS};
 
 /// How an element comes in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,14 +187,10 @@ impl Entrance {
         self.order.unwrap_or_default()
     }
 
-    /// Whether this says nothing the defaults do not: the entrance that is not stored.
-    pub fn is_default(&self) -> bool {
-        self.says_nothing_in(EnterKind::Draw)
-    }
-
-    /// [`Self::is_default`] in a scene whose things enter as `scene`. There, a thing told
-    /// to be **drawn** has said something, and so its word is kept: left out, it would
-    /// come in as the scene says. A kind other than Draw is always said.
+    /// Whether this says nothing in a scene whose things enter as `scene`. One told to be
+    /// **drawn** has said something where the scene says another thing, and in a scene of
+    /// drawn things it says what they all do: it was arranged no more than they were
+    /// (`engine/pieces.rs` › `Pieces::kept`). A kind other than Draw is always said.
     pub fn says_nothing_in(&self, scene: EnterKind) -> bool {
         self.kind
             .is_none_or(|kind| kind == EnterKind::Draw && scene == EnterKind::Draw)
@@ -203,6 +200,22 @@ impl Entrance {
             && self.order() == DrawOrder::default()
             && self.at.is_none()
             && self.wait.is_none()
+    }
+
+    /// This with everything left out that nothing said means already: how it is stored. Not
+    /// its kind: a thing told to be drawn is drawn whatever its scene is told later. And not
+    /// its piece or its pause, which no default stands for: a pause of nought is shorter
+    /// than the scene's own gap.
+    pub fn without_defaults(self) -> Self {
+        Self {
+            kind: self.kind,
+            speed: self.speed.filter(|speed| *speed != EnterSpeed::Normal),
+            with: self.with.filter(|with| *with),
+            from: self.from.filter(|from| *from != WipeFrom::default()),
+            order: self.order.filter(|order| *order != DrawOrder::default()),
+            at: self.at,
+            wait: self.wait,
+        }
     }
 }
 
@@ -303,6 +316,11 @@ pub struct SceneTiming {
     /// as the rate is. `None`: whatever paper the board has on this screen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paper: Option<String>,
+    /// What the **film** is drawn with (`scene/hand.rs`): one choice, written on every
+    /// frame and read off all of them ([`film_draws_with`]). `None`: nothing is seen
+    /// drawing, as it always was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pen: Option<DrawsWith>,
 }
 
 impl SceneTiming {
@@ -331,6 +349,7 @@ impl SceneTiming {
             && self.voice.is_none()
             && self.rate.is_none()
             && self.paper.is_none()
+            && self.pen.is_none()
             && self.timing_is_default()
             && self.step().is_none()
             && self.enter() == EnterKind::Draw
@@ -493,6 +512,9 @@ pub struct Cue {
     /// When it is gone again, for a thing told to leave ([`Leave`]): `None` for
     /// everything that stays.
     pub gone: Option<f64>,
+    /// Whether a pen is seen drawing it: its outline is then gone along in the order a pen
+    /// would (`render/reveal.rs` › `pen_outline`).
+    pub by_pen: bool,
 }
 
 /// How far in an element is at a moment: 0 not begun — or gone again — and 1 arrived.
@@ -502,6 +524,8 @@ pub struct Reveal {
     pub kind: EnterKind,
     /// The side an Uncover comes from. The default for every other kind.
     pub from: WipeFrom,
+    /// Whether a pen is seen drawing it ([`Cue::by_pen`]).
+    pub by_pen: bool,
 }
 
 impl Reveal {
@@ -510,6 +534,7 @@ impl Reveal {
         progress: 0.0,
         kind: EnterKind::None,
         from: WipeFrom::Left,
+        by_pen: false,
     };
 }
 
@@ -572,7 +597,14 @@ pub fn speed_factor(speed: EnterSpeed) -> f64 {
 /// How long `element` takes to come in as `kind`, at `entrance`'s speed. Nothing for what
 /// is simply there: at once, cut in, or in pieces. `gap` is the scene's pause between two
 /// entrances — a step, in a stepped scene — which is what an Uncover is counted in.
-fn entrance_ms(element: &DrawElement, kind: EnterKind, entrance: &Entrance, gap: f64) -> f64 {
+/// With `by_pen`, at the pace a hand can be seen to keep (`scene/hand.rs`).
+fn entrance_ms(
+    element: &DrawElement,
+    kind: EnterKind,
+    entrance: &Entrance,
+    gap: f64,
+    by_pen: bool,
+) -> f64 {
     let base = match kind {
         EnterKind::None | EnterKind::Cut | EnterKind::Pieces => return 0.0,
         EnterKind::Fade => FADE_MS,
@@ -585,6 +617,11 @@ fn entrance_ms(element: &DrawElement, kind: EnterKind, entrance: &Entrance, gap:
         EnterKind::Scribble => SCRIBBLE_MS,
         EnterKind::Wipe => WIPE_BEATS * gap,
         EnterKind::Draw => draw_ms(element),
+    };
+    let base = if by_pen {
+        at_a_pens_pace(element, kind, base)
+    } else {
+        base
     };
     base * speed_factor(entrance.speed())
 }
@@ -786,6 +823,8 @@ struct Turn {
     step: Option<f64>,
     kind: EnterKind,
     side: WipeFrom,
+    /// Whether a pen is seen drawing it.
+    by_pen: bool,
 }
 
 impl Turn {
@@ -809,7 +848,13 @@ impl Turn {
             step,
             kind,
             side,
+            by_pen: false,
         }
+    }
+
+    /// The same, seen drawn by a pen when `by_pen`.
+    fn by_pen(self, by_pen: bool) -> Self {
+        Self { by_pen, ..self }
     }
 
     /// Where the clock an entrance's stretches are laid on begins ([`Self::cue`]).
@@ -852,6 +897,7 @@ impl Turn {
                 lead: 0.0,
                 from: self.side,
                 gone: None,
+                by_pen: self.by_pen,
             };
         }
         let (begins, ends) = (
@@ -867,6 +913,7 @@ impl Turn {
             lead: (self.at - begins).max(0.0),
             from: self.side,
             gone: None,
+            by_pen: self.by_pen,
         }
     }
 
@@ -880,6 +927,7 @@ impl Turn {
             lead: 0.0,
             from: self.side,
             gone: None,
+            by_pen: self.by_pen,
         }
     }
 }
@@ -893,6 +941,9 @@ impl Turn {
 /// The frame says two things of all of it (`SceneTiming`): how everything in it enters
 /// that does not say how itself, and its rhythm — smooth, or in steps of so many pictures
 /// at the rate it is shown at ([`scene_rate`]).
+///
+/// And the film one ([`film_draws_with`]): with a pen seen drawing it, what is drawn waits
+/// for the pen to get there and goes at its pace (`scene/hand.rs`).
 pub fn scene_cues<'a>(ordered: impl Iterator<Item = &'a DrawElement>, frame_id: &str) -> Vec<Cue> {
     scene_cues_at(ordered, frame_id, None)
 }
@@ -905,10 +956,14 @@ pub fn scene_cues_at<'a>(
     rate: Option<f64>,
 ) -> Vec<Cue> {
     let mut frame: Option<&DrawElement> = None;
+    let mut frames: Vec<&DrawElement> = Vec::new();
     let children: Vec<&DrawElement> = ordered
         .filter(|element| {
             if element.id == frame_id {
                 frame = Some(*element);
+            }
+            if crate::scene::is_frame(element) {
+                frames.push(*element);
             }
             // Nor has a tracing picture: it is for drawing over, and is never played.
             !element.is_deleted
@@ -929,9 +984,15 @@ pub fn scene_cues_at<'a>(
                 lead: 0.0,
                 from: WipeFrom::default(),
                 gone: None,
+                by_pen: false,
             })
             .collect();
     }
+    // Where the hand that draws it is, when one does: what is drawn waits for it.
+    let mut walk = film_draws_with(frames.into_iter())
+        .and(frame)
+        .map(Walk::over);
+    let by_pen = walk.is_some();
     // How its things enter when they do not say, and its rhythm.
     let scene_kind = timing.map_or(EnterKind::Draw, SceneTiming::enter);
     let step = frame.and_then(|frame| {
@@ -950,6 +1011,8 @@ pub fn scene_cues_at<'a>(
     let mut previous_start = 0.0_f64;
     // When the last of what came before has arrived: what a pause is counted from.
     let mut arrived = 0.0_f64;
+    // When the pen was done with the last thing it drew.
+    let mut pen_free = 0.0_f64;
     let label_of = |element: &DrawElement| {
         children
             .iter()
@@ -993,49 +1056,93 @@ pub fn scene_cues_at<'a>(
             leaving(&mut cues[first..], unit, &label_of, 0.0, step);
             continue;
         }
+        // The hand's own first: how long it takes to be at the first thing of these it
+        // draws. It comes in from outside once a scene, and goes across after that.
+        let waits = walk.as_ref().map_or(0.0, |walk| {
+            let takes = unit
+                .iter()
+                .map(|element| walk.takes(element, kind))
+                .find(|takes| *takes > 0.0)
+                .unwrap_or(0.0);
+            if walk.begun() {
+                pen_free + takes
+            } else {
+                takes
+            }
+        });
+        // A pause and the hand's way there go by at once: it is the later of the two.
         let start = on_beat(match entrance.wait {
-            _ if entrance.with() => previous_start,
-            Some(wait) => arrived + f64::from(wait.min(MAX_WAIT_MS)),
-            None => next_start,
+            _ if entrance.with() => {
+                if walk.as_ref().is_some_and(|walk| !walk.begun()) {
+                    previous_start.max(waits)
+                } else {
+                    previous_start
+                }
+            }
+            Some(wait) => (arrived + f64::from(wait.min(MAX_WAIT_MS))).max(waits),
+            None => next_start.max(waits),
         });
         let done = match kind {
             EnterKind::Draw => {
-                // One after another, end to end. A label with nothing to write takes no time.
-                let timed: Vec<(&DrawElement, f64)> = members
+                // One after another, end to end. A label with nothing to write takes no
+                // time. And with a pen on, the time it takes to get from one to the next
+                // before each: less what was left of the one before once its line was drawn.
+                let mut idle = 0.0_f64;
+                let mut first_of_all = true;
+                let timed: Vec<(&DrawElement, f64, f64)> = members
                     .map(|element| {
                         let silent = element.container_id.is_some() && !has_words(element);
                         let ms = if silent {
                             0.0
                         } else {
-                            entrance_ms(element, kind, entrance, gap)
+                            entrance_ms(element, kind, entrance, gap, by_pen)
                         };
-                        (element, ms)
+                        let mut wait = 0.0;
+                        if let Some(walk) = walk.as_mut().filter(|_| !silent) {
+                            if super::hand::holds_for(element, kind).is_some() {
+                                if !first_of_all {
+                                    wait = (walk.takes(element, kind) - idle).max(0.0);
+                                }
+                                first_of_all = false;
+                                idle = ms * (1.0 - super::hand::drawn_by(element, kind));
+                                walk.drew(element, kind);
+                            } else {
+                                idle += ms;
+                            }
+                        }
+                        (element, wait, ms)
                     })
                     .collect();
-                let total: f64 = timed.iter().map(|(_, ms)| ms).sum();
+                let total: f64 = timed.iter().map(|(_, wait, ms)| wait + ms).sum();
                 // A group has one short entrance for the whole of it, and is never slower
                 // than its members one after another would be.
                 let whole = if unit.len() > 1 {
-                    total.min(GROUP_DRAW_MS * speed_factor(entrance.speed()))
+                    let whole = if by_pen { PEN_GROUP_MS } else { GROUP_DRAW_MS };
+                    total.min(whole * speed_factor(entrance.speed()))
                 } else {
                     total
                 };
                 let share = if total > 0.0 { whole / total } else { 0.0 };
-                let turn = Turn::of(start, whole, step, kind, side);
+                let turn = Turn::of(start, whole, step, kind, side).by_pen(by_pen);
                 let mut clock = turn.zero();
-                for (element, ms) in timed {
-                    let end = clock + ms * share;
-                    cues.push(turn.cue(element, clock, end));
+                for (element, wait, ms) in timed {
+                    let begins = clock + wait * share;
+                    let end = begins + ms * share;
+                    cues.push(turn.cue(element, begins, end));
                     clock = end;
                 }
-                turn.ended(clock)
+                let done = turn.ended(clock);
+                if !first_of_all {
+                    pen_free = done - idle * share;
+                }
+                done
             }
             EnterKind::Build | EnterKind::Drop => {
                 // Piece by piece, in the author's order — the bottom course first — each with
                 // an equal share: a piece moves into place, it is not traced, so its length
                 // says nothing about how long it takes. A group has one entrance for the
                 // whole of it and is never slower than its pieces one after another would be.
-                let each = entrance_ms(unit[0], kind, entrance, gap);
+                let each = entrance_ms(unit[0], kind, entrance, gap, false);
                 #[allow(clippy::cast_precision_loss)]
                 let count = unit.len() as f64;
                 let whole = if unit.len() > 1 {
@@ -1110,11 +1217,18 @@ pub fn scene_cues_at<'a>(
                 // Cut in, faded, popped, slid, grown, scratched out or uncovered: all of
                 // it over the same moment, labels with their shapes. A thing cut in takes
                 // none: it is there at its turn.
-                let whole = entrance_ms(unit[0], kind, entrance, gap);
-                let turn = Turn::of(start, whole, step, kind, side);
+                let whole = entrance_ms(unit[0], kind, entrance, gap, by_pen);
+                let turn = Turn::of(start, whole, step, kind, side).by_pen(by_pen);
                 let (begins, ends) = (turn.zero(), turn.zero() + whole);
                 cues.extend(members.map(|element| turn.cue(element, begins, ends)));
-                turn.ended(ends)
+                let done = turn.ended(ends);
+                if let Some(walk) = walk.as_mut() {
+                    if super::hand::holds_for(unit[0], kind).is_some() {
+                        walk.drew(unit[0], kind);
+                        pen_free = done;
+                    }
+                }
+                done
             }
         };
         leaving(&mut cues[first..], unit, &label_of, done, step);
@@ -1219,6 +1333,7 @@ pub fn reveal_at(cues: &[Cue], t: f64) -> HashMap<String, Reveal> {
                     progress,
                     kind: cue.kind,
                     from: cue.from,
+                    by_pen: cue.by_pen,
                 },
             ))
         })

@@ -66,6 +66,11 @@ pub(crate) const SEE_THROUGH: u8 = 128;
 /// A paper this much of the picture, within a few levels of one brightness, is flat: a
 /// drawing made on a screen, with nothing to even out.
 const FLAT_PAPER_SHARE: f32 = 0.25;
+/// And one this much of it, grain and all, is lit the same all over.
+const EVEN_PAPER_SHARE: f32 = 0.6;
+/// From this far between a pixel and the one beside it, half way up all of them, a picture
+/// has the grain of paper and of a camera: on a screen's own drawing it is nothing.
+const GRAIN: usize = 2;
 /// Below this brightness the commonest colour is a dark board, not a sheet.
 const DARK_GROUND: usize = 100;
 /// The least a pixel has to differ from the paper to be anything but paper: in a scan,
@@ -73,6 +78,22 @@ const DARK_GROUND: usize = 100;
 const LEAST_CONTRAST: f32 = 24.0;
 const CLEAN_CONTRAST: f32 = 14.0;
 const MOST_CONTRAST: f32 = 80.0;
+/// A mark this far from the paper is one a JPEG file rings round.
+const RINGS: u8 = 80;
+/// The side of the squares a JPEG is made of; its colour is kept in squares twice that, so
+/// a mark's ripples end within `RINGS_REACH` of it.
+const JPEG_BLOCK: usize = 8;
+const RINGS_REACH: usize = 2 * JPEG_BLOCK;
+/// Within this of a strong mark is its own soft edge, and no measure of the paper.
+const SOFT_EDGE: usize = 3;
+/// The share of the paper beside strong marks that is uneven in the finest of JPEGs; in a
+/// picture that was never one it is none at all.
+const RIPPLED_SHARE: f32 = 0.04;
+/// How strong a ripple is, over the step between two pixels of it: what is unevenest but
+/// for one pixel in a hundred. Measured on JPEGs of every quality from 95 down to 15.
+const RIPPLE_OVER_STEP: f32 = 2.5;
+/// However rough the file, a patch stronger than this is a mark.
+const MOST_RIPPLE: f32 = 64.0;
 /// From this much noise up, the picture is a scan: it is smoothed before it is read.
 const SCAN_NOISE: f32 = 4.0;
 
@@ -151,6 +172,17 @@ fn composite(rgba: &[u8]) -> Vec<[u8; 3]> {
             [over(p[0]), over(p[1]), over(p[2])]
         })
         .collect()
+}
+
+/// Whether a picture `w` wide has a grain all over, as paper under a camera has.
+fn grainy(lum: &[u8], w: usize) -> bool {
+    let mut steps = [0u32; 256];
+    for row in lum.chunks(w) {
+        for pair in row.windows(2) {
+            steps[usize::from(pair[0].abs_diff(pair[1]))] += 1;
+        }
+    }
+    percentile(&steps, 0.5) >= GRAIN
 }
 
 /// Divides the paper's own unevenness out of `work`: a shadow, a lamp, a sheet that is
@@ -298,7 +330,10 @@ impl Ink {
         let mut sheet = near as f32 >= FLAT_PAPER_SHARE * n as f32;
         // A dark ground is a board, or a photograph: neither is a sheet under a lamp.
         let mut evened = false;
-        if !sheet && !inverted && flatten(&mut work, &lum, w, h, level) {
+        // A sheet that was photographed and not drawn on a screen: its paper is one peak all
+        // the same when the shadow is only across a corner, and the shadow is no wash.
+        let shaded = (near as f32) < EVEN_PAPER_SHARE * n as f32 && grainy(&lum, w);
+        if (!sheet || shaded) && !inverted && flatten(&mut work, &lum, w, h, level) {
             sheet = true;
             evened = true;
             rgb.clone_from(&work);
@@ -502,6 +537,10 @@ impl Ink {
             }
         }
 
+        if !scan {
+            clear_ringing(&mut colour_mask, &tint, w, h);
+        }
+
         // Too small to be a mark: it is the mark it lies in, or it goes. And a pinhole in
         // a mark is the mark.
         let smallest =
@@ -540,6 +579,60 @@ impl Ink {
             ground,
         }
     }
+}
+
+/// Takes out the ripples a JPEG file leaves in the paper round a strong mark: pale rings
+/// and hatching a few pixels from it, which are nobody's marks and would each be drawn.
+///
+/// A picture that was never a JPEG has none — its paper is flat right up to a mark's own
+/// soft edge — and is left alone, whatever it holds. In one that was, how strong the
+/// ripples are is read off that same paper, and a patch goes when it is no stronger than
+/// they are, lies wholly where they lie, and is nowhere as broad as the squares a JPEG is
+/// made of: a wash is broader, and a pale line runs on out of their reach.
+fn clear_ringing(colour: &mut [u8], tint: &[u8], w: usize, h: usize) {
+    let strong: Vec<u8> = tint.iter().map(|&d| u8::from(d >= RINGS)).collect();
+    let reach = dilate(&strong, w, h, RINGS_REACH);
+    let edge = dilate(&strong, w, h, SOFT_EDGE);
+    let (mut steps, mut uneven, mut paper) = ([0u32; 256], 0u32, 0u32);
+    for y in 0..h.saturating_sub(1) {
+        for x in 0..w.saturating_sub(1) {
+            let at = y * w + x;
+            if reach[at] == 0 || edge[at] != 0 {
+                continue;
+            }
+            paper += 1;
+            let here = tint[at];
+            let step = here.abs_diff(tint[at + 1]).max(here.abs_diff(tint[at + w]));
+            if step > 0 {
+                uneven += 1;
+                steps[usize::from(step)] += 1;
+            }
+        }
+    }
+    if (uneven as f32) < RIPPLED_SHARE * paper as f32 {
+        return;
+    }
+    let strongest = (RIPPLE_OVER_STEP * percentile(&steps, 0.99) as f32).min(MOST_RIPPLE) as u8;
+    // Nowhere as broad as a block: nothing is left of it when its rim is taken off.
+    let off: Vec<u8> = colour.iter().map(|&set| u8::from(set == 0)).collect();
+    let near_off = dilate(&off, w, h, JPEG_BLOCK / 2);
+    // Looked at apart from the strong marks they touch.
+    let mut weak: Vec<u8> = colour
+        .iter()
+        .zip(tint)
+        .map(|(&set, &d)| u8::from(set != 0 && d <= strongest))
+        .collect();
+    flood(&mut weak, w, h, true, |pixels| {
+        let ripple = pixels
+            .iter()
+            .all(|&at| reach[at as usize] != 0 && near_off[at as usize] != 0);
+        if ripple {
+            for &at in pixels {
+                colour[at as usize] = 0;
+            }
+        }
+        Flood::Keep
+    });
 }
 
 /// Every patch of `own` under `smallest` pixels: given to `other` when most of its edge

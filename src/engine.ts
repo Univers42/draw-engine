@@ -30,6 +30,7 @@ import type {
   DrawPeer,
   DrawTheme,
   DrawTool,
+  DrawsWith,
   Act,
   ActPatch,
   AnimationDraft,
@@ -827,13 +828,15 @@ export class DrawEngine {
   }
 
   /**
-   * Edits elements by id — `{"edits":[{"id", "x"?, "y"?, "style"?, "text"?, "delete"?}]}`
-   * — as **one** step of undo, with the selection left as it was, less what was deleted.
+   * Edits elements by id — `{"edits":[{"id", "x"?, "y"?, "width"?, "height"?, "angle"?,
+   * "style"?, "text"?, "enter"?, "scene"?, "delete"?}]}` — as **one** step of undo, with the selection left as it was, less what was deleted.
    *
    * Each edit is the selection's own, so nothing behaves differently from the same edit
    * made by hand: a move carries the label and re-routes bound arrows, a `text` on a
    * shape rewrites its label, a `delete` lets the element's arrows go. `x` and `y` are
-   * where its left and top edge go, in **world** units.
+   * where its left and top edge go, in **world** units. An `enter` is how it comes in
+   * (`setEntrance`, and `stay`, below nought for to the end); a `scene` is a frame's own
+   * (`setSceneTiming`), its `pen` — "none", "pen", "right", "left" — the whole film's.
    *
    * `null`, with nothing changed, for a payload that does not read, and while the person
    * is in the middle of a gesture, a path, a line's points or a text.
@@ -902,6 +905,15 @@ export class DrawEngine {
 
   groupSelection(): void {
     this.inner.groupSelection();
+  }
+
+  /**
+   * "Wrap selection in frame": a new frame round everything selected, holding it, and
+   * selected in its place. One step. Its id, or `null` with nothing selected or a frame
+   * among it.
+   */
+  wrapSelectionInFrame(): string | null {
+    return this.inner.wrapSelectionInFrame() ?? null;
   }
 
   /**
@@ -1539,6 +1551,15 @@ export class DrawEngine {
   /** Has a scene bring its pieces in one a step, each simply there. One step. */
   playInSteps(frameId: string): boolean {
     return this.inner.playInSteps(frameId);
+  }
+
+  /**
+   * Sets what the whole film is seen drawn with — a pen, or a hand holding one — on every
+   * frame of the board, as one step. `null`: nothing. A drawn thing then waits for the hand
+   * to be there and is drawn at its pace, so scenes last a little longer (`scenePlan`).
+   */
+  setDrawsWith(pen: DrawsWith | null): void {
+    this.inner.setDrawsWith(pen);
   }
 
   /**

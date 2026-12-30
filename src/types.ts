@@ -1430,6 +1430,14 @@ export const SCENE_TRANSITIONS = ["fly", "cut", "fade"] as const;
 export type SceneTransition = (typeof SCENE_TRANSITIONS)[number];
 
 /**
+ * What a film is seen drawn with (`scene/hand.rs`): a pen by itself, or a right or a left
+ * hand holding one. Nothing is the absence of all three. The contract's `DRAWS_WITH`
+ * mirrors it.
+ */
+export const DRAWS_WITH = ["pen", "right", "left"] as const;
+export type DrawsWith = (typeof DRAWS_WITH)[number];
+
+/**
  * Motion: what an element that has arrived keeps doing while its scene is played
  * (`crates/draw-engine/src/scene/motion.rs`). No oracle. In the order the panel offers
  * them; the contract's lists (`packages/contract/src/element.ts`) mirror these.
@@ -1673,6 +1681,11 @@ export interface SceneTiming {
   rate?: FilmRate;
   /** The film's paper, `#rrggbb` (`setFilm`): the same on every frame. */
   paper?: string;
+  /**
+   * What the whole film is seen drawn with. Written on every frame at once
+   * (`setDrawsWith`) and read off all of them, never set for one scene.
+   */
+  pen?: DrawsWith;
 }
 
 /** The rates a film can be made at, in pictures a second: the engine's `FILM_RATES`. */
@@ -1774,8 +1787,9 @@ export interface ScriptLine {
  * Which line of the length rule gives a scene its length: a hold that was typed, the
  * voice on it, the words of its sentence, or nothing said (the default hold). `"acts"`:
  * that would have cut off something a thing in it does, and the scene waits for it.
+ * `"pen"`: it would have cut off the hand that draws, and the scene waits for it to go.
  */
-export type LengthFrom = "hold" | "voice" | "words" | "default" | "acts";
+export type LengthFrom = "hold" | "voice" | "words" | "default" | "acts" | "pen";
 
 /** The selection's entrance, resolved: a value everything shares, or `null` for mixed. */
 export interface EnterFacts {
@@ -1873,6 +1887,8 @@ export interface SceneFacts {
   withoutHold: LengthFrom | null;
   /** The one scene selected: its frame's id. `null` for several. */
   frameId: string | null;
+  /** Nothing is in any of them, so there is nothing to play. */
+  empty: boolean;
   /** Their rhythm: pictures of the video to a step, 0 for a smooth scene. `null` for mixed. */
   step: number | null;
   /**
@@ -1882,6 +1898,8 @@ export interface SceneFacts {
   stepMs: number | null;
   /** How everything in them enters that does not say how itself. `null` for mixed. */
   enter: EnterKind | null;
+  /** What the whole film is seen drawn with, whichever scenes these are. `null`: nothing. */
+  pen: DrawsWith | null;
 }
 
 /** One scene for the host that plays them, in milliseconds. */

@@ -147,6 +147,7 @@ pub use scene::{
     film_bars, film_fit, film_paper, film_size, film_window, window_between, FilmShape, FilmSize,
     FILM_RATES, MAX_FILM_SIDE,
 };
+pub use scene::{film_draws_with, DrawsWith, HandPose, Holding, Stint, Track};
 pub use scene::{
     is_sound, voice_of, voice_plan, SceneVoice, VoiceFacts, VoicePlan, ENV_STEP_MS, MAX_GAIN,
     MAX_SOUND_CHARS, MAX_VOICE_ENV_CHARS, MAX_VOICE_ID_CHARS, MAX_VOICE_MS, MIN_GAIN, UNITY_GAIN,

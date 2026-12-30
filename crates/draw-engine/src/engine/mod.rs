@@ -27,6 +27,7 @@ mod flipbook;
 mod flowchart;
 mod frame;
 mod frame_rename;
+mod hand;
 mod hover;
 mod image;
 mod insert;
@@ -71,6 +72,7 @@ pub use film::FilmFacts;
 pub use flipbook::{OnionGhost, CEL_GAP, CEL_HOLD_MS, ONION_OPACITY};
 pub use flowchart::LinkDirection;
 pub use frame::{NoopPainter, PaintView, Painter, PeerMark};
+pub use hand::HandShown;
 pub use hover::HoverCursor;
 pub use picture_plan::{PictureDraws, PlanRefusal};
 pub use pieces::{NoPiece, PieceBegun, PieceFacts, PIECE_PAUSE_MS};
@@ -350,6 +352,11 @@ pub struct DrawEngine {
     /// `set_playback`. What has been drawn and who has arrived are told by it; session
     /// state like the rest of playback.
     playback_frame: Option<String>,
+    /// Where the hand that draws it is at that moment (`hand.rs`): `None` when it is not
+    /// in the picture, and always when nothing is being played.
+    hand: Option<crate::scene::hand::HandPose>,
+    /// What of the hand is kept from one moment to the next. Derived, and never needed.
+    hand_kept: hand::HandKept,
     scene_clock: f64,
     /// The show's clock: what a motion's phase runs from (`scene/motion.rs`). The time
     /// since the show began when the host says it (`set_playback_at`), and the scene's
@@ -406,6 +413,8 @@ pub struct DrawEngine {
     /// How hard the pointer is pressing, as of the event about to be reported: the
     /// platform's `PointerEvent.pressure`. See `set_pointer_pressure`.
     pointer_pressure: f64,
+    /// What [`Self::pointer_pressure`] was when the stroke being drawn was begun.
+    pressed_at: f64,
     /// What is touching the board, as of the press about to be reported. See
     /// `set_pointer_kind`.
     pointer_kind: PointerKind,
@@ -563,6 +572,8 @@ impl DrawEngine {
             show_live: HashSet::new(),
             playing: false,
             playback_frame: None,
+            hand: None,
+            hand_kept: hand::HandKept::default(),
             scene_clock: 0.0,
             motion_clock: 0.0,
             moving: false,
@@ -582,6 +593,7 @@ impl DrawEngine {
             made_from: HashMap::new(),
             alt_held: false,
             pointer_pressure: pointer::NO_PRESSURE,
+            pressed_at: pointer::NO_PRESSURE,
             pointer_kind: PointerKind::default(),
             closing_press: false,
             smoothing: None,

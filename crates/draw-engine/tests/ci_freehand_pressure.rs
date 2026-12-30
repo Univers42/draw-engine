@@ -37,13 +37,18 @@ use draw_engine::*;
 // ---------------------------------------------------------------------------------------
 
 /// A line a hand might draw: it wanders, and its samples are now close and now far.
+///
+/// Each number is rounded far below anything drawn, because what a sine's last bits are is
+/// the machine's to say: the samples are then the same on all of them, to the bit, and so
+/// is the key made from their bits.
 fn hand() -> Vec<[f64; 2]> {
+    let same = |v: f64| (v * f64::from(1 << 30)).round() / f64::from(1 << 30);
     (0..60)
         .map(|i| {
             let t = f64::from(i);
             [
-                t * 3.0 + (t * 0.37).sin() * 9.0,
-                (t * 0.21).cos() * 40.0 + t * t * 0.02,
+                same(t * 3.0 + (t * 0.37).sin() * 9.0),
+                same((t * 0.21).cos() * 40.0 + t * t * 0.02),
             ]
         })
         .collect()
@@ -249,8 +254,8 @@ mod the_law {
         assert_close(radius_for_pressure(10.0, 0.1, 0.0), 5.0);
     }
 
-    /// A pressure outside what a pen can press is the nearest it can, and one that is no
-    /// number is the middle — as the oracle reads one
+    /// A pressure outside what a pen can press is the nearest it can, which is ours; one
+    /// that is no number is the middle, which is the oracle's
     /// (`packages/excalidraw/data/restore.ts@1118751f:209-212`).
     #[test]
     fn a_pressure_no_pen_could_give_is_read_as_one_it_could() {
@@ -329,7 +334,7 @@ mod todays_stroke {
     /// `feature/draw-vectors` at `cf5ffb7`, 2026-12-29). The path is the picture: a
     /// stroke that stores no pressure fills the same characters it filled then.
     const AS_IT_WAS: [(&str, u64, u64); 4] = [
-        ("hand", 0xf5e5_d70a_52f5_1a81, 0xfd93_4d84_6acd_40de),
+        ("hand", 0xf5e5_d70a_52f5_1a81, 0x703c_e58e_8c58_91a4),
         ("fast", 0xc256_4e80_9c6a_8b93, 0x96c6_9421_a652_f00d),
         ("square", 0x188f_efaf_9e5e_be77, 0x8ea2_0c6b_0f76_e69d),
         ("pair", 0xb110_d0e3_e2bf_1e49, 0x5f40_ccd5_a3a4_bf5c),
@@ -339,9 +344,9 @@ mod todays_stroke {
     /// each, and the key. (Whether it has samples before its first point, and after its
     /// last.)
     const A_CUT_PIECE_AS_IT_WAS: [(bool, bool, u64, u64); 3] = [
-        (true, true, 0x0f48_4766_363c_b131, 0xbb8a_b225_3ec5_5608),
-        (true, false, 0xc524_527a_4f07_6ce5, 0x2e8d_18d4_fffa_7834),
-        (false, true, 0xe0db_b041_5503_5da8, 0xf7b8_0782_adac_764c),
+        (true, true, 0x0f48_4766_363c_b131, 0x20d5_6dd6_7215_95d0),
+        (true, false, 0xc524_527a_4f07_6ce5, 0x4652_cd60_eb57_1c39),
+        (false, true, 0xe0db_b041_5503_5da8, 0xa441_a588_bc16_2532),
     ];
 
     fn named(name: &str) -> Vec<[f64; 2]> {
@@ -490,7 +495,7 @@ mod todays_stroke {
 mod its_outline {
     use super::*;
 
-    fn pressed<'a>(points: &'a [[f64; 2]], pressures: &'a [f64]) -> Ink<'a> {
+    pub(super) fn pressed<'a>(points: &'a [[f64; 2]], pressures: &'a [f64]) -> Ink<'a> {
         Ink {
             pressed: Pressed {
                 own: pressures,
@@ -819,8 +824,7 @@ mod the_pointer {
 
     /// A mouse begins no record at all: while it draws, the stroke — which is painted,
     /// and sent to whoever is watching, at every move — says nothing of pressure, as it
-    /// said nothing before there was anything to say. The oracle's own test: `const
-    /// simulatePressure = event.pressure === 0.5` (`App.tsx@1118751f:9910`).
+    /// said nothing before there was anything to say.
     #[test]
     fn a_mouse_records_nothing_while_it_draws() {
         let mut engine = pencil();
@@ -828,10 +832,6 @@ mod the_pointer {
         let drawing = &strokes(&engine)[0];
         assert_eq!(drawing.pressures, None);
         assert_eq!(drawing.simulate_pressure, None);
-        // Whatever it reports after the press: a press that cannot tell began no record.
-        engine.set_pointer_pressure(0.9);
-        engine.move_pointer(300.0, 130.0, false, false);
-        assert_eq!(strokes(&engine)[0].pressures, None);
         engine.end_pointer();
         assert_eq!(strokes(&engine)[0].pressures, None);
     }
@@ -878,13 +878,43 @@ mod the_pointer {
         );
     }
 
-    /// A press that reports nothing at all — a finger, on the platforms that say 0 for
-    /// one — begins no record: read as a pressure, it would be the thinnest line there is.
+    /// A half is what a mouse says and nothing at all what some platforms say of a finger,
+    /// so a press of either is no reading by itself. But a pen can land on either, and one
+    /// that then says something else has been reading all along: the whole stroke is what it
+    /// said, its first samples too.
     #[test]
-    fn a_press_that_presses_on_nothing_is_no_reading() {
+    fn a_pen_that_lands_on_a_half_or_on_nothing_is_still_a_pen() {
+        for press in [0.0, 0.5] {
+            let mut engine = pencil();
+            pen_held(
+                &mut engine,
+                &samples([press, press, press, 0.9, 0.7, 0.3])[..3],
+            );
+            let drawing = &strokes(&engine)[0];
+            assert_eq!(drawing.pressures, None, "{press} so far, and no reading");
+            for (x, y, pressure) in [(190.0, 112.0, 0.9), (220.0, 116.0, 0.3)] {
+                engine.set_pointer_pressure(pressure);
+                engine.move_pointer(x, y, false, false);
+                assert_in_step(&engine, "a move");
+            }
+            engine.end_pointer();
+            let drawn = &strokes(&engine)[0];
+            assert_eq!(
+                drawn.pressures,
+                Some(vec![press, press, press, 0.9, 0.3]),
+                "it landed at {press}"
+            );
+            assert_eq!(drawn.simulate_pressure, None);
+        }
+    }
+
+    /// A finger on the platforms that say 0 for one draws the stroke it always drew, and so
+    /// does whatever says no number at all.
+    #[test]
+    fn a_device_that_says_nothing_all_the_way_is_no_pen() {
         for press in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             let mut engine = pencil();
-            pen(&mut engine, &samples([press, 0.3, 0.6, 0.9, 0.7, 0.3]));
+            pen(&mut engine, &samples([press; 6]));
             let drawn = &strokes(&engine)[0];
             assert_eq!(drawn.pressures, None, "a press of {press}");
             assert_eq!(drawn.simulate_pressure, None);
@@ -1646,5 +1676,112 @@ mod drawn_in_and_written_out {
             "{svg}"
         );
         assert!(!svg.contains("<path"), "{svg}");
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// A corner read off a picture
+// ---------------------------------------------------------------------------------------
+
+mod a_traced_corner {
+    use super::its_outline::pressed;
+    use super::*;
+
+    /// The curve a painter fills, as straight steps: `M`, `L`, `Q` and `Z`, which is all a
+    /// stroke's path has.
+    fn flattened(path: &str) -> Vec<[f64; 2]> {
+        let mut out: Vec<[f64; 2]> = Vec::new();
+        let mut rest = path;
+        while let Some(command) = rest.chars().next() {
+            let end = rest[1..]
+                .find(|c: char| c.is_ascii_alphabetic())
+                .map_or(rest.len(), |at| at + 1);
+            let numbers: Vec<f64> = rest[1..end]
+                .split([' ', ','])
+                .filter(|text| !text.is_empty())
+                .map(|text| text.parse().expect("a number"))
+                .collect();
+            match command {
+                'M' | 'L' => out.push([numbers[0], numbers[1]]),
+                'Q' => {
+                    let from = *out.last().unwrap();
+                    for step in 1..=16 {
+                        let t = f64::from(step) / 16.0;
+                        out.push([0, 1].map(|i| {
+                            (1.0 - t) * (1.0 - t) * from[i]
+                                + 2.0 * t * (1.0 - t) * numbers[i]
+                                + t * t * numbers[2 + i]
+                        }));
+                    }
+                }
+                _ => {}
+            }
+            rest = &rest[end..];
+        }
+        out
+    }
+
+    /// A window's outline as the tracer hands one over: long straight sides, and each corner
+    /// turned over three or four samples a pixel or two apart, none of which turns enough to
+    /// be a corner by itself.
+    fn window() -> (Vec<[f64; 2]>, Vec<f64>) {
+        let points = vec![
+            [201.3, 0.0],
+            [394.5, 0.0],
+            [397.5, 0.06],
+            [399.1, 1.06],
+            [399.5, 5.0],
+            [399.5, 297.0],
+            [399.1, 298.94],
+            [396.5, 300.0],
+            [197.7, 300.0],
+            [4.5, 300.0],
+            [1.5, 299.94],
+            [-0.1, 298.94],
+            [-0.5, 295.0],
+            [-0.5, 4.0],
+            [0.6, 1.06],
+            [3.5, 0.0],
+            [201.3, 0.0],
+        ];
+        let pressures = vec![
+            0.75, 0.82, 0.95, 1.0, 0.82, 0.87, 0.93, 0.87, 0.82, 0.82, 0.98, 1.0, 0.82, 0.88, 1.0,
+            0.88, 0.73,
+        ];
+        (points, pressures)
+    }
+
+    #[test]
+    fn it_is_not_filled_in_at_any_zoom() {
+        let (points, pressures) = window();
+        for zoom in [0.25, 0.5, 0.83, 1.0, 1.4, 2.0, 4.0] {
+            let ink = pressed(&points, &pressures);
+            let path = freehand_path_data_of(ink, 6.7, 1.0, zoom).expect("a path");
+            let outline = flattened(&path);
+            for corner in [[0.0, 0.0], [399.0, 0.0], [399.0, 300.0], [0.0, 300.0]] {
+                let inward = [
+                    if corner[0] > 0.0 { -1.0 } else { 1.0 },
+                    if corner[1] > 0.0 { -1.0 } else { 1.0 },
+                ];
+                // From just inside the line to well inside it: paper.
+                for step in 0..30 {
+                    let off = 5.5 + f64::from(step);
+                    let at = [corner[0] + inward[0] * off, corner[1] + inward[1] * off];
+                    assert!(
+                        !inked(&outline, at),
+                        "ink {off} inside the corner at {corner:?}, at a zoom of {zoom}"
+                    );
+                }
+                // And the line itself is there, into the corner.
+                for off in [4.0, 8.0, 40.0] {
+                    for at in [
+                        [corner[0] + inward[0] * off, corner[1]],
+                        [corner[0], corner[1] + inward[1] * off],
+                    ] {
+                        assert!(inked(&outline, at), "no ink at {at:?}, at {zoom}");
+                    }
+                }
+            }
+        }
     }
 }

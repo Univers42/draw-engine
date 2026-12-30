@@ -1155,10 +1155,10 @@ fn drawn_lines_go_where_the_picture_is_turned_and_mirrored() {
     // The line's start is a tenth across and a fifth down the picture: mirrored it is a
     // tenth in from the right, and the quarter turn about the box's middle puts that
     // above the middle. The same place the traced rings go (`ci_vectorize.rs`).
-    let first = across.points.as_deref().unwrap()[0];
+    let [dx, dy] = across.points.as_deref().unwrap()[0];
     let start = Point {
-        x: across.x + first[0],
-        y: across.y + first[1],
+        x: across.x + dx,
+        y: across.y + dy,
     };
     let centre = Point { x: 300.0, y: 150.0 };
     let local = Point {

@@ -9,6 +9,7 @@ pub mod figure;
 pub mod film;
 pub mod frame;
 pub mod geometry;
+pub mod hand;
 pub mod image;
 pub mod length;
 pub mod motion;
@@ -37,6 +38,7 @@ pub use film::{
 };
 pub use frame::*;
 pub use geometry::*;
+pub use hand::{film_draws_with, DrawsWith, HandPose, Holding, Stint, Track};
 pub use image::*;
 pub use length::{length_says, scene_hold_ms, LengthFrom, LengthSays, VOICE_TAIL_MS};
 pub use outline_distance::*;

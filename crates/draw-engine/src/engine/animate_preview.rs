@@ -445,7 +445,14 @@ impl DrawEngine {
             .into_iter()
             .map(|(scene, cast)| {
                 let frame = self.scene.get(&scene);
-                let mut cues = scene_cues(frame.into_iter().chain(&cast), &scene);
+                // At the pace of the film's pen, which any of its scenes may say. The hand
+                // itself is not shown: it is there while a scene is played, and only then.
+                let told = frame.map(|frame| {
+                    let mut told = frame.clone();
+                    told.scene.get_or_insert_with(Default::default).pen = self.draws_with();
+                    told
+                });
+                let mut cues = scene_cues(told.iter().chain(&cast), &scene);
                 // Of a group only part of which is selected, that part: from its own turn.
                 let selected = |id: &str| {
                     let shape = self.scene.get(id).and_then(|it| it.container_id.as_deref());
