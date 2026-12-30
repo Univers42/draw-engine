@@ -45,8 +45,27 @@ fn image_transform(
     )
 }
 
+/// Whether `c` is one XML 1.0 has no place for (<https://www.w3.org/TR/xml/#charsets>).
+pub(super) fn not_in_xml(c: char) -> bool {
+    matches!(c, '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
+}
+
+/// The picture `element` carries, when it carries one: its bytes, and never an address. A
+/// board holds only the first, but one opened from a file is not checked for that, and an
+/// SVG with an address in it sends for it whenever it is looked at.
+pub(super) fn picture_in(element: &DrawElement) -> Option<&str> {
+    element
+        .data_url
+        .as_deref()
+        .filter(|url| url.starts_with("data:"))
+}
+
+/// `value` as it may stand in the file, in an attribute or between two tags. What XML has
+/// no way to say at all — a control character, which a paste can bring in — is left out:
+/// one of them in one word, and no reader opens the file.
 pub(super) fn escape_xml(value: &str) -> String {
     value
+        .replace(not_in_xml, "")
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -364,7 +383,7 @@ pub(super) fn element_svg<'a>(
         // stroked `<rect>`, so a board with a photo on it exported an empty box. An image
         // with no picture yet — a board loaded without its file — exports as nothing
         // rather than as a reference to nowhere.
-        DrawElementType::Image => match element.data_url.as_deref() {
+        DrawElementType::Image => match picture_in(element) {
             Some(url) => format!(
                 "<image x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" href=\"{}\" preserveAspectRatio=\"none\" opacity=\"{}\"{}/>",
                 rect.x,

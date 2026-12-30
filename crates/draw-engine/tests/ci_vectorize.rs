@@ -529,6 +529,25 @@ fn an_arrow_is_let_go_of_an_image_vectorized_into_a_picture() {
     assert_eq!(arrow.end_binding, None);
 }
 
+/// A plan is of the picture it was read off. The new one is an SVG with paths of its own,
+/// so it is asked about again and not scribbled in as the photograph was.
+#[test]
+fn a_picture_made_an_svg_is_drawn_by_a_plan_of_its_own() {
+    let mut frame = frame_at_origin(600.0);
+    frame.id = "scene".into();
+    let mut image = picture_at(10.0, 10.0, 200.0, 100.0);
+    image.frame_id = Some("scene".into());
+    image.draw_plan = Some(std::sync::Arc::new(
+        draw_engine::scene::draw_plan::DrawPlan::scribbled(),
+    ));
+    let image_id = image.id.clone();
+    let mut engine = engine_with_scene(vec![frame, image]);
+    let id = engine
+        .vectorize_to_picture(&image_id, SVG, options(false))
+        .unwrap();
+    assert!(element(&engine, &id).draw_plan.is_none());
+}
+
 /// With the original kept there is nothing to let go of: the image is still on the board
 /// under its own id, so the binding is still the binding. Releasing it here would be a
 /// regression, not a fix.

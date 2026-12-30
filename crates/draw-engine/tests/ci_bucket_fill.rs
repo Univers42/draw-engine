@@ -510,6 +510,289 @@ fn a_gap_wider_than_any_the_bucket_closes_leaves_the_region_open() {
     }
 }
 
+/// Past twice the widest gap closed, the bucket cannot tell a shape left open from the paper
+/// round it, and says nothing: nothing painted on the board, and inside a scene the scene's
+/// whole paper, as any click on it. `docs/reference/bucket.md` › What it gets wrong.
+#[test]
+fn a_gap_more_than_twice_the_widest_closed_is_read_as_bare_paper() {
+    for gap in [50.0, 60.0] {
+        assert_eq!(
+            fill(&gapped_square(gap), at(50.0, 50.0)),
+            Err(BucketFillFailure::NoOwner),
+            "a gap of {gap}, on the board"
+        );
+        let paper = fill(&in_a_scene(gapped_square(gap)), at(50.0, 50.0));
+        assert_eq!(
+            (filled_area(&paper), paper.map(|f| f.closed_gap)),
+            (1920.0 * 1080.0, Ok(0.0)),
+            "a gap of {gap}, in a scene"
+        );
+    }
+}
+
+/// The least that is joined, by length: the shape she clicked in, with two gaps of 8, and
+/// not the larger one round it with a single gap of 20.
+#[test]
+fn two_short_gaps_are_closed_before_one_long_one() {
+    let mut board = vec![
+        poly(&[(-100.0, -100.0), (180.0, -100.0)]),
+        poly(&[
+            (200.0, -100.0),
+            (200.0, 200.0),
+            (-100.0, 200.0),
+            (-100.0, -100.0),
+        ]),
+    ];
+    board.push(poly(&[(100.0, 0.0), (0.0, 0.0), (0.0, 92.0)]));
+    board.push(poly(&[(0.0, 100.0), (100.0, 100.0), (100.0, 8.0)]));
+    for board in [board.clone(), in_a_scene(board)] {
+        let got = fill(&board, at(50.0, 50.0));
+        assert!(
+            (filled_area(&got) - 10_000.0).abs() < 1.0,
+            "{} of 10,000 filled, {:?}",
+            filled_area(&got),
+            got.err()
+        );
+    }
+}
+
+/// Closing a gap leans on what is drawn: at most four joins, and at most a fifth of the
+/// outline. Past either it is loose marks the click is among.
+#[test]
+fn a_shape_that_is_mostly_gaps_is_not_a_shape() {
+    // Four sides of a square of 100, none touching the next.
+    let apart = |gap: f64| {
+        vec![
+            poly(&[(0.0, 0.0), (100.0 - gap, 0.0)]),
+            poly(&[(100.0, 0.0), (100.0, 100.0 - gap)]),
+            poly(&[(100.0, 100.0), (gap, 100.0)]),
+            poly(&[(0.0, 100.0), (0.0, gap)]),
+        ]
+    };
+    let got = fill(&apart(18.0), at(50.0, 50.0));
+    assert!(
+        (filled_area(&got) - 10_000.0).abs() < 1.0,
+        "72 of 400 joined: {:?}",
+        got.err()
+    );
+    assert_eq!(
+        fill(&apart(22.0), at(50.0, 50.0)),
+        Err(BucketFillFailure::NoOwner),
+        "88 of 400 is more than a fifth"
+    );
+
+    // A square of 400, each of its sides drawn as `strokes` strokes 10 apart.
+    let dashed = |strokes: usize| -> Vec<DrawElement> {
+        let long = 400.0 / strokes as f64;
+        let mut board = Vec::new();
+        for k in 0..strokes {
+            let (from, to) = (long * k as f64, long * (k as f64 + 1.0) - 10.0);
+            board.push(poly(&[(from, 0.0), (to, 0.0)]));
+        }
+        board.push(poly(&[
+            (400.0, 0.0),
+            (400.0, 400.0),
+            (0.0, 400.0),
+            (0.0, 0.0),
+        ]));
+        board
+    };
+    let got = fill(&dashed(4), at(200.0, 200.0));
+    assert!(
+        (filled_area(&got) - 160_000.0).abs() < 1.0,
+        "four gaps of 10: {:?}",
+        got.err()
+    );
+    assert_eq!(
+        fill(&dashed(5), at(200.0, 200.0)),
+        Err(BucketFillFailure::NoOwner),
+        "five gaps of 10"
+    );
+}
+
+/// A join spans paper and never a line. A mark stands in the gap, across the straight way:
+/// the outline goes by the mark's end, two joins of 9 and 14, and not through it in one.
+#[test]
+fn a_gap_is_not_closed_through_a_line() {
+    let board = vec![
+        poly(&[(87.0, 0.0), (-30.0, 68.0)]),
+        poly(&[(-44.0, 76.0), (-44.0, -53.0)]),
+        poly(&[(-44.0, -76.0), (87.0, 0.0)]),
+        poly(&[(-41.0, -62.0), (-128.0, -59.0)]),
+    ];
+    let got = fill(&board, at(0.0, 0.0));
+    let gap = got.as_ref().map(|f| f.closed_gap);
+    assert!(
+        gap.is_ok_and(|gap| (gap - 14.0).abs() < 0.5),
+        "the longest join: {gap:?}"
+    );
+}
+
+/// An end is not joined to its own stroke a step back: that closes nothing, and it hides
+/// that the end is loose. Four sides with two gaps, and a small hook beside one of them.
+#[test]
+fn a_hook_beside_a_gap_does_not_leave_the_shape_open() {
+    let board = vec![
+        poly(&[(92.0, 0.0), (46.0, 46.0), (0.0, 92.0)]),
+        poly(&[(0.0, 92.0), (-40.0, 52.0), (-80.0, 12.0)]),
+        poly(&[(-92.0, 0.0), (-53.0, -39.0), (-15.0, -77.0)]),
+        poly(&[(0.0, -92.0), (46.0, -46.0), (92.0, 0.0)]),
+        poly(&[(-78.0, 14.0), (-82.0, 22.0), (-74.0, 28.0)]),
+    ];
+    let got = fill(&board, at(0.0, 0.0));
+    assert!(
+        (filled_area(&got) - 16_928.0).abs() < 20.0,
+        "{} of 16,928 filled, {:?}",
+        filled_area(&got),
+        got.err()
+    );
+}
+
+/// A region is final only when its outline stays inside the box searched. Two long sides
+/// meet the first box and close far outside it, and what divides them there is not in it.
+#[test]
+fn a_region_that_runs_out_of_the_box_is_looked_for_in_a_wider_one() {
+    let scribble: Vec<(f64, f64)> = (0..=3000)
+        .map(|i| (-900.0 + f64::from(i) * 0.6, -300.0 + f64::from(i % 2) * 0.3))
+        .collect();
+    let board = vec![
+        poly(&[(0.0, 0.0), (400.0, 0.0)]),
+        poly(&[(400.0, 0.0), (0.0, 100.0)]),
+        poly(&[(0.0, 100.0), (0.0, 0.0)]),
+        // Two hundred units along: the click is in the part before it.
+        poly(&[(200.0, -10.0), (200.0, 70.0)]),
+        poly(&scribble),
+    ];
+    let got = fill(&board, at(30.0, 40.0));
+    assert!(
+        (filled_area(&got) - 15_000.0).abs() < 1.0,
+        "{} filled, {:?}",
+        filled_area(&got),
+        got.err()
+    );
+}
+
+/// A stroke that passes the box round the click by a corner costs what passes, not its
+/// whole length: one scribble of 3,000 samples, whose box holds the square and whose line is
+/// 600 units from it.
+#[test]
+fn a_long_stroke_far_off_does_not_count_against_a_region_its_box_covers() {
+    let scribble: Vec<(f64, f64)> = (0..=3000)
+        .map(|i| {
+            let (along, off) = (f64::from(i), f64::from(i % 2) * 0.3);
+            if i <= 1500 {
+                (-700.0 + along, -600.0 + off)
+            } else {
+                (800.0 + off, -600.0 + (along - 1500.0))
+            }
+        })
+        .collect();
+    let mut board = gapped_square(0.0);
+    board.push(poly(&scribble));
+    let got = fill(&board, at(50.0, 50.0));
+    assert!(
+        (filled_area(&got) - 10_000.0).abs() < 1.0,
+        "{:?}",
+        got.err()
+    );
+}
+
+/// Paint laid zoomed out, where wider gaps are closed, is still that paint at 100 %. The
+/// region is not one the lines close there, and in a scene it would be all of its paper.
+#[test]
+fn paint_laid_zoomed_out_is_recoloured_at_full_size() {
+    let square = |gap: f64| {
+        vec![
+            poly(&[(0.0, 0.0), (400.0 - gap, 0.0)]),
+            poly(&[(400.0, 0.0), (400.0, 400.0)]),
+            poly(&[(400.0, 400.0), (0.0, 400.0)]),
+            poly(&[(0.0, 400.0), (0.0, 0.0)]),
+        ]
+    };
+    for gap in [30.0, 40.0, 55.0] {
+        for (where_, board) in [
+            ("on the board", square(gap)),
+            ("in a scene", in_a_scene(square(gap))),
+        ] {
+            let count = board.len() + 1;
+            let mut engine = engine_with_scene(board);
+            engine.camera.scale = 0.12;
+            let screen = world_to_screen(engine.camera, 200.0, 200.0);
+            let laid = engine
+                .bucket_fill_at(screen.x, screen.y)
+                .expect("closed zoomed out");
+            let _ = engine.drain_events();
+
+            engine.camera.scale = 1.0;
+            engine.set_next_style(style_background("#ffc9c9"));
+            let screen = world_to_screen(engine.camera, 150.0, 220.0);
+            assert_eq!(
+                engine.bucket_fill_at(screen.x, screen.y),
+                Ok(laid.clone()),
+                "a gap of {gap}, {where_}"
+            );
+            let after = engine.get_scene();
+            assert_eq!(after.len(), count, "a gap of {gap}, {where_}: one paint");
+            let paint = after.iter().find(|e| e.id == laid).expect("the paint");
+            assert_eq!(paint.background_color, "#ffc9c9");
+            assert_eq!(engine.drain_events().notice, None, "nothing new was closed");
+        }
+    }
+}
+
+/// While lines close the region, the lines decide: walls moved outward since hold more than
+/// the paint does, and the click fills all of it.
+#[test]
+fn paint_its_walls_have_left_behind_does_not_stand_for_the_new_region() {
+    let walls = |size: f64| poly(&[(0.0, 0.0), (size, 0.0), (size, size), (0.0, size)]);
+    let closed = |size: f64| vec![walls(size), poly(&[(0.0, size), (0.0, 0.0)])];
+    let mut engine = engine_with_scene(closed(100.0));
+    let screen = world_to_screen(engine.camera, 50.0, 50.0);
+    let laid = engine.bucket_fill_at(screen.x, screen.y).expect("filled");
+    let paint = engine.get_scene().into_iter().find(|e| e.id == laid);
+
+    let mut board = closed(200.0);
+    board.insert(0, paint.expect("the paint"));
+    let mut engine = engine_with_scene(board);
+    let wider = engine
+        .bucket_fill_at(screen.x, screen.y)
+        .expect("the wider region is closed");
+    assert_ne!(
+        wider, laid,
+        "the old paint was recoloured and the rest left bare"
+    );
+}
+
+/// And a line drawn across that paint since parts it: neither half is the whole of it.
+#[test]
+fn paint_a_line_has_parted_since_is_not_recoloured_whole() {
+    let mut board = in_a_scene(vec![
+        poly(&[(0.0, 0.0), (360.0, 0.0)]),
+        poly(&[(400.0, 0.0), (400.0, 400.0)]),
+        poly(&[(400.0, 400.0), (0.0, 400.0)]),
+        poly(&[(0.0, 400.0), (0.0, 0.0)]),
+    ]);
+    board[1].id = "top".into();
+    let mut engine = engine_with_scene(board);
+    engine.camera.scale = 0.12;
+    let screen = world_to_screen(engine.camera, 200.0, 200.0);
+    let laid = engine.bucket_fill_at(screen.x, screen.y).expect("closed");
+    let mut parted = engine.get_scene();
+    parted.push(poly(&[(0.0, 200.0), (400.0, 200.0)]));
+    let mut engine = engine_with_scene(parted);
+    engine.set_next_style(style_background("#ffc9c9"));
+
+    // The half with the gap in it, then the half lines close.
+    let open = world_to_screen(engine.camera, 200.0, 100.0);
+    assert_eq!(
+        engine.bucket_fill_at(open.x, open.y),
+        Err(BucketFillFailure::Leaking)
+    );
+    let closed = world_to_screen(engine.camera, 200.0, 300.0);
+    let half = engine.bucket_fill_at(closed.x, closed.y).expect("a half");
+    assert_ne!(half, laid, "the old paint was recoloured whole");
+}
+
 #[test]
 fn a_gap_of_nine_units_is_closed_when_nothing_else_closes_the_region() {
     let got = fill(&gapped_square(9.0), at(50.0, 50.0));

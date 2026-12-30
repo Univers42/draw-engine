@@ -27,9 +27,12 @@ use std::fmt::Write;
 
 use draw_rough::ops::{Op, OpSet, OpSetKind};
 
-use super::svg::{element_svg, escape_xml, label_mask, text_svg_with, PRESSED_STROKE_DETAIL};
+use super::svg::{
+    element_svg, escape_xml, label_mask, picture_in, text_svg_with, PRESSED_STROKE_DETAIL,
+};
 use super::{ExportFrame, ExportOptions, ExportPalette};
 use crate::camera::WorldBounds;
+use crate::freehand::{corners, FURTHEST_CORNER};
 use crate::render::arrowheads::{
     arrowhead_dotted_dash, arrowhead_drawable, arrowhead_shapes, curve_path_ops,
     ArrowheadPrimitive, FillRole, Position,
@@ -121,10 +124,30 @@ struct Clock<'a> {
     step: Option<f64>,
 }
 
+/// When what happens at `t` is first seen: at `t`, and in a scene of `step` on the first
+/// step that begins no sooner — a member of a group may have its turn between two. The
+/// player's rule (`scene/playback.rs` › `on_step`), asked the other way round, with the
+/// same slack.
+fn first_seen(t: f64, step: Option<f64>) -> f64 {
+    match step {
+        Some(step) if step > 0.0 => (t / step - 1e-6).ceil().max(0.0) * step,
+        _ => t,
+    }
+}
+
 impl Clock<'_> {
-    /// Whether it takes any time to come in.
+    /// When it is first seen, and when it is first seen whole.
+    fn begins(&self) -> f64 {
+        first_seen(self.cue.start, self.step)
+    }
+
+    fn ends(&self) -> f64 {
+        first_seen(self.cue.end, self.step)
+    }
+
+    /// Whether it is ever seen part-way in.
     fn runs(&self) -> bool {
-        self.cue.end > self.cue.start
+        self.ends() > self.begins()
     }
 
     /// How far in it is at `t`, a moment from its turn to its arrival.
@@ -133,11 +156,11 @@ impl Clock<'_> {
         ((t - self.cue.start + self.cue.lead) / whole).clamp(0.0, 1.0)
     }
 
-    /// Every step from its turn up to its arrival.
+    /// Every step of the scene from its turn up to its arrival.
     fn steps(&self, step: f64) -> impl Iterator<Item = f64> + '_ {
-        let start = self.cue.start;
+        let start = self.begins();
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let count = ((self.cue.end - start) / step - 1e-6).ceil().max(0.0) as usize;
+        let count = ((self.ends() - start) / step).round().max(0.0) as usize;
         #[allow(clippy::cast_precision_loss)]
         (0..count).map(move |index| start + index as f64 * step)
     }
@@ -149,7 +172,7 @@ impl Clock<'_> {
             Some(step) => self
                 .steps(step)
                 .find(|t| self.progress(*t) >= progress - 1e-9)
-                .unwrap_or(self.cue.end),
+                .unwrap_or(self.ends()),
             None => {
                 let whole = self.cue.end - self.cue.start + self.cue.lead;
                 (self.cue.start - self.cue.lead + progress * whole)
@@ -164,7 +187,7 @@ impl Clock<'_> {
             Some(step) => self
                 .steps(step)
                 .find(|t| self.progress(*t) > progress + 1e-9)
-                .unwrap_or(self.cue.end),
+                .unwrap_or(self.ends()),
             None => self.at(progress),
         };
         hidden_before(shown)
@@ -201,7 +224,7 @@ impl Clock<'_> {
                         frames.push((t, shown));
                     }
                 }
-                (self.cue.end, " calcMode=\"discrete\"")
+                (self.ends(), " calcMode=\"discrete\"")
             }
             None => {
                 for &progress in breaks {
@@ -302,6 +325,11 @@ impl Writer<'_> {
     /// A clip of four-cornered bands, each growing from one end while the entrance goes
     /// from `from` to `to`, one after another: a marker's sweeps, a scribble's passes.
     /// `bands` are whole, the first going out and the next coming back.
+    ///
+    /// They are **one path** and not a shape each. Chromium works out what several shapes
+    /// of a clip cover between them, and for some boxes gets it wrong: a stripe of the
+    /// colour is missing, and stays missing in the finished picture. One path is filled as
+    /// it is, and the bands, all wound the same way, add up.
     fn bands(
         &mut self,
         clock: &Clock<'_>,
@@ -310,30 +338,34 @@ impl Writer<'_> {
         (from, to): (f64, f64),
     ) -> String {
         #[allow(clippy::cast_precision_loss)]
-        let each = (to - from) / bands.len().max(1) as f64;
-        let mut body = String::new();
-        for (index, band) in bands.iter().enumerate() {
-            let band = band.map(|p| [p[0] + at[0], p[1] + at[1]]);
-            #[allow(clippy::cast_precision_loss)]
-            let begins = from + each * index as f64;
-            let so_far = |progress: f64| {
-                let part = ((progress - begins) / each).clamp(0.0, 1.0);
-                let [a, b, c, d] = band;
-                corners_of(&if index % 2 == 0 {
+        let begins = |index: usize| from + (to - from) * index as f64 / bands.len().max(1) as f64;
+        let so_far = |progress: f64| -> String {
+            let band = |(index, band): (usize, &[[f64; 2]; 4])| {
+                let (begins, ends) = (begins(index), begins(index + 1));
+                // One that is given no time is there or it is not.
+                let part = if progress >= ends {
+                    1.0
+                } else {
+                    ((progress - begins) / (ends - begins)).clamp(0.0, 1.0)
+                };
+                let [a, b, c, d] = band.map(|p| [p[0] + at[0], p[1] + at[1]]);
+                let corners = if index % 2 == 0 {
                     [a, lerp(a, b, part), lerp(d, c, part), d]
                 } else {
                     [lerp(b, a, part), b, c, lerp(c, d, part)]
-                })
+                };
+                path_through(&corners, true)
             };
-            let _ = write!(
-                body,
-                "<polygon points=\"{}\">{}</polygon>",
-                corners_of(&band),
-                clock.animate("points", &[begins, begins + each], so_far)
-            );
-        }
+            bands.iter().enumerate().map(band).collect()
+        };
+        let breaks: Vec<f64> = (0..=bands.len()).map(begins).collect();
         let id = self.id();
-        let _ = write!(self.defs, "<clipPath id=\"{id}\">{body}</clipPath>");
+        let _ = write!(
+            self.defs,
+            "<clipPath id=\"{id}\"><path d=\"{}\">{}</path></clipPath>",
+            so_far(to),
+            clock.animate("d", &breaks, so_far)
+        );
         id
     }
 
@@ -357,7 +389,10 @@ impl Writer<'_> {
         let (x, y) = (bounds.min_x, bounds.min_y);
         let (width, height) = (bounds.max_x - x, bounds.max_y - y);
         let cue = clock.cue;
-        let key = format!("{:?} {bounds:?} {} {}", cue.kind, cue.start, cue.end);
+        let key = format!(
+            "{:?} {:?} {bounds:?} {} {} {}",
+            cue.kind, cue.from, cue.start, cue.end, cue.lead
+        );
         if let Some(cover) = self.covers.get(&key) {
             return cover.clone();
         }
@@ -596,7 +631,15 @@ impl Writer<'_> {
         let coloured = crate::render::opts::is_path_a_loop(element)
             && !crate::scene::is_transparent(&element.background_color);
         let mask = clock.map_or(String::new(), |clock| {
-            let half = element.stroke_width * 0.75 + unit;
+            // Half its width and half as much again — and as far out as a corner of a
+            // stroke that carries its own width may go.
+            let cornered = element.pressed().is_some() && corners(points).contains(&true);
+            let widths = if cornered {
+                FURTHEST_CORNER / 2.0
+            } else {
+                0.75
+            };
+            let half = element.stroke_width * widths + unit;
             let to = if coloured { OUTLINE_SHARE } else { 1.0 };
             let body = marker(points, half, &clock.drawn_along(0.0, to));
             let bounds = points.iter().fold(
@@ -619,7 +662,7 @@ impl Writer<'_> {
     /// A picture, uncovered along its plan — or by a scribble across it — and what the
     /// plan missed coming up at the end (`reveal::uncover`).
     fn picture(&mut self, element: &DrawElement, clock: Option<Clock<'_>>) -> String {
-        let Some(url) = element.data_url.as_deref() else {
+        let Some(url) = picture_in(element) else {
             return String::new();
         };
         let (width, height) = (element.width.abs(), element.height.abs());
@@ -791,10 +834,10 @@ impl Writer<'_> {
         let leaves = cue.gone.map_or(String::new(), |gone| {
             format!(
                 "<set attributeName=\"visibility\" to=\"hidden\" begin=\"{}ms\" fill=\"freeze\"/>",
-                num(gone)
+                num(first_seen(gone, step))
             )
         });
-        format!("<g>{}{leaves}{out}</g>", hidden_before(cue.start))
+        format!("<g>{}{leaves}{out}</g>", hidden_before(clock.begins()))
     }
 }
 
@@ -998,9 +1041,24 @@ fn letters_of(line: &str) -> Vec<&str> {
         .collect()
 }
 
+/// What every id of a file begins with: a number made of all of its frame's id and of what
+/// it holds. Two scenes in one page keep apart, however alike their ids, and so does one
+/// scene written out twice with a change between — or in the dark and in the light.
+fn name_of(id: &str, elements: &[&DrawElement], cues: &[Cue], options: &ExportOptions) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    id.hash(&mut hasher);
+    for element in elements {
+        element.id.hash(&mut hasher);
+        (element.version, element.version_nonce).hash(&mut hasher);
+    }
+    format!("{cues:?} {options:?}").hash(&mut hasher);
+    format!("d{:016x}-", hasher.finish())
+}
+
 /// A scene to be written out: what is in the picture, and when each of it comes in.
 pub struct PlayedScene<'a> {
-    /// Its frame's id: what keeps its names apart from another's in the same page.
+    /// Its frame's id.
     pub id: &'a str,
     /// Bottom first.
     pub elements: Vec<&'a DrawElement>,
@@ -1017,6 +1075,12 @@ pub struct PlayedScene<'a> {
 /// (`reveal::scratch_boxes`). The paper and the colours are `options`' and the theme's, as
 /// every export's are; no scene is carried in it, whatever `options` says: it is a film of
 /// the drawing, and not the drawing. `measure` places the letters of a spaced text.
+///
+/// **What was made at depth is written as it is at 100%** (`DrawElement::scaled`), from the
+/// frame's own corner: as large as it was when it was drawn (`export::png` › `at_depth`),
+/// in the thousandths every length here is written in, and in numbers a browser draws with
+/// — it keeps seven digits, and a scene a millionth of a unit wide a thousand units from
+/// the origin is all in the tenth.
 pub fn scene_that_draws_itself<'a>(
     scene: &PlayedScene<'a>,
     everything: impl Iterator<Item = &'a DrawElement>,
@@ -1031,7 +1095,31 @@ pub fn scene_that_draws_itself<'a>(
         step,
         frame,
     } = scene;
-    let by_id: HashMap<&str, &DrawElement> = elements
+    let camera = frame.camera();
+    let depth = Some(frame.scale / options.scale)
+        .filter(|depth| depth.is_finite() && *depth > 0.0 && *depth != 1.0);
+    let at_100: Vec<DrawElement> = depth.map_or(Vec::new(), |depth| {
+        elements
+            .iter()
+            .map(|element| {
+                let mut here = (*element).clone();
+                here.x += camera.x;
+                here.y += camera.y;
+                // One with no scale is of scale 1, and is not once it is another size.
+                here.size_scale = Some(here.unit());
+                // Nor is a text that says no size of the ordinary one.
+                if here.text.is_some() {
+                    here.font_size = Some(crate::text::layout::font_size_of(&here));
+                }
+                here.scaled(depth)
+            })
+            .collect()
+    });
+    let drawn: Vec<&DrawElement> = match depth {
+        Some(_) => at_100.iter().collect(),
+        None => elements.clone(),
+    };
+    let by_id: HashMap<&str, &DrawElement> = drawn
         .iter()
         .map(|element| (element.id.as_str(), *element))
         .collect();
@@ -1052,22 +1140,27 @@ pub fn scene_that_draws_itself<'a>(
             )
         })
         .collect();
-    let boxes = scratch_boxes(everything, &covered);
+    let mut boxes = scratch_boxes(everything, &covered);
+    if let Some(depth) = depth {
+        for bounds in boxes.values_mut() {
+            *bounds = WorldBounds {
+                min_x: (bounds.min_x + camera.x) * depth,
+                min_y: (bounds.min_y + camera.y) * depth,
+                max_x: (bounds.max_x + camera.x) * depth,
+                max_y: (bounds.max_y + camera.y) * depth,
+            };
+        }
+    }
 
-    let prefix: String = name
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .take(8)
-        .collect();
     let mut writer = Writer {
         palette: ExportPalette::of(theme, options),
         measure,
         defs: String::new(),
-        prefix: format!("d{prefix}-"),
+        prefix: name_of(name, elements, cues, options),
         count: 0,
         covers: HashMap::new(),
     };
-    let body: String = elements
+    let body: String = drawn
         .iter()
         .map(|element| {
             let id = element.id.as_str();
@@ -1081,8 +1174,9 @@ pub fn scene_that_draws_itself<'a>(
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let (width, height) = (frame.width, frame.height);
-    let camera = frame.camera();
+    let by = depth.unwrap_or(1.0);
+    let (width, height) = (frame.width * by, frame.height * by);
+    let (x, y) = depth.map_or((camera.x, camera.y), |_| (0.0, 0.0));
     let paper = writer.palette.paper().map_or(String::new(), |fill| {
         format!("<rect width=\"{width}\" height=\"{height}\" fill=\"{fill}\"/>")
     });
@@ -1090,8 +1184,6 @@ pub fn scene_that_draws_itself<'a>(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">{source}{fonts}{paper}<g transform=\"translate({x} {y})\"><defs>{defs}</defs>{body}</g></svg>",
         source = super::roundtrip::svg_source_comment(),
         fonts = super::font_face::font_face_defs(elements),
-        x = camera.x,
-        y = camera.y,
         defs = writer.defs,
     )
 }

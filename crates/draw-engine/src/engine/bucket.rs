@@ -1,10 +1,12 @@
+use crate::camera::Point;
 use crate::engine::types::Notice;
 use crate::engine::DrawEngine;
 use crate::scene::is_transparent;
 use crate::scene::{
-    bump_version, compute_bucket_fill, create_element_default, is_restylable_fill, BucketFill,
-    BucketFillFailure, BucketFillOptions, DrawElement, DrawElementType, FillStyle, Geometry,
-    Placement, BUCKET_FILL_WIDE_GAP, BUCKET_FILL_WIDE_GAP_LIMIT, BUCKET_FILL_WIDE_GAP_ON_SCREEN,
+    bump_version, compute_bucket_fill, create_element_default, is_bucket_fill_compatible,
+    is_restylable_fill, polygon_includes_point, BucketFill, BucketFillFailure, BucketFillOptions,
+    DrawElement, DrawElementType, FillStyle, Geometry, Placement, BUCKET_FILL_WIDE_GAP,
+    BUCKET_FILL_WIDE_GAP_LIMIT, BUCKET_FILL_WIDE_GAP_ON_SCREEN,
 };
 
 impl DrawEngine {
@@ -32,7 +34,13 @@ impl DrawEngine {
             .filter(|e| !e.is_deleted)
             .collect();
         let refs: Vec<&DrawElement> = live.iter().collect();
-        let fill = compute_bucket_fill(point, &refs, &options)?;
+        let found = compute_bucket_fill(point, &refs, &options);
+        if !found.as_ref().is_ok_and(|fill| !fill.is_paper) {
+            if let Some(paint) = paint_still_whole(point, &live, &options) {
+                return self.recolour(paint);
+            }
+        }
+        let fill = found?;
 
         // The region is exactly some shape's own inside: colour that shape rather than
         // laying a separate polygon over it. See `colour_the_shape_itself`.
@@ -51,18 +59,7 @@ impl DrawEngine {
             .rev()
             .find(|e| is_restylable_fill(e, &fill.scene_points))
         {
-            if self.is_held(&existing.id) {
-                return Err(BucketFillFailure::Held);
-            }
-            let mut next = existing.clone();
-            let style = self.get_next_style();
-            next.background_color = fill_color(&style.background_color);
-            next.fill_style = paint_fill_style(style.fill_style);
-            let id = next.id.clone();
-            self.scene.put(bump_version(next, self.now_ms));
-            self.push_history();
-            self.request_draw();
-            return Ok(id);
+            return self.recolour(existing);
         }
 
         let element = self.fill_element(&fill);
@@ -91,6 +88,23 @@ impl DrawEngine {
         // the style panel offered nothing while the bucket was the active tool, so the
         // selection was the only thing that brought the colour swatches back — *after*
         // the first fill had already been painted in a colour nobody chose.
+        self.request_draw();
+        Ok(id)
+    }
+
+    /// Give paint that is already there the next style's colour, unless someone else in the
+    /// room holds it.
+    fn recolour(&mut self, paint: &DrawElement) -> Result<String, BucketFillFailure> {
+        if self.is_held(&paint.id) {
+            return Err(BucketFillFailure::Held);
+        }
+        let mut next = paint.clone();
+        let style = self.get_next_style();
+        next.background_color = fill_color(&style.background_color);
+        next.fill_style = paint_fill_style(style.fill_style);
+        let id = next.id.clone();
+        self.scene.put(bump_version(next, self.now_ms));
+        self.push_history();
         self.request_draw();
         Ok(id)
     }
@@ -326,6 +340,40 @@ impl DrawEngine {
         order.insert(target.min(order.len()), element);
         self.scene.set_order(order);
     }
+}
+
+/// The paint under the click, when nothing has parted it since it was laid.
+///
+/// Asked only when lines do not close a region here: they close none, or the click reads as
+/// the scene's own paper. The paint may have been laid zoomed out, where wider gaps are
+/// closed ([`DrawEngine::wide_gap`]), and at 100 % the same click then said the shape was
+/// open, or laid a second fill over the whole scene.
+///
+/// So the paint's own edge is taken for a wall. Undivided, the region under the click is
+/// then the paint itself, however it came to be closed; with a line drawn across it since,
+/// or a shape drawn over it, it is something smaller and the paint is left alone.
+///
+/// Our own, 2026-12-30: Excalidraw closes the same gaps at every zoom, so it never meets
+/// this (`packages/element/src/bucketFill.ts@1118751f:92-99`).
+fn paint_still_whole<'a>(
+    point: Point,
+    live: &'a [DrawElement],
+    options: &BucketFillOptions,
+) -> Option<&'a DrawElement> {
+    let index = live.iter().rposition(|e| {
+        is_bucket_fill_compatible(e)
+            && polygon_includes_point(point, &crate::selection::linear::world_points(e))
+    })?;
+    let paint = &live[index];
+    let mut outlined = paint.clone();
+    outlined.stroke_color = "#000000".into();
+    let refs: Vec<&DrawElement> = live
+        .iter()
+        .enumerate()
+        .map(|(i, e)| if i == index { &outlined } else { e })
+        .collect();
+    let region = compute_bucket_fill(point, &refs, options).ok()?;
+    is_restylable_fill(paint, &region.scene_points).then_some(paint)
 }
 
 /// The fill style a bucket actually paints with.

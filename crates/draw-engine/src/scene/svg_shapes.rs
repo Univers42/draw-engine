@@ -21,6 +21,8 @@
 //! Lengths are in **widths of the picture**, `0, 0` its top-left corner, unless they say
 //! otherwise: both ways the same size, so a distance is a distance.
 
+use std::cell::Cell;
+
 use serde::{Deserialize, Serialize};
 
 use super::bucket_fill::splice_hole_into_ring;
@@ -50,6 +52,48 @@ const MOST_DRAWN: usize = 1_500;
 const HIDES: f64 = 0.99;
 /// Weaker than this and nothing is there to see.
 const SHOWS: f64 = 0.02;
+
+// What one picture may cost. An SVG is a text somebody else wrote, and a few characters of
+// one can ask for a billion of anything: past any of these it is not read by its shapes,
+// and is a picture like any other.
+
+/// The most points a picture's shapes come to, its curves flattened.
+const MOST_POINTS: usize = 300_000;
+/// The most places a picture's shapes are looked at for what lies on them.
+const MOST_PLACES: usize = 1_000_000;
+/// The most edges gone past in asking what is inside what ([`Work`]): a second or so.
+const MOST_WORK: usize = 200_000_000;
+/// The most things a picture is made into: as many as a board holds.
+const MOST_PIECES: usize = 20_000;
+/// The furthest off a point may be, in widths: past it there is no telling where a line
+/// crosses the picture. A shape that goes there is not drawn so far.
+const FURTHEST: f64 = 1e12;
+/// This many times as long as it is wide, or the other way about, and it is no picture.
+const MOST_STRETCHED: f64 = 1e4;
+/// How deep in groups a shape is told to be. A board keeps half as many
+/// (`MAX_GROUP_DEPTH` in `packages/contract/src/limits.ts`), and drops those that say
+/// nothing.
+const DEEPEST_GROUP: usize = 64;
+
+/// What is left of what a picture may cost ([`MOST_WORK`]).
+struct Work(Cell<usize>);
+
+impl Work {
+    fn new() -> Self {
+        Self(Cell::new(MOST_WORK))
+    }
+
+    /// Takes `steps` of it: `false` once there are none left, and from then on.
+    fn spend(&self, steps: usize) -> bool {
+        self.0.set(self.0.get().saturating_sub(steps));
+        !self.over()
+    }
+
+    /// Whether it has cost too much. What was asked since then was not answered.
+    fn over(&self) -> bool {
+        self.0.get() == 0
+    }
+}
 
 /// An SVG's shapes as the browser has them, in document order.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -87,8 +131,9 @@ pub struct SvgShape {
     pub form: SvgForm,
     /// From the shape's own numbers to the picture's.
     pub matrix: Matrix,
-    /// Its colour as CSS writes one; none when it has no fill, and a gradient's stops,
-    /// which come to one flat colour.
+    /// Its colour as CSS writes one — in hexadecimal or as `rgb()`, which is what a browser
+    /// makes of every other way; none when it has no fill, and a gradient's stops, which
+    /// come to one flat colour.
     #[serde(default)]
     pub fill: Vec<String>,
     #[serde(default = "whole")]
@@ -137,7 +182,8 @@ impl Paint {
     fn of(colours: &[String], opacity: f64) -> Option<Self> {
         let mut sum = [0.0; 4];
         for colour in colours {
-            // A colour written a way this does not read is still a colour.
+            // A colour written a way this does not read is still a colour, for where a pen
+            // goes; what is made on the board is refused first (`SvgShapes::colours_read`).
             let (r, g, b, a) =
                 crate::export::palette::parse_css_color(colour).unwrap_or((0, 0, 0, 1.0));
             for (total, channel) in sum.iter_mut().zip([r, g, b]) {
@@ -217,17 +263,22 @@ struct Part {
     unread: bool,
 }
 
-/// How many times `ring` goes round `p`, clockwise as a page sees it counting up.
+/// How many times `ring` goes round `p`, clockwise as a page sees it counting up. One that
+/// does not end where it began is closed first, as a colour closes the path it fills.
 fn turns_round(ring: &[Pt], p: Pt) -> i32 {
     let mut turns = 0;
-    for pair in ring.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
+    let closing = ring.last().copied().zip(ring.first().copied());
+    let edges = ring.windows(2).map(|pair| (pair[0], pair[1]));
+    for (a, b) in edges.chain(closing) {
+        let down = a[1] <= p[1];
+        // Most edges are above it or below it, and are only gone past.
+        if down == (b[1] <= p[1]) {
+            continue;
+        }
         let side = (b[0] - a[0]) * (p[1] - a[1]) - (p[0] - a[0]) * (b[1] - a[1]);
-        if a[1] <= p[1] {
-            if b[1] > p[1] && side > 0.0 {
-                turns += 1;
-            }
-        } else if b[1] <= p[1] && side < 0.0 {
+        if down && side > 0.0 {
+            turns += 1;
+        } else if !down && side < 0.0 {
             turns -= 1;
         }
     }
@@ -239,9 +290,41 @@ impl Part {
         !self.unread && self.fill.is_some_and(|paint| paint.alpha >= HIDES)
     }
 
+    /// Its line, when that hides what is under it.
+    fn hiding_line(&self) -> Option<&Line> {
+        self.line
+            .as_ref()
+            .filter(|line| line.dashes.is_empty() && line.paint.alpha >= HIDES)
+    }
+
+    /// Whether its line cuts a line `width` wide of the colour `rgb` in two where it goes
+    /// over it. One no wider does not: the round ends of the two halves meet under it. And
+    /// of two of one colour nobody can say which is on top.
+    fn cuts(&self, width: f64, rgb: u32) -> bool {
+        self.hiding_line()
+            .is_some_and(|line| line.width > width && line.paint.rgb != rgb)
+    }
+
+    /// The box round it and the line round it.
+    fn bounds_with_line(&self) -> Bounds {
+        let half = self.line.as_ref().map_or(0.0, |line| line.width / 2.0);
+        Bounds {
+            min: self.bounds.min.map(|v| v - half),
+            max: self.bounds.max.map(|v| v + half),
+        }
+    }
+
+    /// How many points it has.
+    fn size(&self) -> usize {
+        self.runs.iter().map(|run| run.points.len()).sum()
+    }
+
     /// Whether its colour covers `p`.
-    fn colours(&self, p: Pt) -> bool {
-        if self.fill.is_none() || !self.bounds.holds(p) {
+    fn colours(&self, p: Pt, work: &Work) -> bool {
+        if !work.spend(1) || self.fill.is_none() || !self.bounds.holds(p) {
+            return false;
+        }
+        if !work.spend(self.size()) {
             return false;
         }
         let turns: i32 = self
@@ -256,38 +339,66 @@ impl Part {
         }
     }
 
-    /// Whether it covers `p`: with its colour, or with the unbroken line round it.
-    fn covers(&self, p: Pt) -> bool {
-        self.colours(p)
-            || self.line.as_ref().is_some_and(|line| {
+    /// Whether it hides what is at `p`: with its colour, or with the unbroken line round
+    /// it — which goes on past the ends of an open one where they are round, and where they
+    /// are flat does not.
+    fn covers(&self, p: Pt, work: &Work) -> bool {
+        (self.hides() && self.colours(p, work))
+            || self.hiding_line().is_some_and(|line| {
                 let half = line.width / 2.0;
-                line.dashes.is_empty()
-                    && line.paint.alpha >= HIDES
+                self.bounds_with_line().holds(p)
+                    && work.spend(self.size())
                     && self.runs.iter().any(|run| {
-                        run.points
-                            .windows(2)
-                            .any(|pair| from_line(p, pair[0], pair[1]) <= half)
+                        let last = run.points.len().saturating_sub(2);
+                        let cut = line.flat_ends && run.points.first() != run.points.last();
+                        run.points.windows(2).enumerate().any(|(at, pair)| {
+                            let (a, b) = (pair[0], pair[1]);
+                            // Beside its box is further off still, and sooner told.
+                            (0..2).all(|i| {
+                                a[i].min(b[i]) - half <= p[i] && p[i] <= a[i].max(b[i]) + half
+                            }) && from_line(p, a, b) <= half
+                                && !(cut && at == 0 && behind(p, a, b))
+                                && !(cut && at == last && behind(p, b, a))
+                        })
                     })
             })
     }
 
-    /// Whether anything of `over` lies on this one's colour.
-    fn lies_under(&self, over: &Self) -> bool {
-        self.fill.is_some()
-            && self.bounds.meets(&over.bounds)
-            && (over.looks().any(|p| self.colours(p)) || self.looks().any(|p| over.colours(p)))
+    /// Points all along what is seen of it, never further apart than [`LOOK_EVERY`] but on
+    /// a piece longer than [`MOST_LOOKS`] of that: round its colour where the picture cuts
+    /// it, so one larger than the picture is looked at too. `None` for more than `most`.
+    fn places(&self, height: f64, most: usize) -> Option<Vec<Pt>> {
+        let mut places = Vec::new();
+        for run in &self.runs {
+            let seen = if self.fill.is_some() && run.points.len() >= 3 {
+                vec![ring_in_picture(&run.points, height)]
+            } else {
+                line_in_picture(&run.points, height)
+            };
+            for stretch in seen {
+                places.extend(stretch.first());
+                if places.len() > most {
+                    return None;
+                }
+                for pair in stretch.windows(2) {
+                    places.extend(between(pair[0], pair[1]));
+                    if places.len() > most {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(places)
     }
+}
 
-    /// Points all along it, never further apart than [`LOOK_EVERY`].
-    fn looks(&self) -> impl Iterator<Item = Pt> + '_ {
-        self.runs.iter().flat_map(|run| {
-            run.points.first().copied().into_iter().chain(
-                run.points
-                    .windows(2)
-                    .flat_map(|pair| between(pair[0], pair[1])),
-            )
-        })
-    }
+/// Whether anything of `over`, seen at `on_it`, lies on the colour of `under`, seen at
+/// `places`.
+fn lies_on(under: &Part, places: &[Pt], over: &Part, on_it: &[Pt], work: &Work) -> bool {
+    under.fill.is_some()
+        && under.bounds.meets(&over.bounds)
+        && (on_it.iter().any(|&p| under.colours(p, work))
+            || places.iter().any(|&p| over.colours(p, work)))
 }
 
 fn apart(a: Pt, b: Pt) -> f64 {
@@ -310,9 +421,14 @@ fn from_line(p: Pt, a: Pt, b: Pt) -> f64 {
     apart(p, [a[0] + d[0] * t, a[1] + d[1] * t])
 }
 
+/// Whether `p` is behind `a` for one who stands there and looks at `b`.
+fn behind(p: Pt, a: Pt, b: Pt) -> bool {
+    (p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1]) < 0.0
+}
+
 /// The most places one straight piece is looked at: more than cross any picture a person
-/// would draw at [`LOOK_EVERY`]. A piece that runs a billion units past the picture's edge
-/// is looked at this often and no oftener.
+/// would draw at [`LOOK_EVERY`]. Only what is in the picture is looked at, and this is for
+/// one a great many times as high as it is wide.
 const MOST_LOOKS: f64 = 1024.0;
 
 /// The points from `a` to `b`, `b` the last of them and `a` not among them.
@@ -513,96 +629,116 @@ impl SvgShapes {
     /// The picture's width over its height, or `None` for a box that is not one.
     pub fn aspect(&self) -> Option<f64> {
         let [x, y, width, height] = self.frame;
-        ([x, y, width, height].iter().all(|v| v.is_finite()) && width > 0.0 && height > 0.0)
-            .then_some(width / height)
+        let aspect = width / height;
+        ([x, y, width, height].iter().all(|v| v.is_finite())
+            && width > 0.0
+            && height > 0.0
+            && (1.0 / MOST_STRETCHED..=MOST_STRETCHED).contains(&aspect))
+        .then_some(aspect)
     }
 
-    /// Every shape that can be seen, read into points.
-    fn parts(&self) -> Vec<Part> {
+    /// Whether every colour in it is one this reads: hexadecimal or `rgb()`. Any other is
+    /// known to be a colour, and not which.
+    pub fn colours_read(&self) -> bool {
+        self.shapes
+            .iter()
+            .flat_map(|shape| shape.fill.iter().chain(&shape.stroke))
+            .all(|colour| crate::export::palette::parse_css_color(colour).is_some())
+    }
+
+    /// Every shape that can be seen, read into points. `None` when they come to more than
+    /// [`MOST_POINTS`].
+    fn parts(&self) -> Option<Vec<Part>> {
         let Some(aspect) = self.aspect() else {
-            return Vec::new();
+            return Some(Vec::new());
         };
         let height = 1.0 / aspect;
         let [left, top, width, _] = self.frame;
-        self.shapes
-            .iter()
-            .filter(|shape| shape.matrix.iter().all(|v| v.is_finite()))
-            .filter_map(|shape| {
-                let subs: Vec<SubPath> = match &shape.form {
-                    SvgForm::Path { d } => svg_path::parse(d),
-                    &SvgForm::Rect {
-                        at: [x, y, w, h, rx, ry],
-                    } => svg_path::rect(x, y, w, h, rx, ry),
-                    &SvgForm::Ellipse {
-                        at: [cx, cy, rx, ry],
-                    } => svg_path::ellipse(cx, cy, rx, ry),
-                    SvgForm::Corners { at, closed } => svg_path::corners(at, *closed),
-                };
-                let m = shape.matrix;
-                // Straight to widths of the picture, so a curve is flattened in them.
-                let to_picture = [
-                    m[0] / width,
-                    m[1] / width,
-                    m[2] / width,
-                    m[3] / width,
-                    (m[4] - left) / width,
-                    (m[5] - top) / width,
-                ];
-                let grown = (to_picture[0] * to_picture[3] - to_picture[1] * to_picture[2])
-                    .abs()
-                    .sqrt();
-                let opacity = shape.opacity.clamp(0.0, 1.0);
-                let line_width = shape.stroke_width.max(0.0) * grown;
-                let line = Paint::of(&shape.stroke, shape.stroke_opacity * opacity)
-                    .filter(|_| line_width > 0.0)
-                    .map(|paint| Line {
-                        paint,
-                        width: line_width,
-                        dashes: pattern(&shape.dashes, grown),
-                        dash_from: shape.dash_from * grown,
-                        flat_ends: shape.flat_ends,
-                    });
-                let fill = if shape.unread {
-                    Some(Paint { rgb: 0, alpha: 1.0 })
-                } else {
-                    Paint::of(&shape.fill, shape.fill_opacity * opacity)
-                };
-                if fill.is_none() && line.is_none() {
-                    return None;
+        let mut room = MOST_POINTS;
+        let mut parts = Vec::new();
+        for shape in &self.shapes {
+            let subs: Vec<SubPath> = match &shape.form {
+                SvgForm::Path { d } => svg_path::parse_up_to(d, room)?,
+                &SvgForm::Rect {
+                    at: [x, y, w, h, rx, ry],
+                } => svg_path::rect(x, y, w, h, rx, ry),
+                &SvgForm::Ellipse {
+                    at: [cx, cy, rx, ry],
+                } => svg_path::ellipse(cx, cy, rx, ry),
+                SvgForm::Corners { at, .. } if at.len() / 2 > room => return None,
+                SvgForm::Corners { at, closed } => svg_path::corners(at, *closed),
+            };
+            let m = shape.matrix;
+            // Straight to widths of the picture, so a curve is flattened in them.
+            let to_picture = [
+                m[0] / width,
+                m[1] / width,
+                m[2] / width,
+                m[3] / width,
+                (m[4] - left) / width,
+                (m[5] - top) / width,
+            ];
+            let grown = (to_picture[0] * to_picture[3] - to_picture[1] * to_picture[2])
+                .abs()
+                .sqrt();
+            let opacity = shape.opacity.clamp(0.0, 1.0);
+            // No wider than the picture is across: it covers all of it as it is.
+            let line_width = (shape.stroke_width.max(0.0) * grown).min(1.0 + height);
+            let line = Paint::of(&shape.stroke, shape.stroke_opacity * opacity)
+                .filter(|_| line_width > 0.0 && grown.is_finite())
+                .map(|paint| Line {
+                    paint,
+                    width: line_width,
+                    dashes: pattern(&shape.dashes, grown),
+                    dash_from: shape.dash_from * grown,
+                    flat_ends: shape.flat_ends,
+                });
+            let fill = if shape.unread {
+                Some(Paint { rgb: 0, alpha: 1.0 })
+            } else {
+                Paint::of(&shape.fill, shape.fill_opacity * opacity)
+            };
+            if fill.is_none() && line.is_none() {
+                continue;
+            }
+            let mut runs: Vec<Run> = Vec::with_capacity(subs.len());
+            for sub in &subs {
+                let points = sub.points_up_to(&to_picture, FLAT, room)?;
+                room -= points.len();
+                // Said this way round, what is not a number is too far as well.
+                if points.as_flattened().iter().all(|v| v.abs() <= FURTHEST) {
+                    // One that ends where it began is as closed as one that says so.
+                    let closed = points.len() >= 4 && points.first() == points.last();
+                    runs.push(Run { points, closed });
                 }
-                let runs: Vec<Run> = subs
-                    .iter()
-                    .map(|sub| {
-                        let points = sub.points(&to_picture, FLAT);
-                        // One that ends where it began is as closed as one that says so.
-                        let closed = points.len() >= 4 && points.first() == points.last();
-                        Run { points, closed }
-                    })
-                    .filter(|run| !run.points.is_empty())
-                    .collect();
-                let bounds = Bounds::of(runs.iter().flat_map(|run| &run.points));
-                let picture = Bounds {
-                    min: [0.0, 0.0],
-                    max: [1.0, height],
-                };
-                (!runs.is_empty() && bounds.meets(&picture)).then_some(Part {
-                    runs,
-                    bounds,
-                    fill,
-                    even_odd: shape.even_odd,
-                    line,
-                    groups: shape.groups.clone(),
-                    unread: shape.unread,
-                })
-            })
-            .collect()
+            }
+            let bounds = Bounds::of(runs.iter().flat_map(|run| &run.points));
+            let picture = Bounds {
+                min: [0.0, 0.0],
+                max: [1.0, height],
+            };
+            if runs.is_empty() || !bounds.meets(&picture) {
+                continue;
+            }
+            parts.push(Part {
+                runs,
+                bounds,
+                fill,
+                even_odd: shape.even_odd,
+                line,
+                groups: shape.groups.iter().copied().take(DEEPEST_GROUP).collect(),
+                unread: shape.unread,
+            });
+        }
+        Some(parts)
     }
 
     /// The way a pen draws the picture along its own shapes, or `None` when that is no way
     /// to draw it: nothing in it can be seen, there is far too much of it
-    /// ([`MOST_DRAWN`]), or it is **line art written as outlines** ([`outlines_of_lines`])
-    /// — each line of the drawing a thin filled shape, both edges of which a pen would go
-    /// along. Such a picture is read as pixels are, for the middle of its lines.
+    /// ([`MOST_DRAWN`], [`MOST_POINTS`], [`MOST_WORK`]), or it is **line art written as
+    /// outlines** ([`outlines_of_lines`]) — each line of the drawing a thin filled shape,
+    /// both edges of which a pen would go along. Such a picture is read as pixels are, for
+    /// the middle of its lines.
     ///
     /// In document order: each shape's line — or the edge of one that has only a colour —
     /// and then its colour. Two things depart from that, both because what is uncovered is
@@ -616,18 +752,37 @@ impl SvgShapes {
     pub fn lines(&self) -> Option<TraceLines> {
         let aspect = self.aspect()?;
         let height = 1.0 / aspect;
-        let parts = self.parts();
+        let parts = self.parts()?;
+        let work = Work::new();
         let count: usize = parts.iter().map(|part| part.runs.len()).sum();
-        if parts.is_empty() || count > MOST_DRAWN || outlines_of_lines(&parts) {
+        if parts.is_empty() || count > MOST_DRAWN || outlines_of_lines(&parts, &work) {
             return None;
+        }
+        let mut room = MOST_PLACES;
+        let mut places: Vec<Vec<Pt>> = Vec::with_capacity(parts.len());
+        for part in &parts {
+            let seen = part.places(height, room)?;
+            room -= seen.len();
+            places.push(seen);
         }
 
         // The shape each colour is laid in after: the last that has to be drawn before it.
         let mut after: Vec<usize> = (0..parts.len()).collect();
         for under in (0..parts.len()).rev() {
             for over in (under + 1..parts.len()).rev() {
-                if after[over] > after[under] && parts[under].lies_under(&parts[over]) {
+                if after[over] > after[under]
+                    && lies_on(
+                        &parts[under],
+                        &places[under],
+                        &parts[over],
+                        &places[over],
+                        &work,
+                    )
+                {
                     after[under] = after[over];
+                }
+                if work.over() {
+                    return None;
                 }
             }
         }
@@ -639,16 +794,6 @@ impl SvgShapes {
         let fraction = |p: Pt| [p[0], p[1] * aspect];
         let mut drawn = false;
         for (index, part) in parts.iter().enumerate() {
-            let hiding: Vec<&Part> = parts[index + 1..]
-                .iter()
-                .filter(|over| over.hides() && over.bounds.meets(&part.bounds))
-                .collect();
-            // The edge of a colour that ends where the picture does is no edge of anything.
-            let on_the_edge = |p: Pt| {
-                part.line.is_none()
-                    && (p[0].min(1.0 - p[0]) < AT_THE_EDGE || p[1].min(height - p[1]) < AT_THE_EDGE)
-            };
-            let seen = |p: Pt| !on_the_edge(p) && !hiding.iter().any(|over| over.covers(p));
             let half = part
                 .line
                 .as_ref()
@@ -659,6 +804,17 @@ impl SvgShapes {
                 .map(|line| line.paint)
                 .or(part.fill)
                 .map_or(0, |paint| paint.rgb);
+            let hiding: Vec<&Part> = parts[index + 1..]
+                .iter()
+                .filter(|over| over.hides() || over.cuts(2.0 * half, rgb))
+                .filter(|over| over.bounds_with_line().meets(&part.bounds))
+                .collect();
+            // The edge of a colour that ends where the picture does is no edge of anything.
+            let on_the_edge = |p: Pt| {
+                part.line.is_none()
+                    && (p[0].min(1.0 - p[0]) < AT_THE_EDGE || p[1].min(height - p[1]) < AT_THE_EDGE)
+            };
+            let seen = |p: Pt| !on_the_edge(p) && !hiding.iter().any(|over| over.covers(p, &work));
             let mut strokes = 0;
             // What is no path has no edge to go along: it is only laid in.
             for run in part.runs.iter().filter(|_| !part.unread) {
@@ -686,12 +842,15 @@ impl SvgShapes {
                 let Some(paint) = parts[under].fill else {
                     continue;
                 };
-                for ring in filled_rings(&parts[under], height) {
+                for ring in filled_rings(&parts[under], height, &work) {
                     areas += 1;
                     lines.area_colours.push(paint.rgb);
                     lines.area_lengths.push(length_of(&ring));
                     lines.areas.extend(ring.into_iter().flat_map(fraction));
                 }
+            }
+            if work.over() {
+                return None;
             }
             drawn |= strokes + areas > 0;
             lines.objects.extend([strokes, areas]);
@@ -704,19 +863,29 @@ impl SvgShapes {
     /// A shape's colour is one closed outline for each separate part of it, its holes cut
     /// in. A plain line round a shape with one outline goes with it — one thing to a
     /// person, and one to change — and every other line is one of its own over it. What is
-    /// no path is not here.
+    /// no path is not here. None of them when there are more than a board holds.
     pub fn pieces(&self) -> Vec<OwnPiece> {
+        self.pieces_up_to(MOST_PIECES).unwrap_or_default()
+    }
+
+    /// [`Self::pieces`], or `None` when there are more than `most` of them, or it would
+    /// take too long to say ([`MOST_POINTS`], [`MOST_WORK`]).
+    pub fn pieces_up_to(&self, most: usize) -> Option<Vec<OwnPiece>> {
         let Some(aspect) = self.aspect() else {
-            return Vec::new();
+            return Some(Vec::new());
         };
+        let work = Work::new();
         let height = 1.0 / aspect;
         let placed = |points: Vec<Pt>| -> Vec<Pt> {
             points.into_iter().map(|p| [p[0], p[1] * aspect]).collect()
         };
         let mut pieces = Vec::new();
-        for (index, part) in self.parts().iter().enumerate() {
+        for (index, part) in self.parts()?.iter().enumerate() {
             if part.unread {
                 continue;
+            }
+            if work.over() || pieces.len() > most {
+                return None;
             }
             let mut put = |form: OwnForm, alpha: f64| {
                 pieces.push(OwnPiece {
@@ -725,7 +894,9 @@ impl SvgShapes {
                     groups: part.groups.clone(),
                 });
             };
-            let rings = part.fill.map_or(Vec::new(), |_| filled_rings(part, height));
+            let rings = part
+                .fill
+                .map_or(Vec::new(), |_| filled_rings(part, height, &work));
             // The line goes with the colour when they are round the same one outline, as
             // strong as each other, and nothing of either was cut off.
             let inside = part.bounds.min[0] >= 0.0
@@ -765,9 +936,13 @@ impl SvgShapes {
             for run in &part.runs {
                 // Cut into its dashes along the whole of it, and then to the picture: a
                 // line that begins outside is as far into its pattern where it comes in.
-                for dash in dashed(&run.points, line) {
+                if !work.spend(line.dashes.len()) || pieces.len() > most {
+                    return None;
+                }
+                for dash in dashed(&run.points, line, height, &work) {
                     for stretch in line_in_picture(&dash, height) {
-                        let whole = run.closed && stretch.len() == run.points.len();
+                        // All of a closed line has no ends.
+                        let whole = run.closed && stretch == run.points;
                         let points = if line.flat_ends && !whole {
                             shortened(&stretch, line.width / 2.0)
                         } else {
@@ -789,38 +964,36 @@ impl SvgShapes {
                 }
             }
         }
-        pieces
+        (!work.over() && pieces.len() <= most).then_some(pieces)
+    }
+
+    /// What [`Self::pieces`] comes to and a picture of it, for the dialog. `None` when
+    /// there is too much of it to be put on any board, or a colour in it that is not read.
+    pub fn say(&self) -> Option<(OwnStats, String)> {
+        self.aspect().filter(|_| self.colours_read())?;
+        let pieces = self.pieces_up_to(MOST_PIECES)?;
+        Some((stats_of(&pieces), self.preview_of(&pieces)))
     }
 
     /// What [`Self::pieces`] comes to, for the dialog.
     pub fn stats(&self) -> OwnStats {
-        self.pieces()
-            .iter()
-            .fold(OwnStats::default(), |mut stats, piece| {
-                match &piece.form {
-                    OwnForm::Area { ring, .. } => {
-                        stats.areas += 1;
-                        stats.points += ring.len();
-                    }
-                    OwnForm::Stroke { points, .. } => {
-                        stats.lines += 1;
-                        stats.points += points.len();
-                    }
-                }
-                stats
-            })
+        stats_of(&self.pieces())
     }
 
     /// A picture of [`Self::pieces`], for the dialog: what would be put on the board, with
     /// what is lost of the original already lost.
     pub fn preview(&self) -> String {
+        self.preview_of(&self.pieces())
+    }
+
+    fn preview_of(&self, pieces: &[OwnPiece]) -> String {
         use std::fmt::Write;
         let aspect = self.aspect().unwrap_or(1.0);
         let mut svg = format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1000\" height=\"{0:.1}\" viewBox=\"0 0 1000 {0:.1}\" stroke-linecap=\"round\" stroke-linejoin=\"round\">",
             1000.0 / aspect
         );
-        for piece in self.pieces() {
+        for piece in pieces {
             let points = match &piece.form {
                 OwnForm::Area { ring, .. } => ring,
                 OwnForm::Stroke { points, .. } => points,
@@ -861,6 +1034,22 @@ impl SvgShapes {
     }
 }
 
+fn stats_of(pieces: &[OwnPiece]) -> OwnStats {
+    pieces.iter().fold(OwnStats::default(), |mut stats, piece| {
+        match &piece.form {
+            OwnForm::Area { ring, .. } => {
+                stats.areas += 1;
+                stats.points += ring.len();
+            }
+            OwnForm::Stroke { points, .. } => {
+                stats.lines += 1;
+                stats.points += points.len();
+            }
+        }
+        stats
+    })
+}
+
 fn length_of(points: &[Pt]) -> u32 {
     u32::try_from(points.len()).unwrap_or(u32::MAX)
 }
@@ -871,7 +1060,7 @@ fn length_of(points: &[Pt]) -> u32 {
 /// ponytail: a guess from two numbers a sub-path — how wide it is on average (twice what
 /// it encloses over its edge) and how far from a disc. A page of thin separate bars (a bar
 /// chart, a barcode) reads as line art too, and is drawn along the middle of each bar.
-fn outlines_of_lines(parts: &[Part]) -> bool {
+fn outlines_of_lines(parts: &[Part], work: &Work) -> bool {
     let (mut thin, mut all) = (0.0, 0.0);
     for part in parts.iter().filter(|part| !part.unread) {
         if part.line.is_some() {
@@ -885,7 +1074,7 @@ fn outlines_of_lines(parts: &[Part]) -> bool {
             .map(|pair| apart(pair[0], pair[1]))
             .sum();
         let height = part.bounds.max[1].max(0.0) + 1.0;
-        let area: f64 = filled_rings(part, height)
+        let area: f64 = filled_rings(part, height, work)
             .iter()
             .map(|ring| enclosed(ring).abs() / 2.0)
             .sum();
@@ -926,7 +1115,9 @@ fn spread_along(points: &[Pt], count: usize) -> Vec<Pt> {
 /// ponytail: sub-paths that cross each other are taken as standing apart or one inside the
 /// other, whichever most of their points say. Right for letters, rings and icons; a
 /// self-crossing star filled even-odd keeps its middle.
-fn filled_rings(part: &Part, height: f64) -> Vec<Vec<Pt>> {
+///
+/// None of them once there is no `work` left: whoever asked looks at that, and says so.
+fn filled_rings(part: &Part, height: f64, work: &Work) -> Vec<Vec<Pt>> {
     let rings: Vec<Vec<Pt>> = part
         .runs
         .iter()
@@ -942,10 +1133,18 @@ fn filled_rings(part: &Part, height: f64) -> Vec<Vec<Pt>> {
     // Asked all along its length and not at its corners: two bars that cross at their ends
     // have most of their corners in each other and next to nothing else.
     let looks: Vec<Vec<Pt>> = rings.iter().map(|ring| spread_along(ring, 32)).collect();
+    let boxes: Vec<Bounds> = rings.iter().map(|ring| Bounds::of(ring.iter())).collect();
     let held_by = |inner: usize, outer: usize| {
+        if !work.spend(1) || !boxes[outer].meets(&boxes[inner]) {
+            return false;
+        }
         let held = looks[inner]
             .iter()
-            .filter(|&&p| turns_round(&rings[outer], p) != 0)
+            .filter(|&&p| {
+                boxes[outer].holds(p)
+                    && work.spend(rings[outer].len())
+                    && turns_round(&rings[outer], p) != 0
+            })
             .count();
         2 * held > looks[inner].len()
     };
@@ -955,6 +1154,9 @@ fn filled_rings(part: &Part, height: f64) -> Vec<Vec<Pt>> {
         let way = |ring: &[Pt]| if enclosed(ring) < 0.0 { -1 } else { 1 };
         let (mut turns, mut depth) = (0, 0);
         for (other, outer) in rings.iter().enumerate() {
+            if work.over() {
+                return Vec::new();
+            }
             // Of two that lie on each other, the first holds the second.
             let holds = other != index
                 && held_by(index, other)
@@ -1005,7 +1207,7 @@ fn filled_rings(part: &Part, height: f64) -> Vec<Vec<Pt>> {
             }
             for hole in holes {
                 let hole = open(ring_in_picture(&rings[hole], height));
-                if hole.len() >= 3 {
+                if hole.len() >= 3 && work.spend(ring.len().saturating_mul(hole.len())) {
                     ring = splice_hole_into_ring(&ring, &hole);
                 }
             }
@@ -1028,62 +1230,124 @@ fn pattern(dashes: &[f64], grown: f64) -> Vec<f64> {
         dashes.extend(dashes.clone());
     }
     let gaps: f64 = dashes.iter().skip(1).step_by(2).sum();
-    if gaps <= 0.0 || dashes.iter().sum::<f64>() < FINEST {
+    // Said this way round, what is not a number is no pattern either.
+    let sound = (FINEST..FURTHEST).contains(&dashes.iter().sum::<f64>());
+    if gaps <= 0.0 || !sound {
         return Vec::new();
     }
     dashes
 }
 
-/// The most dashes one line is cut into. One that asks for more — a line that runs a
-/// billion units past the picture's edge does — is taken as whole: what it would come to is
-/// more than a board holds, and counting it out would stop the page.
-const MOST_DASHES: f64 = 20_000.0;
+/// The most dashes one line is cut into. One that asks for more is taken as whole: what it
+/// would come to is more than a board holds.
+const MOST_DASHES: usize = 20_000;
+/// What cutting one dash costs, in edges gone past ([`Work`]).
+const A_DASH: usize = 4;
+
+/// Which part of the straight run from `a` to `b` is within `margin` of the picture, as
+/// shares of it. `None` when none of it is.
+fn in_sight(a: Pt, b: Pt, height: f64, margin: f64) -> Option<(f64, f64)> {
+    let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
+    for (i, far) in [(0, 1.0), (1, height)] {
+        let (lo, hi) = (-margin, far + margin);
+        let d = b[i] - a[i];
+        if d == 0.0 {
+            if a[i] < lo || a[i] > hi {
+                return None;
+            }
+            continue;
+        }
+        let (t0, t1) = ((lo - a[i]) / d, (hi - a[i]) / d);
+        enter = enter.max(t0.min(t1));
+        leave = leave.min(t0.max(t1));
+    }
+    (enter < leave).then_some((enter, leave))
+}
 
 /// `points` cut into `line`'s dashes — or as they are, for one that is not broken, or that
 /// is broken into too many ([`MOST_DASHES`]). A dash of no length is a dot, and is there
 /// only for a line with round ends.
-fn dashed(points: &[Pt], line: &Line) -> Vec<Vec<Pt>> {
+///
+/// Only those within a whole pattern of the picture: of a line that comes from a billion
+/// units off, the rest is counted past and not cut, so that where it comes in it is as far
+/// into its pattern as it would be.
+///
+/// Every dash is `work`, those too that come to nothing in the end, and so is finding the
+/// place in the pattern again; none of them once there is none left: whoever asked looks at that, and says so.
+fn dashed(points: &[Pt], line: &Line, height: f64, work: &Work) -> Vec<Vec<Pt>> {
     let whole: f64 = line.dashes.iter().sum();
-    let long: f64 = points.windows(2).map(|pair| apart(pair[0], pair[1])).sum();
-    #[allow(clippy::cast_precision_loss)]
-    let count = long / whole * line.dashes.len() as f64;
-    // A length that is not a number is too many as well.
-    if line.dashes.is_empty() || count.is_nan() || count > MOST_DASHES {
+    let Some(&first) = points.first().filter(|_| !line.dashes.is_empty()) else {
         return vec![points.to_vec()];
-    }
-    let mut into = line.dash_from.rem_euclid(whole);
-    let mut index = 0;
-    while into >= line.dashes[index] && index + 1 < line.dashes.len() {
-        into -= line.dashes[index];
-        index += 1;
-    }
-    let mut left = line.dashes[index] - into;
+    };
+    // Which dash or gap `into` the pattern is in, and how much of it is left.
+    let placed = |mut into: f64| {
+        let mut index = 0;
+        while into >= line.dashes[index] && index + 1 < line.dashes.len() {
+            into -= line.dashes[index];
+            index += 1;
+        }
+        (index, line.dashes[index] - into)
+    };
+    let painted = |index: usize| index % 2 == 0;
     let mut out: Vec<Vec<Pt>> = Vec::new();
-    let mut dash: Vec<Pt> = if index % 2 == 0 {
-        vec![points[0]]
+    // How far into the pattern each straight run of it begins.
+    let mut begins = line.dash_from.rem_euclid(whole);
+    if begins == 0.0 && line.dashes[0] == 0.0 {
+        out.push(vec![first, first]);
+    }
+    let (mut index, mut left) = placed(begins);
+    let mut dash: Vec<Pt> = if painted(index) {
+        vec![first]
     } else {
         Vec::new()
     };
+    // Whether what went before was out of sight, so that `index` and `left` are not known.
+    let mut lost = false;
     for pair in points.windows(2) {
         let (a, b) = (pair[0], pair[1]);
         let length = apart(a, b);
-        let mut gone = 0.0;
-        while length - gone > left {
+        let Some((enter, leave)) = in_sight(a, b, height, whole) else {
+            out.extend(Some(std::mem::take(&mut dash)).filter(|dash| dash.len() >= 2));
+            begins = (begins + length) % whole;
+            lost = true;
+            continue;
+        };
+        let mut gone = enter * length;
+        if lost || enter > 0.0 {
+            out.extend(Some(std::mem::take(&mut dash)).filter(|dash| dash.len() >= 2));
+            (index, left) = placed((begins + gone) % whole);
+            if !work.spend(index) {
+                return Vec::new();
+            }
+            if painted(index) {
+                dash.push(toward(a, b, enter));
+            }
+        }
+        let ends = if leave < 1.0 { leave * length } else { length };
+        while ends - gone > left {
             gone += left;
             let at = toward(a, b, gone / length);
-            if index % 2 == 0 {
+            if painted(index) {
                 dash.push(at);
                 out.push(std::mem::take(&mut dash));
+                if !work.spend(A_DASH) {
+                    return Vec::new();
+                }
+                if out.len() > MOST_DASHES {
+                    return vec![points.to_vec()];
+                }
             } else {
                 dash = vec![at];
             }
             index = (index + 1) % line.dashes.len();
             left = line.dashes[index];
         }
-        left -= length - gone;
-        if index % 2 == 0 {
-            dash.push(b);
+        left -= ends - gone;
+        if painted(index) {
+            dash.push(if leave < 1.0 { toward(a, b, leave) } else { b });
         }
+        lost = leave < 1.0;
+        begins = (begins + length) % whole;
     }
     let dot = |dash: &[Pt]| dash.windows(2).all(|pair| apart(pair[0], pair[1]) < 1e-9);
     // One that would begin where the line ends is not begun.

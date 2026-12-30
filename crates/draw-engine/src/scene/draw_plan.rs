@@ -253,15 +253,28 @@ fn perpendicular(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     ((p[0] - a[0]) * dy - (p[1] - a[1]) * dx).abs() / length
 }
 
-/// Ramer, Douglas and Peucker's simplification of an open run: its two ends kept.
+/// How many points of a line are simplified together: more than a pen's line has.
+const STRETCH: usize = 1024;
+
+/// Ramer, Douglas and Peucker's simplification of an open run: its two ends kept, and
+/// where each [`STRETCH`] of it ends.
 fn simplified(points: &[[f64; 2]], tolerance: f64) -> Vec<[f64; 2]> {
     if points.len() < 3 {
         return points.to_vec();
     }
+    let last = points.len() - 1;
     let mut keep = vec![false; points.len()];
     keep[0] = true;
-    keep[points.len() - 1] = true;
-    let mut spans = vec![(0, points.len() - 1)];
+    keep[last] = true;
+    // A stretch at a time: a line can be written of which every point is asked about for
+    // each one kept.
+    let mut spans: Vec<(usize, usize)> = (0..last)
+        .step_by(STRETCH)
+        .map(|from| (from, (from + STRETCH).min(last)))
+        .collect();
+    for &(from, _) in &spans {
+        keep[from] = true;
+    }
     while let Some((from, to)) = spans.pop() {
         let (mut worst, mut index) = (0.0, from);
         for middle in from + 1..to {
@@ -542,10 +555,11 @@ fn packed(aspect: f64, scribble: bool, objects: &[PlanObject]) -> String {
     format!("{PREFIX}{}", crate::export::base64::encode(&bytes))
 }
 
-/// `objects`, each colour area that others lie wholly inside of moved to after the last of
-/// them. What is uncovered is the finished picture: an SVG's sky, sorted to the front as
-/// the leftmost thing there is, would show the whole landscape in one go. The plan's own
-/// order has it so already (`scene/svg_shapes.rs` › `SvgShapes::lines`).
+/// `objects`, each colour area that others lie wholly inside of — up to its very edge, as
+/// a line that begins where the picture does — moved to after the last of them. What is
+/// uncovered is the finished picture: an SVG's sky, sorted to the front as the leftmost
+/// thing there is, would show the whole landscape in one go. The plan's own order has it
+/// so already (`scene/svg_shapes.rs` › `SvgShapes::lines`).
 fn behind_what_lies_on_them(mut objects: Vec<PlanObject>) -> Vec<PlanObject> {
     let bounds = |points: &[[f64; 2]]| {
         points.iter().fold(
@@ -571,7 +585,7 @@ fn behind_what_lies_on_them(mut objects: Vec<PlanObject>) -> Vec<PlanObject> {
             let (l, t, r, b) = bounds(&ring);
             let last = (index + 1..boxes.len()).rev().find(|&later| {
                 let (x0, y0, x1, y1) = boxes[later];
-                l < x0 && t < y0 && x1 < r && y1 < b
+                l <= x0 && t <= y0 && x1 <= r && y1 <= b
             });
             match last {
                 Some(last) => waiting.push((last, ring)),

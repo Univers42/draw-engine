@@ -54,14 +54,24 @@ impl SubPath {
     /// the point it began on. Repeats are dropped, so a sub-path with no length is one
     /// point.
     pub fn points(&self, matrix: &Matrix, tolerance: f64) -> Vec<Pt> {
+        self.points_up_to(matrix, tolerance, usize::MAX)
+            .unwrap_or_default()
+    }
+
+    /// [`Self::points`], or `None` once they come to more than `most`: a curve is as many
+    /// as [`MOST_STEPS`], and a short text can hold a great many curves.
+    pub fn points_up_to(&self, matrix: &Matrix, tolerance: f64, most: usize) -> Option<Vec<Pt>> {
         let mut at = through(matrix, self.from);
         let mut points = vec![at];
-        let mut push = |point: Pt| {
-            if points.last() != Some(&point) {
-                points.push(point);
-            }
-        };
         for piece in &self.pieces {
+            if points.len() > most {
+                return None;
+            }
+            let mut push = |point: Pt| {
+                if points.last() != Some(&point) {
+                    points.push(point);
+                }
+            };
             match *piece {
                 Piece::Line(to) => {
                     at = through(matrix, to);
@@ -95,7 +105,7 @@ impl SubPath {
                 points.push(first);
             }
         }
-        points
+        (points.len() <= most).then_some(points)
     }
 }
 
@@ -285,6 +295,11 @@ impl Reader<'_> {
 /// The sub-paths of a path's `d`. Empty for one that says nothing, and what stands before
 /// the fault for one that goes wrong.
 pub fn parse(d: &str) -> Vec<SubPath> {
+    parse_up_to(d, usize::MAX).unwrap_or_default()
+}
+
+/// [`parse`], or `None` for one of more than `most` steps of the pen.
+pub fn parse_up_to(d: &str, most: usize) -> Option<Vec<SubPath>> {
     let mut read = Reader {
         text: d.as_bytes(),
         at: 0,
@@ -295,6 +310,7 @@ pub fn parse(d: &str) -> Vec<SubPath> {
     let mut pen: Pt = [0.0, 0.0];
     let mut cubic: Option<Pt> = None;
     let mut quadratic: Option<Pt> = None;
+    let mut steps = 0;
     while let Some(command) = read.command() {
         let relative = command.is_ascii_lowercase();
         let kind = command.to_ascii_uppercase();
@@ -312,6 +328,10 @@ pub fn parse(d: &str) -> Vec<SubPath> {
         }
         let mut first = true;
         while first || read.more() {
+            steps += 1;
+            if steps > most {
+                return None;
+            }
             let Some(()) = step(
                 &mut read,
                 &mut paths,
@@ -322,13 +342,13 @@ pub fn parse(d: &str) -> Vec<SubPath> {
                 first,
             ) else {
                 paths.retain(|path| !path.pieces.is_empty() || path.closed);
-                return paths;
+                return Some(paths);
             };
             first = false;
         }
     }
     paths.retain(|path| !path.pieces.is_empty() || path.closed);
-    paths
+    Some(paths)
 }
 
 /// One command's worth of numbers, drawn. `None` when they are not all there.

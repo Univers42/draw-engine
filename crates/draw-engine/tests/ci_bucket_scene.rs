@@ -319,14 +319,17 @@ fn the_bare_paper_of_a_light_scene_is_filled_round_what_is_on_it() {
 }
 
 /// A shape that is not a frame, too full to count whole: the region near the click is
-/// found with the shape's own outline as a wall.
+/// found with the shape's own outline as a wall. A card of colour with no line of its own,
+/// whose sides are walls only because the click is inside it: a visible line is a wall anyway.
 #[test]
-fn a_region_against_the_side_of_a_full_rectangle_fills() {
+fn a_region_against_the_side_of_a_full_card_fills() {
     let mut board = scene(FULL, [0.0; 4], false);
-    let mut sheet = box_at(0.0, 0.0, SCENE.0, SCENE.1);
-    sheet.id = "sheet".into();
-    sheet.stroke_color = "#1e1e1e".into();
-    board.insert(0, sheet);
+    let mut card = box_at(0.0, 0.0, SCENE.0, SCENE.1);
+    card.id = "card".into();
+    card.stroke_color = "transparent".into();
+    card.background_color = "#ffec99".into();
+    card.fill_style = FillStyle::Solid;
+    board.insert(0, card);
     // A shed against the bottom side: two walls and a roof, and the side is its floor.
     let mut shed = stroke(&[
         (900.0, 1080.0),
@@ -514,6 +517,36 @@ fn a_closed_gap_is_said_once_and_recolouring_it_is_not_news() {
         before + 1,
         "the same paint, recoloured"
     );
+}
+
+/// Up to 6 units a gap is bridged without a word, whichever pass bridged it. The strokes are
+/// a slow hand's, so it is the wide pass that closes this one.
+#[test]
+fn closing_a_gap_too_small_to_see_is_not_news() {
+    for (gap, told) in [(5.0, None), (9.0, Some(Notice::FillClosedAGap))] {
+        let mut engine = engine_with_scene(pond_sampled([0.0, gap, 0.0, 0.0], 96));
+        assert_eq!(
+            click(&mut engine, POND.0, POND.1),
+            told,
+            "a gap of {gap} units"
+        );
+        assert_eq!(engine.get_scene().len(), 5, "it is filled");
+    }
+}
+
+/// A scene so dense that no box wide enough to trust the wider look fits under the cap. The
+/// same shape closed fills here, so what stops the fill is its gap, and she is told that.
+#[test]
+fn a_shape_left_open_says_so_however_dense_the_scene_round_it() {
+    for gap in [40.0, 46.0] {
+        let got = fill_at(&thicket([0.0, gap, 0.0, 0.0]), POND.0, POND.1);
+        assert_eq!(
+            got.as_ref().err(),
+            Some(&BucketFillFailure::Leaking),
+            "a gap of {gap}: {}",
+            told(&got)
+        );
+    }
 }
 
 #[test]

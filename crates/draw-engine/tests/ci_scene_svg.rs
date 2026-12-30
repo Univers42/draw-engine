@@ -104,7 +104,9 @@ impl Moving {
             return None;
         }
         let numbers = |text: &str| -> Vec<f64> {
-            text.split([' ', ','])
+            // A path's letters say what is done with its numbers, which never changes here.
+            text.split([' ', ',', 'M', 'L', 'Z'])
+                .filter(|n| !n.is_empty())
                 .map(|n| n.parse().expect("a number"))
                 .collect()
         };
@@ -209,27 +211,61 @@ fn a_colour_is_brushed_in_by_the_player_s_own_sweeps() {
     box_.background_color = "#ffd8a8".into();
     let elements = vec![frame(), box_];
     let cues = cues(&elements);
-    let bands = moving(&file(elements), "points");
-    assert_eq!(bands.len(), BRUSH_SWEEPS);
+    let sweeps = moving(&file(elements), "d");
+    assert_eq!(sweeps.len(), 1, "all its sweeps are one shape");
     for t in [0.0, 200.0, 260.0, 300.0, 401.0, 449.0] {
         let laid = laying_in(progress(&cues, "a", t), true);
         let wanted = brush_sweeps(200.0, 100.0, laid);
-        for (index, band) in bands.iter().enumerate() {
-            let now = band.at(t);
+        let Some(now) = sweeps[0].at(t) else { continue };
+        assert_eq!(now.len(), 8 * BRUSH_SWEEPS);
+        for (index, now) in now.chunks(8).enumerate() {
             let Some(whole) = wanted.get(index) else {
                 // Not begun: no width at all, and so nothing inside it.
-                let now = now.expect("still to come");
                 let area = (now[2] - now[0]).hypot(now[3] - now[1]);
                 assert!(area < 0.01, "sweep {index} at {t}: {now:?}");
                 continue;
             };
-            let Some(now) = now else { continue };
             for (a, b) in now.iter().zip(whole.as_flattened()) {
                 assert!(
                     (a - b).abs() < 0.05,
                     "sweep {index} at {t}: {now:?} {whole:?}"
                 );
             }
+        }
+    }
+}
+
+/// What a colour and a scratched thing are uncovered through is **one** shape, every band
+/// of it wound the same way. Chromium puts a clip of several shapes together itself and
+/// leaves some of them out: four white stripes across a drawing, for good. Bands wound
+/// against each other would take out what they share.
+#[test]
+fn a_clip_is_one_shape_and_all_of_it_adds_up() {
+    let mut brushed = told("a", box_at(0.0, 0.0, 110.0, 255.0), EnterKind::Draw);
+    brushed.background_color = "#f3a158".into();
+    let scratched = told("b", box_at(200.0, 0.0, 274.0, 49.0), EnterKind::Scratch);
+    let svg = file(vec![frame(), brushed, scratched]);
+    let clips: Vec<&str> = svg
+        .split("<clipPath")
+        .skip(1)
+        .map(|rest| rest.split("</clipPath>").next().expect("closed"))
+        .collect();
+    assert_eq!(clips.len(), 2);
+    for clip in clips {
+        assert_eq!(clip.matches("<path").count(), 1, "{clip}");
+        assert_eq!(clip.matches("<polygon").count(), 0, "{clip}");
+        let path = clip.split('<').find(|tag| tag.starts_with("path")).unwrap();
+        for band in attribute(path, "d").unwrap().split_terminator('Z') {
+            let p: Vec<f64> = band
+                .split([' ', 'M', 'L'])
+                .filter(|n| !n.is_empty())
+                .map(|n| n.parse().unwrap())
+                .collect();
+            assert_eq!(p.len(), 8, "four corners: {band}");
+            let turned: f64 = (0..4)
+                .map(|i| p[2 * i] * p[(2 * i + 3) % 8] - p[(2 * i + 2) % 8] * p[2 * i + 1])
+                .sum();
+            assert!(turned > 1.0, "{band} is wound the other way: {turned}");
         }
     }
 }
@@ -428,6 +464,7 @@ fn what_fades_pops_and_travels_is_where_the_player_has_it() {
             } else {
                 near * 8.0
             };
+            assert_eq!(now.len(), wanted.len(), "{kind:?}: every way it moves");
             for (a, b) in now.iter().zip(&wanted) {
                 assert!(
                     (a - b).abs() < far,

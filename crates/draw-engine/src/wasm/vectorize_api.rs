@@ -25,15 +25,13 @@ fn outcome<T: serde::Serialize>(key: &str, result: Result<T, VectorizeRefusal>) 
 }
 
 /// What an SVG's own shapes come to on the board, for the dialog: `{"lines":…,"areas":…,
-/// "points":…}` and a picture of them, or `undefined` for what is not an `SvgShapes`.
+/// "points":…}` and a picture of them, or `undefined` for what is not an `SvgShapes`, has a
+/// colour in it that is not written as one is, or holds more than any board could.
 #[wasm_bindgen(js_name = svgShapesSay)]
 pub fn svg_shapes_say(shapes_json: &str) -> Option<Vec<String>> {
     let shapes: SvgShapes = serde_json::from_str(shapes_json).ok()?;
-    shapes.aspect()?;
-    Some(vec![
-        serde_json::to_string(&shapes.stats()).ok()?,
-        shapes.preview(),
-    ])
+    let (stats, preview) = shapes.say()?;
+    Some(vec![serde_json::to_string(&stats).ok()?, preview])
 }
 
 #[wasm_bindgen(js_class = DrawEngine)]

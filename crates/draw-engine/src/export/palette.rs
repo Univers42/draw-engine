@@ -15,6 +15,7 @@
 //! resolved — the SVG writer and the canvas painter both go through it, so a second
 //! definition of "the dark colour of this stroke" cannot appear without this file changing.
 
+use super::svg::{escape_xml, not_in_xml};
 use std::borrow::Cow;
 
 use crate::render::arrowheads::{arrowhead_fill_color, FillRole};
@@ -56,9 +57,22 @@ pub struct ExportPalette<'a> {
 /// one that closes its attribute would put a script in a drawing somebody only exported.
 /// Every colour of every SVG comes through here, so none has to be escaped where it is
 /// written; a colour that is one has none of these in it and is not copied.
+///
+/// One that is an address — `url(…)`, or a word with a `\` in it, which may spell that — is
+/// no colour at all: some readers would send for it, and tell whoever wrote the board that
+/// the file was opened. Asked of the word without the characters a file cannot hold, which
+/// is the word that would be left in it.
 fn written(color: Cow<'_, str>) -> Cow<'_, str> {
-    if color.contains(['&', '<', '>', '"', '\'']) {
-        Cow::Owned(super::svg::escape_xml(&color).replace('\'', "&#39;"))
+    let color = if color.contains(not_in_xml) {
+        Cow::Owned(color.replace(not_in_xml, ""))
+    } else {
+        color
+    };
+    if color.contains('\\') || color.to_ascii_lowercase().contains("url(") {
+        Cow::Borrowed("none")
+    } else if color.contains(|c: char| matches!(c, '&' | '<' | '>' | '"' | '\'') || c.is_control())
+    {
+        Cow::Owned(escape_xml(&color).replace('\'', "&#39;"))
     } else {
         color
     }

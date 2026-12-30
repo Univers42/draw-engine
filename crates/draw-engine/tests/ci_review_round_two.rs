@@ -633,6 +633,35 @@ fn the_bucket_leaves_what_someone_else_holds_as_it_is() {
     assert_eq!(engine.bucket_fill_at(200.0, 150.0), Ok(fill));
 }
 
+/// Paint that its lines close only zoomed out is recoloured at full size by another way in
+/// (`engine/bucket.rs` › `paint_still_whole`), which asks the same.
+#[test]
+fn the_bucket_leaves_paint_someone_else_holds_where_its_lines_do_not_close() {
+    let mut engine = engine_with_scene(vec![
+        line("top", (0.0, 0.0), (360.0, 0.0)),
+        line("right", (400.0, 0.0), (400.0, 400.0)),
+        line("bottom", (400.0, 400.0), (0.0, 400.0)),
+        line("left", (0.0, 400.0), (0.0, 0.0)),
+    ]);
+    let click = |engine: &mut DrawEngine| {
+        let at = world_to_screen(engine.camera, 200.0, 200.0);
+        engine.bucket_fill_at(at.x, at.y)
+    };
+    engine.camera.scale = 0.12;
+    let fill = click(&mut engine).expect("closed zoomed out");
+    engine.camera.scale = 1.0;
+    engine.set_next_style(DrawElementStylePatch {
+        background_color: Some("#ffc9c9".into()),
+        ..DrawElementStylePatch::default()
+    });
+    let before = element(&engine, &fill);
+    engine.set_peers(ana_holds(&[&fill]));
+    assert_eq!(click(&mut engine), Err(BucketFillFailure::Held));
+    assert_eq!(element(&engine, &fill), before);
+    engine.set_peers(Vec::new());
+    assert_eq!(click(&mut engine), Ok(fill));
+}
+
 #[test]
 fn a_label_someone_else_is_typing_in_is_not_written_over() {
     let mut shape = named(box_at(100.0, 100.0, 200.0, 100.0), "box");
