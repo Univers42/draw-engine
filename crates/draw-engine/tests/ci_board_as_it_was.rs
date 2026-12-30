@@ -2,7 +2,7 @@
 //! played byte for byte as before there was such a thing (`engine/underlay.rs`).
 //!
 //! `fixtures/board-as-it-was.json` holds one of each kind of thing, a picture made faint and
-//! locked by hand among them, and `*.svg` what the engine of 2026-12-29 (`c2eb9df`) wrote of
+//! locked by hand among them, and `*.svg` what the engine of 2026-12-30 (`47daf3d`) wrote of
 //! it: the SVG, and the SVG that draws its scene, which is the timeline too.
 //! `UPDATE_FIXTURES=1` writes them again — from an engine whose answer is the right one.
 

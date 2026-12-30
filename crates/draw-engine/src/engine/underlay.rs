@@ -302,7 +302,7 @@ impl DrawEngine {
             default_element_style(),
             self.now_ms,
         );
-        picture.data_url = Some(data_url.to_owned());
+        picture.data_url = Some(data_url.into());
         picture.roughness = 0.0;
         picture.background_color = "transparent".into();
         picture.roundness = None;
