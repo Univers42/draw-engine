@@ -340,7 +340,8 @@ impl Part {
     }
 
     /// Whether it hides what is at `p`: with its colour, or with the unbroken line round
-    /// it.
+    /// it — which goes on past the ends of an open one where they are round, and where they
+    /// are flat does not.
     fn covers(&self, p: Pt, work: &Work) -> bool {
         (self.hides() && self.colours(p, work))
             || self.hiding_line().is_some_and(|line| {
@@ -348,12 +349,16 @@ impl Part {
                 self.bounds_with_line().holds(p)
                     && work.spend(self.size())
                     && self.runs.iter().any(|run| {
-                        run.points.windows(2).any(|pair| {
+                        let last = run.points.len().saturating_sub(2);
+                        let cut = line.flat_ends && run.points.first() != run.points.last();
+                        run.points.windows(2).enumerate().any(|(at, pair)| {
                             let (a, b) = (pair[0], pair[1]);
                             // Beside its box is further off still, and sooner told.
                             (0..2).all(|i| {
                                 a[i].min(b[i]) - half <= p[i] && p[i] <= a[i].max(b[i]) + half
                             }) && from_line(p, a, b) <= half
+                                && !(cut && at == 0 && behind(p, a, b))
+                                && !(cut && at == last && behind(p, b, a))
                         })
                     })
             })
@@ -372,6 +377,9 @@ impl Part {
             };
             for stretch in seen {
                 places.extend(stretch.first());
+                if places.len() > most {
+                    return None;
+                }
                 for pair in stretch.windows(2) {
                     places.extend(between(pair[0], pair[1]));
                     if places.len() > most {
@@ -411,6 +419,11 @@ fn from_line(p: Pt, a: Pt, b: Pt) -> f64 {
         0.0
     };
     apart(p, [a[0] + d[0] * t, a[1] + d[1] * t])
+}
+
+/// Whether `p` is behind `a` for one who stands there and looks at `b`.
+fn behind(p: Pt, a: Pt, b: Pt) -> bool {
+    (p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1]) < 0.0
 }
 
 /// The most places one straight piece is looked at: more than cross any picture a person
@@ -1194,7 +1207,7 @@ fn filled_rings(part: &Part, height: f64, work: &Work) -> Vec<Vec<Pt>> {
             }
             for hole in holes {
                 let hole = open(ring_in_picture(&rings[hole], height));
-                if hole.len() >= 3 && work.spend(ring.len() * hole.len()) {
+                if hole.len() >= 3 && work.spend(ring.len().saturating_mul(hole.len())) {
                     ring = splice_hole_into_ring(&ring, &hole);
                 }
             }
@@ -1259,8 +1272,8 @@ fn in_sight(a: Pt, b: Pt, height: f64, margin: f64) -> Option<(f64, f64)> {
 /// units off, the rest is counted past and not cut, so that where it comes in it is as far
 /// into its pattern as it would be.
 ///
-/// Every dash is `work`, those too that come to nothing in the end; none of them once there
-/// is none left: whoever asked looks at that, and says so.
+/// Every dash is `work`, those too that come to nothing in the end, and so is finding the
+/// place in the pattern again; none of them once there is none left: whoever asked looks at that, and says so.
 fn dashed(points: &[Pt], line: &Line, height: f64, work: &Work) -> Vec<Vec<Pt>> {
     let whole: f64 = line.dashes.iter().sum();
     let Some(&first) = points.first().filter(|_| !line.dashes.is_empty()) else {
@@ -1303,6 +1316,9 @@ fn dashed(points: &[Pt], line: &Line, height: f64, work: &Work) -> Vec<Vec<Pt>> 
         if lost || enter > 0.0 {
             out.extend(Some(std::mem::take(&mut dash)).filter(|dash| dash.len() >= 2));
             (index, left) = placed((begins + gone) % whole);
+            if !work.spend(index) {
+                return Vec::new();
+            }
             if painted(index) {
                 dash.push(toward(a, b, enter));
             }

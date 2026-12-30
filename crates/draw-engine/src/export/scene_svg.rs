@@ -1093,6 +1093,10 @@ pub fn scene_that_draws_itself<'a>(
                 here.y += camera.y;
                 // One with no scale is of scale 1, and is not once it is another size.
                 here.size_scale = Some(here.unit());
+                // Nor is a text that says no size of the ordinary one.
+                if here.text.is_some() {
+                    here.font_size = Some(crate::text::layout::font_size_of(&here));
+                }
                 here.scaled(depth)
             })
             .collect()

@@ -187,6 +187,20 @@ fn a_line_under_a_wider_one_is_not_drawn_through_it() {
 }
 
 /// Finding 46: A colour fills the path it is given as if it were closed.
+/// A line that is cut off flat ends where it ends: it hides nothing past that, as the round
+/// end of another does.
+#[test]
+fn a_wide_line_hides_nothing_past_its_flat_end() {
+    let under = lined("M10 50H190", 2.0, BLACK);
+    let wide = |flat_ends: bool| SvgShape {
+        flat_ends,
+        ..lined("M100 60V90", 40.0, RED)
+    };
+    let pieces = |flat_ends: bool| drawn(vec![under.clone(), wide(flat_ends)])[0].0.len();
+    assert_eq!(pieces(true), 1, "its flat end stops short of the line");
+    assert_eq!(pieces(false), 2, "its round end goes over it");
+}
+
 #[test]
 fn a_filled_path_that_is_not_closed_hides_what_it_colours_and_no_more() {
     for corner in ["M20 20L80 20L80 80", "M20 20L80 20L80 80Z"] {
@@ -492,6 +506,47 @@ fn a_line_begun_again_and_again_is_not_cut_into_a_billion_dashes() {
 
 /// Numbers no picture has: they are left out, and nothing that is not a number, or is
 /// wider than the picture, comes of them.
+/// The pattern is gone through again wherever a line comes back into sight, which costs as
+/// much as the pattern is long: a long one, begun again a hundred thousand times.
+#[test]
+fn a_long_pattern_gone_through_again_and_again_is_given_up() {
+    let mut dashes = vec![0.0; 99_999];
+    dashes.push(1.0);
+    let mut d = String::from("M-1.0000000001 0.5");
+    for i in 0..60_000 {
+        d.push_str(if i % 2 == 0 {
+            "L-0.9999999999 0.5"
+        } else {
+            "L-1.0000000001 0.5"
+        });
+    }
+    d.push_str("L0.5 0.5");
+    let own = SvgShapes {
+        frame: [0.0, 0.0, 1.0, 1.0],
+        shapes: vec![SvgShape {
+            dashes,
+            dash_from: 0.5,
+            ..lined(&d, 0.1, BLACK)
+        }],
+    };
+    let asked = move || own.pieces_up_to(20_000).is_some();
+    assert!(!within(15, "a long pattern", asked), "given up");
+}
+
+/// The places looked at are counted as each is added, the one of a line that is a single
+/// point too: it was the one more that made what is left less than nothing.
+#[test]
+fn a_dot_after_the_last_place_that_may_be_looked_at_is_refused() {
+    let own = SvgShapes {
+        frame: [0.0, 0.0, 100.0, 1000.0],
+        shapes: vec![
+            lined(&"M50 0V599".repeat(1000), 1.0, BLACK),
+            lined("M50 50Z", 1.0, RED),
+        ],
+    };
+    asked_everything("a dot too many", own);
+}
+
 #[test]
 fn a_transform_of_ten_to_the_three_hundred_comes_to_nothing_that_is_not_a_number() {
     let mut huge = lined("M0 0H10V1e300", 2.0, BLACK);
@@ -715,6 +770,20 @@ fn ordinary_things_in_a_scene_drawn_far_out_keep_their_own_look() {
     assert!(unsaid.contains("stroke-dasharray=\"0."), "{unsaid}");
 }
 
+/// A text that says no size is of the ordinary one, and is not once it is another size.
+#[test]
+fn a_text_of_no_size_in_a_scene_drawn_far_out_is_written_at_the_ordinary_one() {
+    let film = |size: Option<f64>| {
+        let mut far = frame();
+        far.size_scale = Some(20.0);
+        let mut text = told("t", text_at(20.0, 20.0, 80.0, 25.0), EnterKind::Draw);
+        text.text = Some("abc".into());
+        text.font_size = size;
+        unnamed(&film_of(vec![far, text], FRAME))
+    };
+    assert!(film(None) == film(Some(20.0)), "of no size, and of 20");
+}
+
 /// The value a number is animated to at `t`: of the first `<animate>` of `name` in `svg`.
 fn animated(svg: &str, name: &str, index: usize, t: f64) -> Option<f64> {
     let tag = svg
@@ -916,6 +985,10 @@ fn no_string_of_a_board_can_write_into_an_svg_or_break_it() {
             (bad, bad),
             ("url(//evil.example/a.svg#b)", "u\\72l(#c)"),
             ("URL(//evil.example/a.svg#b)", "red\u{1}"),
+            (
+                "u\u{1}rl(//evil.example/a.svg#b)",
+                "ur\u{ffff}l(//evil.example)",
+            ),
         ] {
             let id = format!("{index}{ink}{bad}");
             let mut element = told(&id, box_at(10.0, 10.0, 80.0, 50.0), EnterKind::Draw);

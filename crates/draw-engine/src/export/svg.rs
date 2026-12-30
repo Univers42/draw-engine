@@ -45,7 +45,7 @@ fn image_transform(
 }
 
 /// Whether `c` is one XML 1.0 has no place for (<https://www.w3.org/TR/xml/#charsets>).
-fn not_in_xml(c: char) -> bool {
+pub(super) fn not_in_xml(c: char) -> bool {
     matches!(c, '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
 }
 
