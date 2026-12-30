@@ -765,3 +765,46 @@ fn a_sentence_is_cut_to_what_a_text_may_hold_and_never_inside_a_character() {
         Some(MAX_NOTE_UNITS)
     );
 }
+
+#[test]
+fn a_sentence_cut_short_right_after_a_space_still_finds_its_caption() {
+    let mut engine = engine_with_measure(Vec::new());
+    let long = format!("{} b", "a".repeat(MAX_NOTE_UNITS - 1));
+    let made = engine.add_scenes(
+        SceneShape::Landscape,
+        &[ScriptLine {
+            note: long,
+            words: 2,
+            name: None,
+        }],
+    );
+    assert!(engine.set_scene_note(&made[0], "Plus court.", 2));
+    let caption = children(&engine, &made[0]).remove(0);
+    assert!(
+        caption.original_text.as_deref() == Some("Plus court."),
+        "the caption says the old sentence still"
+    );
+}
+
+#[test]
+fn a_caption_taller_than_its_scene_shrinks_onto_the_foot_it_stood_on() {
+    let mut engine = engine_with_measure(Vec::new());
+    let made = engine.add_scenes(
+        SceneShape::Landscape,
+        &[ScriptLine {
+            note: ["ligne"; 30].join("\n"),
+            words: 30,
+            name: None,
+        }],
+    );
+    let frame = get(&engine, &made[0]);
+    let before = children(&engine, &made[0]).remove(0);
+    assert!(
+        before.y + before.height / 2.0 < frame.y + frame.height / 2.0,
+        "its middle is in the upper half, though it stands at the foot"
+    );
+    assert!(engine.set_scene_note(&made[0], "Une ligne.", 2));
+    let after = get(&engine, &before.id);
+    assert_close(after.y + after.height, before.y + before.height);
+    assert!(after.y > frame.y, "above the picture, at {}", after.y);
+}

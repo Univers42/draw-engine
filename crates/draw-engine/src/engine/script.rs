@@ -17,9 +17,9 @@ use crate::scene::{
 };
 use crate::text::layout;
 
-/// A sentence as it is kept: trimmed, and no longer than a text may be.
+/// A sentence as it is kept: no longer than a text may be, and trimmed, also where it is cut.
 fn kept(note: &str) -> &str {
-    within_units(note.trim(), MAX_NOTE_UNITS)
+    within_units(note.trim(), MAX_NOTE_UNITS).trim_end()
 }
 
 impl DrawEngine {
@@ -134,8 +134,9 @@ impl DrawEngine {
     }
 
     /// The caption of `frame` that still says `note`, word for word, saying `next` in its
-    /// place: wrapped to the width it has, and standing on the same line where it is in the
-    /// scene's lower half, so a longer sentence does not run off the foot of the picture.
+    /// place: wrapped to the width it has, and standing on the same line where it is nearer
+    /// the scene's foot than its top, so a longer sentence does not run off the foot of the
+    /// picture, nor a shorter one stay above it where the old was taller than the scene.
     ///
     /// One she has reworded on the board says something else, and is hers: none is found.
     /// Nor is one she has locked, or that someone else is holding.
@@ -149,13 +150,15 @@ impl DrawEngine {
                     .original_text
                     .as_deref()
                     .or(element.text.as_deref())
-                    .is_some_and(|said| said.trim() == note)
+                    .is_some_and(|said| said.trim() == note.trim())
         })?;
         if self.untouchable(caption) {
             return None;
         }
         let mut reworded = self.with_text(caption, next).text;
-        let low = caption.y + caption.height / 2.0 > frame.y + frame.height / 2.0;
+        let from_top = (caption.y - frame.y).abs();
+        let from_foot = (frame.y + frame.height - caption.y - caption.height).abs();
+        let low = from_foot < from_top;
         if low && caption.angle == 0.0 {
             reworded.y = caption.y + caption.height - reworded.height;
         }

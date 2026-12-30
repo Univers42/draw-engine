@@ -133,6 +133,25 @@ fn many_shapes() -> impl Iterator<Item = (f64, f64)> {
 }
 
 #[test]
+fn a_film_is_never_wider_than_asked_though_the_limit_is_odd_or_broken() {
+    for most in [481.0, 481.5, 480.0, 3.9, 2.0] {
+        for scene in [(1.0, 1.0), (16.0, 9.0), (9.0, 16.0)] {
+            let made = film_size(&[scene], FilmShape::Scenes, 1080.0, Some(most)).expect("a film");
+            assert!(
+                f64::from(made.width) <= most,
+                "{scene:?} held to {most} is {} wide",
+                made.width
+            );
+        }
+    }
+    // No even picture is that narrow.
+    assert_eq!(
+        film_size(&[(1.0, 1.0)], FilmShape::Scenes, 1080.0, Some(1.9)),
+        None
+    );
+}
+
+#[test]
 fn a_film_of_one_scene_has_no_line_of_paper_beside_it_whatever_the_scenes_shape() {
     let mut lined = Vec::new();
     for (width, height) in many_shapes() {
