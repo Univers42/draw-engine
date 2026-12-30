@@ -357,6 +357,8 @@ pub struct DrawEngine {
     /// How hard the pointer is pressing, as of the event about to be reported: the
     /// platform's `PointerEvent.pressure`. See `set_pointer_pressure`.
     pointer_pressure: f64,
+    /// What [`Self::pointer_pressure`] was when the stroke being drawn was begun.
+    pressed_at: f64,
     /// Ctrl/Cmd, as of the last press or move: while held, an arrow end binds to nothing,
     /// as in Excalidraw (`App.tsx@1118751f:5754-5762`). See `set_ctrl_held`.
     ctrl_held: bool,
@@ -508,6 +510,7 @@ impl DrawEngine {
             onion_skin: false,
             alt_held: false,
             pointer_pressure: pointer::NO_PRESSURE,
+            pressed_at: pointer::NO_PRESSURE,
             ctrl_held: false,
             history: SnapshotHistory::new(stamp::HistoryEntry::default(), |entry| entry.seq, 200),
             history_seq: 0,

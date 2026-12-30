@@ -345,6 +345,38 @@ mod the_way_a_pen_goes {
         assert_eq!(drawn[0].1.len(), 1);
     }
 
+    /// A shape that stands against the picture's side and does not run on past it is a shape
+    /// with a side there: an icon fills its box, and its bottom is as much a line of it as
+    /// its roof.
+    #[test]
+    fn a_shape_that_only_touches_the_picture_s_edge_is_gone_all_the_way_round() {
+        // A house that stands on the bottom of its box and reaches the top and both sides.
+        let house = "M100 0L200 50H170V100H30V50H0Z";
+        let own = picture_of(vec![filled(house, RED)]);
+        let drawn = objects(&own.lines().expect("a drawing"));
+        let strokes = &drawn[0].0;
+        assert_eq!(strokes.len(), 1, "one line, all the way round");
+        let gone: f64 = strokes[0]
+            .0
+            .windows(2)
+            .map(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]))
+            .sum();
+        // Two slopes, four short level sides, two walls and the ground.
+        let round = 2.0 * 100.0_f64.hypot(50.0) + 2.0 * 30.0 + 2.0 * 50.0 + 140.0;
+        assert!((gone - round).abs() < 0.5, "{gone} of {round}");
+    }
+
+    /// A design program rounds each step of a path, and its bottom comes out a tenth of a
+    /// unit below the box: that much of it is on the edge and not past it.
+    #[test]
+    fn a_hair_past_the_picture_s_edge_is_on_it() {
+        let own = picture_of(vec![filled("M40 20H160V100.1H40Z", RED)]);
+        let drawn = objects(&own.lines().expect("a drawing"));
+        assert_eq!(drawn[0].0.len(), 1, "one line, the ground with the rest");
+        let line = &drawn[0].0[0].0;
+        assert_eq!(line.first(), line.last(), "all the way round");
+    }
+
     #[test]
     fn what_sticks_out_of_the_picture_is_cut_off_at_its_edge() {
         let own = picture_of(vec![
@@ -531,6 +563,43 @@ mod as_things_on_the_board {
         assert_eq!(places[places.len() - 1], [280.0, 90.0]);
     }
 
+    /// A line drawn up or to the left goes past its first point on the other side: it is
+    /// kept by the corner of its box, as one drawn by hand is, and a click anywhere along
+    /// it picks it up.
+    #[test]
+    fn a_line_is_picked_up_wherever_it_is_drawn() {
+        for d in ["M10 20C40 0 60 40 90 20", "M90 45L50 5L10 30", "M80 40H20"] {
+            let made = on_board(vec![lined(d, 3.0)]);
+            let line = &made[0];
+            let [min_x, min_y, ..] = points_bounds(line.points.as_deref().unwrap());
+            assert_eq!([min_x, min_y], [0.0, 0.0], "{d}: from its box's corner");
+            for [x, y] in places(line) {
+                assert!(hit_test_element(line, x, y, 1.0), "{d}: at {x}, {y}");
+            }
+        }
+    }
+
+    /// One kept by its first point, as boards made before that have them, is picked up
+    /// where it is too.
+    #[test]
+    fn a_line_kept_by_its_first_point_is_picked_up_where_it_is() {
+        let mut line = on_board(vec![lined("M90 45L50 5L10 30", 3.0)]).remove(0);
+        let first = line.points.as_deref().unwrap()[0];
+        let there = places(&line);
+        line.x += first[0];
+        line.y += first[1];
+        for p in line.points.as_mut().unwrap() {
+            *p = [p[0] - first[0], p[1] - first[1]];
+        }
+        for [x, y] in there {
+            assert!(hit_test_element(&line, x, y, 1.0), "at {x}, {y}");
+        }
+        assert!(
+            !hit_test_element(&line, line.x + line.width / 2.0, line.y + 20.0, 1.0),
+            "and not where it is not"
+        );
+    }
+
     /// The board's pen has round ends only: a line whose ends are flat stops half its
     /// width short, so that its ink ends where the picture's does.
     #[test]
@@ -632,6 +701,72 @@ mod as_things_on_the_board {
         assert!(made[1..].iter().all(|dash| dash.group_ids[0] == *own));
         assert_eq!(made[1].group_ids.len(), 2);
         assert_eq!(made[0].group_ids.len(), 1);
+    }
+
+    /// How a gauge and a ruler draw their marks: one wide line, broken into slivers.
+    #[test]
+    fn a_dash_shorter_than_its_line_is_wide_is_a_bar_across_it() {
+        for (dashes, long, count) in [
+            (vec![3.0, 12.0], 3.0, 4),
+            (vec![2.0, 2.0], 2.0, 15),
+            (vec![14.0, 6.0], 14.0, 3),
+        ] {
+            let made = on_board(vec![SvgShape {
+                dashes: dashes.clone(),
+                flat_ends: true,
+                ..lined("M20 40H80", 20.0)
+            }]);
+            assert_eq!(made.len(), count, "{dashes:?}");
+            // Two units of the board to one of the picture's: as long as the dash one way,
+            // and as wide as the line the other, its round ends in it.
+            let bar = &made[0];
+            assert_close(bar.stroke_width, 2.0 * long);
+            let places = places(bar);
+            let (top, bottom) = (places[0], places[places.len() - 1]);
+            assert_close(top[0], 100.0 + 2.0 * (20.0 + long / 2.0));
+            assert_close(bottom[0], top[0]);
+            assert_close((bottom[1] - top[1]).abs() + bar.stroke_width, 40.0);
+            assert_close((bottom[1] + top[1]) / 2.0, 130.0);
+        }
+        // A line with nothing broken about it, and shorter than it is wide.
+        let made = on_board(vec![SvgShape {
+            flat_ends: true,
+            ..lined("M40 40H44", 20.0)
+        }]);
+        assert_eq!(made.len(), 1);
+        assert_close(made[0].stroke_width, 8.0);
+    }
+
+    /// `pathLength` says how long the path is to be taken to be, and its dashes are said in
+    /// that.
+    #[test]
+    fn dashes_are_as_long_as_the_path_says_it_is() {
+        let made = on_board(vec![SvgShape {
+            dashes: vec![1.0, 1.0],
+            dash_from: 0.5,
+            path_length: 10.0,
+            ..lined("M20 40H80", 2.0)
+        }]);
+        let dashes: Vec<(f64, f64)> = made
+            .iter()
+            .map(|dash| {
+                let places = places(dash);
+                (places[0][0], places[places.len() - 1][0])
+            })
+            .collect();
+        // Sixty units taken as ten: six to one, and twice that on the board.
+        assert_eq!(dashes.len(), 6, "{dashes:?}");
+        for (dash, want) in dashes.iter().zip([
+            (140.0, 146.0),
+            (158.0, 170.0),
+            (182.0, 194.0),
+            (206.0, 218.0),
+            (230.0, 242.0),
+            (254.0, 260.0),
+        ]) {
+            assert_close(dash.0, want.0);
+            assert_close(dash.1, want.1);
+        }
     }
 
     /// `<g>`s a drawing program wraps everything in say nothing; the ones that tell some
@@ -781,4 +916,29 @@ fn a_picture_keeps_its_own_shapes_as_its_plan_like_any_other() {
         Err(PlanRefusal::Busy),
         "asked again later, whatever it holds"
     );
+}
+
+/// A few characters of SVG must not cost a billion steps.
+#[test]
+fn a_line_that_runs_a_billion_units_past_the_picture_is_read_at_once() {
+    let far = "M-1000000000 50H1000000000";
+    let mut broken = lined(far, 4.0);
+    broken.dashes = vec![1.0, 1.0];
+    let shapes = picture_of(vec![
+        lined(far, 4.0),
+        filled("M20 20H80V80H20Z", "rgb(200, 0, 0)"),
+        broken,
+        lined(far, 4.0),
+    ]);
+    let began = std::time::Instant::now();
+    let pieces = shapes.pieces();
+    let _ = shapes.lines();
+    // The broken one is its hundred dashes in the picture, and none of those outside it.
+    assert!(
+        (100..110).contains(&pieces.len()),
+        "{} pieces",
+        pieces.len()
+    );
+    let took = began.elapsed();
+    assert!(took.as_secs() < 5, "it took {took:?}");
 }

@@ -1155,9 +1155,10 @@ fn drawn_lines_go_where_the_picture_is_turned_and_mirrored() {
     // The line's start is a tenth across and a fifth down the picture: mirrored it is a
     // tenth in from the right, and the quarter turn about the box's middle puts that
     // above the middle. The same place the traced rings go (`ci_vectorize.rs`).
+    let [dx, dy] = across.points.as_deref().unwrap()[0];
     let start = Point {
-        x: across.x,
-        y: across.y,
+        x: across.x + dx,
+        y: across.y + dy,
     };
     let centre = Point { x: 300.0, y: 150.0 };
     let local = Point {
@@ -1277,7 +1278,7 @@ fn a_stroke_longer_than_an_element_may_be_is_thinned_out_its_pressures_with_it()
         .unwrap();
     let stroke = element(&engine, &ids[0]);
     let count = stroke.points.as_ref().unwrap().len();
-    assert!(count <= 1001 && count > 500, "{count}");
+    assert!(count <= 1000 && count > 500, "{count}");
     assert_eq!(stroke.pressures.as_ref().unwrap().len(), count);
     let last = stroke.points.as_ref().unwrap()[count - 1];
     assert!(

@@ -723,3 +723,121 @@ fn a_frames_handles_are_its_corners_and_sides() {
         );
     }
 }
+
+// ------------------------------------------------------- wrap the selection in a frame
+
+/// "Wrap selection in frame": a frame 16 round everything selected, holding it, and it is
+/// what is selected after (`packages/excalidraw/actions/actionFrame.ts@1118751f:137-179`).
+/// The way in that needs no room round the picture to press on: a picture as wide as a
+/// phone's screen has none.
+#[test]
+fn wrapping_the_selection_puts_a_frame_round_it_that_holds_it_in_one_step() {
+    let mut wide = filled(box_at(10.0, 20.0, 390.0, 300.0));
+    wide.id = "wide".into();
+    let mut small = filled(box_at(500.0, 400.0, 40.0, 40.0));
+    small.id = "small".into();
+    let mut left_out = filled(box_at(100.0, 50.0, 40.0, 40.0));
+    left_out.id = "left-out".into();
+    let mut engine = engine_with_scene(vec![wide, left_out, small]);
+    engine.select(vec!["wide".into(), "small".into()]);
+
+    let made = engine
+        .wrap_selection_in_frame()
+        .expect("two shapes selected are wrapped");
+
+    let scene = engine.get_scene();
+    let frame = scene.iter().find(|el| el.id == made).expect("a frame");
+    assert_eq!(
+        (frame.x, frame.y, frame.width, frame.height),
+        (-6.0, 4.0, 562.0, 452.0),
+        "16 on every side of the two together"
+    );
+    assert_eq!(frame.name.as_deref(), Some("Frame 1"));
+    assert_eq!(child_frame_of(&engine, "wide"), Some(made.clone()));
+    assert_eq!(child_frame_of(&engine, "small"), Some(made.clone()));
+    assert_eq!(
+        child_frame_of(&engine, "left-out"),
+        None,
+        "what was not selected is not taken, though it lies inside"
+    );
+    let order: Vec<&str> = scene.iter().map(|el| el.id.as_str()).collect();
+    assert_eq!(
+        order,
+        ["left-out", "wide", "small", &made],
+        "directly under their frame, in the order they had"
+    );
+    assert_eq!(engine.get_selection(), std::slice::from_ref(&made));
+
+    engine.undo();
+    assert_eq!(child_frame_of(&engine, "wide"), None, "one step back");
+    assert!(engine
+        .get_scene()
+        .iter()
+        .all(|el| !is_frame(el) || el.is_deleted));
+}
+
+/// A frame drawn a little too small round a thing holds nothing, and the panel is told:
+/// played, that scene is an empty picture and nothing else says why.
+#[test]
+fn a_scene_that_holds_nothing_says_so() {
+    let mut engine = engine_with_scene(vec![filled(box_at(10.0, 10.0, 300.0, 200.0))]);
+    let frame = draw_frame(&mut engine, 20.0, 5.0, 400.0, 300.0);
+    engine.select(vec![frame.clone()]);
+    let empty = |engine: &DrawEngine| engine.selection_style().scene.expect("a frame").empty;
+    assert!(empty(&engine), "the box hangs out over its left side");
+    resize_by(&mut engine, &frame, HandleKind::Nw, (-20.0, 0.0));
+    engine.select(vec![frame]);
+    assert!(!empty(&engine), "wide enough, it holds it");
+}
+
+/// Nothing to wrap, and a frame is never put in another.
+#[test]
+fn nothing_and_a_frame_are_not_wrapped() {
+    let mut engine = engine_with_scene(vec![filled(box_at(0.0, 0.0, 50.0, 50.0))]);
+    assert_eq!(engine.wrap_selection_in_frame(), None);
+    let frame = draw_frame(&mut engine, 200.0, 200.0, 400.0, 400.0);
+    engine.select(vec![frame]);
+    assert_eq!(engine.wrap_selection_in_frame(), None);
+}
+
+/// Part of a group, picked inside it, leaves the group it was picked in and keeps the
+/// groups below (`actionFrame.ts@1118751f:150-164`): a group is in one frame or in none.
+#[test]
+fn part_of_a_group_wrapped_leaves_the_group() {
+    let member = |id: &str, x: f64, groups: &[&str]| {
+        let mut el = filled(box_at(x, 0.0, 40.0, 40.0));
+        el.id = id.into();
+        el.group_ids = groups.iter().map(|g| (*g).to_string()).collect();
+        el
+    };
+    let mut engine = engine_with_scene(vec![
+        member("a", 0.0, &["inner", "outer"]),
+        member("b", 60.0, &["inner", "outer"]),
+        member("c", 200.0, &["outer"]),
+    ]);
+    // Into the outer group: the inner one is what is picked.
+    engine.begin_pointer(20.0, 20.0, false, false);
+    engine.end_pointer();
+    engine.handle_double_click(20.0, 20.0);
+    assert_eq!(engine.editing_group_id().as_deref(), Some("outer"));
+    let made = engine.wrap_selection_in_frame().expect("the inner group");
+
+    let groups_of = |id: &str| {
+        engine
+            .get_scene()
+            .into_iter()
+            .find(|el| el.id == id)
+            .map(|el| el.group_ids)
+            .unwrap_or_default()
+    };
+    assert_eq!(groups_of("a"), ["inner"]);
+    assert_eq!(groups_of("b"), ["inner"]);
+    assert_eq!(
+        groups_of("c"),
+        ["outer"],
+        "the rest of the group is as it was"
+    );
+    assert_eq!(child_frame_of(&engine, "a"), Some(made.clone()));
+    assert_eq!(child_frame_of(&engine, "b"), Some(made));
+    assert_eq!(child_frame_of(&engine, "c"), None);
+}

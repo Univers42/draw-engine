@@ -1592,6 +1592,8 @@ export interface SceneFacts {
   withoutHold: LengthFrom | null;
   /** The one scene selected: its frame's id. `null` for several. */
   frameId: string | null;
+  /** Nothing is in any of them, so there is nothing to play. */
+  empty: boolean;
   /** Their rhythm: pictures of the video to a step, 0 for a smooth scene. `null` for mixed. */
   step: number | null;
   /**

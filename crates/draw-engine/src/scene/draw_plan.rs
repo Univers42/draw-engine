@@ -102,8 +102,7 @@ impl TraceLines {
                 .iter()
                 .chain(&self.areas)
                 .all(|value| value.is_finite())
-            && self.aspect.is_finite()
-            && self.aspect > 0.0
+            && stored_aspect(self.aspect).is_some()
             && self.ground.len().is_multiple_of(2)
             && (self.ground.is_empty() || self.ground.len() >= 6)
             && self.ground.iter().all(|value| value.is_finite())
@@ -237,6 +236,14 @@ const HALF_STEPS: f64 = 16_384.0;
 /// The most objects, and lines or areas in one, a stored plan counts in sixteen bits.
 const MOST: usize = 65_535;
 
+/// An aspect as a plan stores it, in thirty-two bits — `None` for one that is no aspect,
+/// or is none any more once it is that short: too large for them, or too near nothing.
+fn stored_aspect(aspect: f64) -> Option<f32> {
+    #[allow(clippy::cast_possible_truncation)]
+    let stored = aspect as f32;
+    (stored.is_finite() && stored > 0.0).then_some(stored)
+}
+
 fn perpendicular(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let length = dx.hypot(dy);
@@ -246,15 +253,28 @@ fn perpendicular(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     ((p[0] - a[0]) * dy - (p[1] - a[1]) * dx).abs() / length
 }
 
-/// Ramer, Douglas and Peucker's simplification of an open run: its two ends kept.
+/// How many points of a line are simplified together: more than a pen's line has.
+const STRETCH: usize = 1024;
+
+/// Ramer, Douglas and Peucker's simplification of an open run: its two ends kept, and
+/// where each [`STRETCH`] of it ends.
 fn simplified(points: &[[f64; 2]], tolerance: f64) -> Vec<[f64; 2]> {
     if points.len() < 3 {
         return points.to_vec();
     }
+    let last = points.len() - 1;
     let mut keep = vec![false; points.len()];
     keep[0] = true;
-    keep[points.len() - 1] = true;
-    let mut spans = vec![(0, points.len() - 1)];
+    keep[last] = true;
+    // A stretch at a time: a line can be written of which every point is asked about for
+    // each one kept.
+    let mut spans: Vec<(usize, usize)> = (0..last)
+        .step_by(STRETCH)
+        .map(|from| (from, (from + STRETCH).min(last)))
+        .collect();
+    for &(from, _) in &spans {
+        keep[from] = true;
+    }
     while let Some((from, to)) = spans.pop() {
         let (mut worst, mut index) = (0.0, from);
         for middle in from + 1..to {
@@ -293,12 +313,13 @@ fn simplified_ring(ring: &[[f64; 2]], tolerance: f64) -> Vec<[f64; 2]> {
 impl DrawPlan {
     /// The plan of a picture with no lines to draw it along: it is scribbled in.
     pub fn scribbled() -> Self {
-        Self::packed(1.0, true, Vec::new())
+        Self::decode(&packed(1.0, true, &[])).expect("an empty plan reads back")
     }
 
     /// The plan to keep of `lines`: every stroke as a line fat enough to cover its mark,
     /// every area as its outline, simplified until the whole is short enough to store.
-    /// `None` for marks that are not [`TraceLines::well_formed`], or that hold nothing.
+    /// `None` for marks that are not [`TraceLines::well_formed`], that hold nothing, or
+    /// whose plan could not be read back from what it is stored as.
     pub fn of(lines: &TraceLines) -> Option<Self> {
         if !lines.well_formed() {
             return None;
@@ -365,9 +386,13 @@ impl DrawPlan {
                         .collect(),
                 })
                 .collect();
-            let plan = Self::packed(lines.aspect, false, fitted);
-            if plan.text.len() <= MAX_DRAW_PLAN_LENGTH || tolerance > 0.05 {
-                return (plan.text.len() <= MAX_DRAW_PLAN_LENGTH).then_some(plan);
+            let text = packed(lines.aspect, false, &fitted);
+            if text.len() <= MAX_DRAW_PLAN_LENGTH {
+                // Read back, so what is held is exactly what the text says.
+                return Self::decode(&text);
+            }
+            if tolerance > 0.05 {
+                return None;
             }
             tolerance *= 1.5;
         }
@@ -378,55 +403,14 @@ impl DrawPlan {
         &self.text
     }
 
-    /// Packs a plan and reads it back, so what is held is exactly what the text says —
-    /// to the sixteen bits a number is stored in.
-    fn packed(aspect: f64, scribble: bool, objects: Vec<PlanObject>) -> Self {
-        let mut bytes: Vec<u8> = Vec::new();
-        let word = |bytes: &mut Vec<u8>, value: f64| {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let stored = value.round().clamp(0.0, STEPS) as u16;
-            bytes.extend(stored.to_le_bytes());
-        };
-        #[allow(clippy::cast_possible_truncation)]
-        bytes.extend((aspect as f32).to_le_bytes());
-        bytes.push(u8::from(scribble));
-        #[allow(clippy::cast_precision_loss)]
-        let count = |n: usize| n.min(MOST) as f64;
-        word(&mut bytes, count(objects.len()));
-        for object in &objects {
-            word(&mut bytes, count(object.lines.len()));
-            word(&mut bytes, count(object.areas.len()));
-            for line in &object.lines {
-                word(&mut bytes, line.half * HALF_STEPS);
-                word(&mut bytes, count(line.points.len()));
-                for point in &line.points {
-                    word(&mut bytes, point[0] * STEPS);
-                    word(&mut bytes, point[1] * STEPS);
-                }
-            }
-            for ring in &object.areas {
-                word(&mut bytes, count(ring.len()));
-                for point in ring {
-                    word(&mut bytes, point[0] * STEPS);
-                    word(&mut bytes, point[1] * STEPS);
-                }
-            }
-        }
-        let text = format!("{PREFIX}{}", crate::export::base64::encode(&bytes));
-        let way = way_through(&objects, aspect);
-        Self::decode(&text).unwrap_or(Self {
-            text,
-            aspect,
-            scribble,
-            objects,
-            way,
-        })
-    }
-
     /// Reads a stored plan. `None` for anything that is not one — a text of some other
-    /// generation, or one cut short: a plan that cannot be read is no plan, and its
-    /// picture is scribbled in.
+    /// generation, one cut short, or one longer than [`MAX_DRAW_PLAN_LENGTH`], which this
+    /// engine never writes and every save of the board would be refused for: a plan that
+    /// cannot be read is no plan, and its picture is scribbled in.
     pub fn decode(text: &str) -> Option<Self> {
+        if text.len() > MAX_DRAW_PLAN_LENGTH {
+            return None;
+        }
         let bytes = base64_decode(text.strip_prefix(PREFIX)?)?;
         let mut at = 0usize;
         let mut word = |bytes: &[u8]| -> Option<f64> {
@@ -535,10 +519,47 @@ impl DrawPlan {
     }
 }
 
-/// `objects`, each colour area that others lie wholly inside of moved to after the last of
-/// them. What is uncovered is the finished picture: an SVG's sky, sorted to the front as
-/// the leftmost thing there is, would show the whole landscape in one go. The plan's own
-/// order has it so already (`scene/svg_shapes.rs` › `SvgShapes::lines`).
+/// A plan as the text it is stored as, every number to the sixteen bits it is kept in.
+fn packed(aspect: f64, scribble: bool, objects: &[PlanObject]) -> String {
+    let mut bytes: Vec<u8> = Vec::new();
+    let word = |bytes: &mut Vec<u8>, value: f64| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let stored = value.round().clamp(0.0, STEPS) as u16;
+        bytes.extend(stored.to_le_bytes());
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    bytes.extend((aspect as f32).to_le_bytes());
+    bytes.push(u8::from(scribble));
+    #[allow(clippy::cast_precision_loss)]
+    let count = |n: usize| n.min(MOST) as f64;
+    word(&mut bytes, count(objects.len()));
+    for object in objects {
+        word(&mut bytes, count(object.lines.len()));
+        word(&mut bytes, count(object.areas.len()));
+        for line in &object.lines {
+            word(&mut bytes, line.half * HALF_STEPS);
+            word(&mut bytes, count(line.points.len()));
+            for point in &line.points {
+                word(&mut bytes, point[0] * STEPS);
+                word(&mut bytes, point[1] * STEPS);
+            }
+        }
+        for ring in &object.areas {
+            word(&mut bytes, count(ring.len()));
+            for point in ring {
+                word(&mut bytes, point[0] * STEPS);
+                word(&mut bytes, point[1] * STEPS);
+            }
+        }
+    }
+    format!("{PREFIX}{}", crate::export::base64::encode(&bytes))
+}
+
+/// `objects`, each colour area that others lie wholly inside of — up to its very edge, as
+/// a line that begins where the picture does — moved to after the last of them. What is
+/// uncovered is the finished picture: an SVG's sky, sorted to the front as the leftmost
+/// thing there is, would show the whole landscape in one go. The plan's own order has it
+/// so already (`scene/svg_shapes.rs` › `SvgShapes::lines`).
 fn behind_what_lies_on_them(mut objects: Vec<PlanObject>) -> Vec<PlanObject> {
     let bounds = |points: &[[f64; 2]]| {
         points.iter().fold(
@@ -564,7 +585,7 @@ fn behind_what_lies_on_them(mut objects: Vec<PlanObject>) -> Vec<PlanObject> {
             let (l, t, r, b) = bounds(&ring);
             let last = (index + 1..boxes.len()).rev().find(|&later| {
                 let (x0, y0, x1, y1) = boxes[later];
-                l < x0 && t < y0 && x1 < r && y1 < b
+                l <= x0 && t <= y0 && x1 <= r && y1 <= b
             });
             match last {
                 Some(last) => waiting.push((last, ring)),

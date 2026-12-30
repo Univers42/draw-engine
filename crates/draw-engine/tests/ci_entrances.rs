@@ -827,12 +827,22 @@ fn a_thing_told_to_be_drawn_keeps_the_word_where_its_scene_says_otherwise() {
         engine.selection_style().enter.expect("facts").kind,
         Some(EnterKind::Draw)
     );
-    // In a scene that says nothing, drawn is what nothing said means, and is not stored.
-    let mut plain = engine_with_scene(vec![scene_frame(), piece("a")]);
-    plain.select(vec!["a".into()]);
-    plain.set_entrance(Some(EnterKind::Fade), None, None);
-    plain.set_entrance(Some(EnterKind::Draw), None, None);
-    assert_eq!(enter_of(&plain, "a"), None);
+}
+
+#[test]
+fn draw_chosen_by_hand_stays_when_the_scene_is_told_something_else_later() {
+    let mut engine = engine_with_scene(vec![scene_frame(), piece("chosen"), piece("silent")]);
+    engine.select(vec!["chosen".into()]);
+    engine.set_entrance(Some(EnterKind::Fade), None, None);
+    engine.set_entrance(Some(EnterKind::Draw), None, None);
+    engine.select(vec![FRAME.into()]);
+    engine.set_scene_entrance(EnterKind::Wipe);
+    let kind = |id: &str| {
+        let cues = scene_cues(engine.get_scene().iter(), FRAME);
+        cues.iter().find(|cue| cue.id == id).expect("a cue").kind
+    };
+    assert_eq!(kind("silent"), EnterKind::Wipe, "it never said");
+    assert_eq!(kind("chosen"), EnterKind::Draw, "someone said Draw");
 }
 
 #[test]

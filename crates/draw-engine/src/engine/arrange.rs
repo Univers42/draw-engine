@@ -6,8 +6,14 @@ use crate::edit::{
 use std::collections::HashMap;
 
 use crate::engine::DrawEngine;
-use crate::scene::frame::FrameOwners;
-use crate::scene::{bump_version, is_frame, new_element_id, DrawElement};
+use crate::scene::frame::{union, FrameOwners};
+use crate::scene::{
+    bump_version, default_frame_name, element_rotated_bounds, frame_style, is_frame,
+    new_element_id, DrawElement, DrawElementType, Geometry,
+};
+
+/// The room left round what is wrapped (`actionFrame.ts@1118751f:142`).
+const WRAP_PADDING: f64 = 16.0;
 
 impl DrawEngine {
     /// How far one arrow key moves the selection: a unit, or 5 with Shift — and while
@@ -244,6 +250,73 @@ impl DrawEngine {
             self.scene.set_order(gathered);
         }
         self.apply_patches(patches);
+    }
+
+    /// "Wrap selection in frame": a new frame round everything selected, holding it, and
+    /// selected in its place. One step. Its id, or `None` — and nothing done — with nothing
+    /// selected or a frame among it (`packages/excalidraw/actions/actionFrame.ts@1118751f:125-180`).
+    ///
+    /// What is selected joins it wherever it was before; what only lies inside does not,
+    /// until something is moved there. Part of a group stepped into leaves that group, which
+    /// is in one frame or in none, and keeps the groups below it (`:150-164`).
+    pub fn wrap_selection_in_frame(&mut self) -> Option<String> {
+        let selected = self.panel_selection();
+        if selected.iter().any(|element| is_frame(element)) {
+            return None;
+        }
+        let around = selected
+            .iter()
+            .map(|element| element_rotated_bounds(element))
+            .reduce(union)?;
+        let joined: std::collections::HashSet<String> =
+            selected.iter().map(|element| element.id.clone()).collect();
+        let editing = self.editing_group_id.clone();
+        let mut frame = self.create_element_with_dynamic_size(
+            DrawElementType::Frame,
+            Geometry {
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 0.0,
+            },
+            frame_style(),
+            self.now_ms,
+        );
+        let padding = WRAP_PADDING * self.unit();
+        frame.x = around.min_x - padding;
+        frame.y = around.min_y - padding;
+        frame.width = around.max_x - around.min_x + padding * 2.0;
+        frame.height = around.max_y - around.min_y + padding * 2.0;
+        frame.name = Some(default_frame_name(self.scene.iter_ordered()));
+        let made = frame.id.clone();
+
+        // A shape's words are in its groups too, so they leave with it.
+        let leaving = crate::edit::with_labels(self.scene.iter_ordered(), &joined);
+        let patches: Vec<DrawElement> = self
+            .scene
+            .iter_ordered()
+            .filter(|element| leaving.contains(&element.id))
+            .map(|element| {
+                let mut patch = element.clone();
+                if joined.contains(&element.id) {
+                    patch.frame_id = Some(made.clone());
+                }
+                if let Some(at) = editing
+                    .as_ref()
+                    .and_then(|group| patch.group_ids.iter().position(|id| id == group))
+                {
+                    patch.group_ids.truncate(at);
+                }
+                patch
+            })
+            .collect();
+        self.scene.add(frame);
+        self.apply_patches_then(patches, |engine| {
+            engine.stack_under_frame(&made, &joined, &[made.clone()].into());
+            engine.editing_group_id = None;
+            engine.set_selection([made.clone()]);
+        });
+        Some(made)
     }
 
     pub fn ungroup_selection(&mut self) {

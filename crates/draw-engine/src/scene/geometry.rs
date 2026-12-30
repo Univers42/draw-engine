@@ -498,7 +498,14 @@ fn has_solid_interior(element: &DrawElement) -> bool {
 /// gives the band around the outline without needing a separate distance function per
 /// shape.
 pub(crate) fn within_shape(element: &DrawElement, wx: f64, wy: f64, grow: f64) -> bool {
-    let rect = normalize_rect(element.x, element.y, element.width, element.height);
+    // Where it is, and not where `x` is: a freehand stroke may be kept by its first point,
+    // with some of it above or to the left.
+    let rect = if is_point_based(element) {
+        let b = local_box(element);
+        normalize_rect(element.x + b.x, element.y + b.y, b.width, b.height)
+    } else {
+        normalize_rect(element.x, element.y, element.width, element.height)
+    };
     let cx = rect.x + rect.width / 2.0;
     let cy = rect.y + rect.height / 2.0;
     let rx = rect.width / 2.0 + grow;

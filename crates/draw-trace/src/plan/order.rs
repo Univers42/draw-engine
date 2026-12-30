@@ -11,9 +11,12 @@
 //! - **Inside an object the pen does not travel.** It starts at the end nearest the
 //!   object's top-left corner, and each next stroke is the one with an end nearest to
 //!   where the pen now is, drawn from that end (the greedy rule of vpype's `linesort`).
+//! - **What goes round comes first.** An outline is drawn before what is in it, and that
+//!   before what is beside it: a head before its face.
 //! - **Lines, then colour.** An object's areas come after its lines, top to bottom.
 //!
-//! It is geometry, not sense: it may draw an eye before the head it is in.
+//! It is geometry, not sense: a head whose outline is in several strokes may still come
+//! after an eye.
 
 use super::areas::RawArea;
 use super::graph::RawStroke;
@@ -67,6 +70,19 @@ fn box_of(points: &[[f32; 2]]) -> Box4 {
         })
 }
 
+fn size(b: Box4) -> f32 {
+    (b[2] - b[0]).max(0.0) * (b[3] - b[1]).max(0.0)
+}
+
+/// Whether `small` lies in `big`, and `big` is the larger by enough to say so.
+fn holds(big: Box4, small: Box4) -> bool {
+    size(big) > size(small) * 1.08
+        && big[0] <= small[0]
+        && big[1] <= small[1]
+        && big[2] >= small[2]
+        && big[3] >= small[3]
+}
+
 /// The objects of a picture `w` by `h`, in the order they are drawn.
 pub(crate) fn order(strokes: &[RawStroke], areas: &[RawArea], w: usize, h: usize) -> Vec<Object> {
     let things = strokes.len() + areas.len();
@@ -75,10 +91,10 @@ pub(crate) fn order(strokes: &[RawStroke], areas: &[RawArea], w: usize, h: usize
     }
     // Things within a cell or so of each other are one object.
     let cell = (w.max(h) as f32 * 0.012).max(3.0);
-    let (gw, gh) = (
-        (w as f32 / cell) as usize + 2,
-        (h as f32 / cell) as usize + 2,
-    );
+    // Padded by a cell all round, and never without one inside: a picture can be narrower
+    // than a cell.
+    let across = |side: usize| ((side as f32 / cell) as usize).max(1) + 2;
+    let (gw, gh) = (across(w), across(h));
     let mut sets = Sets((0..things).collect());
     let mut first: Vec<usize> = vec![usize::MAX; gw * gh];
     let mut touch = |sets: &mut Sets, thing: usize, x: f32, y: f32| {
@@ -151,20 +167,12 @@ pub(crate) fn order(strokes: &[RawStroke], areas: &[RawArea], w: usize, h: usize
                 .and_modify(|b| *b = grown(*b, own))
                 .or_insert(own);
         }
-        let size = |b: Box4| (b[2] - b[0]).max(0.0) * (b[3] - b[1]).max(0.0);
         let mut joined = false;
         let roots: Vec<(usize, Box4)> = boxes.into_iter().collect();
         for &(inner, small) in &roots {
             let holder = roots
                 .iter()
-                .filter(|&&(outer, big)| {
-                    outer != inner
-                        && size(big) > size(small) * 1.08
-                        && big[0] <= small[0]
-                        && big[1] <= small[1]
-                        && big[2] >= small[2]
-                        && big[3] >= small[3]
-                })
+                .filter(|&&(outer, big)| outer != inner && holds(big, small))
                 .min_by(|a, b| size(a.1).total_cmp(&size(b.1)));
             if let Some(&(outer, _)) = holder {
                 sets.join(inner, outer);
@@ -220,58 +228,139 @@ pub(crate) fn order(strokes: &[RawStroke], areas: &[RawArea], w: usize, h: usize
     ordered
 }
 
+/// Whether a stroke goes round something: a ring, or one whose ends are near each other
+/// for its length — a head that ends on its shoulders.
+fn goes_round(stroke: &RawStroke) -> bool {
+    let length: f32 = stroke
+        .points
+        .windows(2)
+        .map(|pair| (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]))
+        .sum();
+    let ends = stroke.points.last().map_or(0.0, |last| {
+        (last[0] - stroke.points[0][0]).hypot(last[1] - stroke.points[0][1])
+    });
+    stroke.closed || ends * 4.0 <= length
+}
+
+/// The pen going through one object's strokes.
+struct Pen<'a> {
+    strokes: &'a [RawStroke],
+    /// What each stroke lies in: the smallest that goes round it, by its place in `own`.
+    inside: Vec<Option<usize>>,
+    own: Vec<usize>,
+    /// Where it is. Before the first stroke: the corner the object begins at.
+    at: [f32; 2],
+    path: Vec<(usize, bool)>,
+}
+
 /// The strokes of one object in the order the pen takes them: from the end nearest the
 /// object's top-left corner — where a hand starts a drawing and a word alike — then
 /// always the nearest end of what is left. A ring is drawn from where it begins.
+///
+/// What goes round others comes before them, and they before what is next to it: a head,
+/// its face, and then the ground it stands on.
 fn pen_path(own: &[(usize, bool)], strokes: &[RawStroke]) -> Vec<(usize, bool)> {
-    let ends = |index: usize| {
-        let stroke = &strokes[index];
-        (
-            stroke.points[0],
-            *stroke.points.last().unwrap_or(&stroke.points[0]),
-        )
+    let own: Vec<usize> = own.iter().map(|&(index, _)| index).collect();
+    let boxes: Vec<Box4> = own.iter().map(|&i| box_of(&strokes[i].points)).collect();
+    let holders: Vec<usize> = (0..own.len())
+        .filter(|&place| goes_round(&strokes[own[place]]))
+        .collect();
+    let inside = (0..own.len())
+        .map(|place| {
+            holders
+                .iter()
+                .copied()
+                .filter(|&holder| holds(boxes[holder], boxes[place]))
+                .min_by(|&a, &b| size(boxes[a]).total_cmp(&size(boxes[b])))
+        })
+        .collect();
+    let corner = boxes.iter().fold([f32::MAX, f32::MAX], |c, b| {
+        [c[0].min(b[0]), c[1].min(b[1])]
+    });
+    let everything = (0..own.len()).collect();
+    let mut pen = Pen {
+        strokes,
+        inside,
+        own,
+        at: corner,
+        path: Vec::new(),
     };
-    let mut left: Vec<usize> = own.iter().map(|&(index, _)| index).collect();
-    let mut path = Vec::with_capacity(left.len());
-    // Where the pen is: before the first stroke, the corner the object begins at.
-    let corner = left
-        .iter()
-        .flat_map(|&index| strokes[index].points.iter())
-        .fold([f32::MAX, f32::MAX], |c, p| {
-            [c[0].min(p[0]), c[1].min(p[1])]
-        });
-    let mut pen = corner;
-    let mut first = true;
-    while !left.is_empty() {
-        let mut best: Option<(usize, bool)> = None;
+    pen.through(None, everything);
+    pen.path
+}
+
+impl Pen<'_> {
+    /// Draws all that lies in `holder` — its own strokes in `left`, by their place, each
+    /// with what lies in it.
+    fn through(&mut self, holder: Option<usize>, mut left: Vec<usize>) {
+        while !left.is_empty() {
+            let Some(nearest) = self.nearest(&left).map(|(place, _)| place) else {
+                break;
+            };
+            // Of what it lies in, the one that is itself in nothing but `holder`.
+            let mut outer = nearest;
+            while let Some(around) = self.inside[outer].filter(|_| self.inside[outer] != holder) {
+                outer = around;
+            }
+            let Some((_, from_end)) = self.nearest(&[outer]) else {
+                break;
+            };
+            let stroke = &self.strokes[self.own[outer]];
+            self.at = if from_end {
+                stroke.points[0]
+            } else {
+                *stroke.points.last().unwrap_or(&stroke.points[0])
+            };
+            self.path.push((self.own[outer], from_end));
+            let (within, rest): (Vec<usize>, Vec<usize>) = left
+                .into_iter()
+                .filter(|&place| place != outer)
+                .partition(|&place| self.lies_in(place, outer));
+            // As deep as things lie in one another, and each is a twelfth larger.
+            self.through(Some(outer), within);
+            left = rest;
+        }
+    }
+
+    fn lies_in(&self, place: usize, holder: usize) -> bool {
+        let mut around = self.inside[place];
+        while let Some(outer) = around {
+            if outer == holder {
+                return true;
+            }
+            around = self.inside[outer];
+        }
+        false
+    }
+
+    /// Which of `places` has the end nearest the pen, and whether that is its last point.
+    fn nearest(&self, places: &[usize]) -> Option<(usize, bool)> {
+        let mut best = None;
         let mut nearest = f32::MAX;
-        for (slot, &index) in left.iter().enumerate() {
-            let (start, end) = ends(index);
+        for &place in places {
+            let stroke = &self.strokes[self.own[place]];
+            let start = stroke.points[0];
+            let end = *stroke.points.last().unwrap_or(&start);
             for (from_end, at) in [(false, start), (true, end)] {
-                if from_end && strokes[index].closed {
+                if from_end && stroke.closed {
                     continue;
                 }
                 // To the corner by the sum of across and down, so that neither the
                 // highest end far to the right nor the leftmost end far below is first.
-                let gap = if first {
-                    (at[0] - pen[0]).abs() + (at[1] - pen[1]).abs()
+                let (across, down) = (at[0] - self.at[0], at[1] - self.at[1]);
+                let gap = if self.path.is_empty() {
+                    across.abs() + down.abs()
                 } else {
-                    (at[0] - pen[0]).hypot(at[1] - pen[1])
+                    across.hypot(down)
                 };
                 if gap < nearest {
                     nearest = gap;
-                    best = Some((slot, from_end));
+                    best = Some((place, from_end));
                 }
             }
         }
-        let Some((slot, from_end)) = best else { break };
-        let index = left.swap_remove(slot);
-        let (start, end) = ends(index);
-        pen = if from_end { start } else { end };
-        first = false;
-        path.push((index, from_end));
+        best
     }
-    path
 }
 
 #[cfg(test)]
@@ -377,5 +466,51 @@ mod tests {
         assert_eq!(objects[0].strokes.len(), 2);
         assert_eq!(objects[0].strokes[0].0, 0, "the container first");
         assert_eq!(objects[0].areas, vec![0]);
+    }
+
+    #[test]
+    fn what_goes_round_a_thing_is_drawn_before_what_is_in_it() {
+        // A head on its shoulders, open at the bottom, and the rest of the picture joined
+        // to it by the ground; a whisker is nearest the corner, the mouth nearest the end.
+        let head = RawStroke {
+            points: vec![
+                [100.0, 200.0],
+                [60.0, 100.0],
+                [100.0, 20.0],
+                [140.0, 20.0],
+                [180.0, 100.0],
+                [140.0, 200.0],
+            ],
+            half: vec![2.0; 6],
+            closed: false,
+        };
+        let strokes = vec![
+            line([65.0, 60.0], [90.0, 70.0]),
+            line([110.0, 120.0], [130.0, 120.0]),
+            head,
+            line([100.0, 200.0], [400.0, 200.0]),
+            line([300.0, 200.0], [300.0, 150.0]),
+        ];
+        let objects = order(&strokes, &[], 500, 300);
+        assert_eq!(objects.len(), 1);
+        let taken: Vec<usize> = objects[0].strokes.iter().map(|s| s.0).collect();
+        assert_eq!(taken[0], 2, "the head before its whisker: {taken:?}");
+        let mut face = taken[1..3].to_vec();
+        face.sort_unstable();
+        assert_eq!(face, [0, 1], "and its face before the ground: {taken:?}");
+    }
+
+    #[test]
+    fn a_line_that_only_passes_holds_nothing() {
+        // A long slope has everything under it in its box, and goes round none of it.
+        let strokes = vec![
+            line([60.0, 300.0], [400.0, 60.0]),
+            line([62.0, 64.0], [62.0, 90.0]),
+            line([20.0, 20.0], [58.0, 58.0]),
+            line([62.0, 92.0], [62.0, 296.0]),
+        ];
+        let objects = order(&strokes, &[], 500, 400);
+        let taken: Vec<usize> = objects[0].strokes.iter().map(|s| s.0).collect();
+        assert_eq!(taken, vec![2, 1, 3, 0]);
     }
 }

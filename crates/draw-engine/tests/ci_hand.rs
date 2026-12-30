@@ -222,6 +222,44 @@ fn it_goes_round_a_shape_once_and_then_again() {
 }
 
 #[test]
+fn it_is_within_half_a_pixel_of_the_line_on_the_largest_shapes_there_are() {
+    // As large as the scene: the longer a curve, the further a few straight steps are off it.
+    let line = |id: &str| {
+        let mut line = stroke(id, &[[60.0, 60.0], [820.0, 480.0]]);
+        line.kind = DrawElementType::Line;
+        (line.width, line.height) = (760.0, 420.0);
+        line
+    };
+    let mut bent = line("bent");
+    bent.points = Some(vec![[0.0, 0.0], [380.0, 420.0], [760.0, 0.0]]);
+    bent.roundness = Some(2.0);
+    for shape in [
+        line("line"),
+        bent,
+        inside(box_at(40.0, 40.0, 900.0, 520.0), "box"),
+        inside(ellipse_at(40.0, 40.0, 900.0, 520.0), "round"),
+        inside(diamond_at(40.0, 40.0, 900.0, 520.0), "diamond"),
+    ] {
+        let mut engine = scene(vec![shape.clone()]);
+        let cue = cue(&cues_of(&engine), &shape.id).clone();
+        let sets = element_drawable(&shape).unwrap().sets;
+        let matrix = element_matrix(&shape);
+        let mut furthest = 0.0_f64;
+        for step in 1..500 {
+            let p = f64::from(step) / 500.0 * OUTLINE_SHARE;
+            let drawn = partial_outline_by_pen(&sets, outline_progress(p));
+            let end = match *drawn[0].ops.last().unwrap() {
+                draw_rough::ops::Op::BCurveTo([.., x, y]) => [x, y],
+                draw_rough::ops::Op::LineTo(at) | draw_rough::ops::Op::Move(at) => at,
+            };
+            let hand = hand_at(&mut engine, cue.start + (cue.end - cue.start) * p).unwrap();
+            furthest = furthest.max(far(hand, apply(matrix, end)));
+        }
+        assert!(furthest < 0.5, "{}: {furthest} off its line", shape.id);
+    }
+}
+
+#[test]
 fn a_pens_order_is_the_same_line_put_down_in_another_order() {
     let mut round = inside(box_at(0.0, 0.0, 300.0, 200.0), "box");
     round.roundness = Some(3.0);
@@ -502,6 +540,51 @@ fn after_a_long_wait_it_leaves_and_comes_back() {
 }
 
 #[test]
+fn what_an_arm_does_takes_longer_than_what_does_itself() {
+    // How long one thing takes to come in, and how many times that with a hand.
+    let takes = |pen: Option<DrawsWith>, thing: DrawElement| {
+        let id = thing.id.clone();
+        let cue = cue(&cues_of(&scene_with(pen, vec![thing])), &id).clone();
+        cue.end - cue.start
+    };
+    let card = |kind| entering(inside(box_at(300.0, 200.0, 300.0, 200.0), "a"), kind);
+    let mut unplanned = picture();
+    unplanned.draw_plan = None;
+    for (what, thing, times) in [
+        ("a scribble", card(EnterKind::Scribble), 2.0),
+        ("a scratch", card(EnterKind::Scratch), 1.6),
+        ("an uncover", card(EnterKind::Wipe), 2.0),
+        ("a picture along its lines", picture(), 1.5),
+        ("a picture with none", unplanned, 2.0),
+    ] {
+        let alone = takes(None, thing.clone());
+        let by_hand = takes(Some(DrawsWith::Right), thing);
+        assert!(alone > 0.0);
+        assert_close_msg(by_hand / alone, times, what);
+    }
+}
+
+#[test]
+fn no_hand_draws_what_cannot_be_seen() {
+    let mut hidden = stroke("hidden", &[[100.0, 100.0], [400.0, 100.0]]);
+    assert_eq!(
+        holds_for(&hidden, EnterKind::Draw),
+        Some(Holding::Marker),
+        "while it can be"
+    );
+    hidden.opacity = 0.0;
+    for kind in [EnterKind::Draw, EnterKind::Scratch, EnterKind::Scribble] {
+        assert_eq!(holds_for(&hidden, kind), None, "{kind:?}");
+    }
+    let mut engine = scene(vec![hidden]);
+    let end = cues_end(&cues_of(&engine));
+    for step in 0..=20 {
+        let t = (end + HAND_OUT_MS) * f64::from(step) / 20.0;
+        assert_eq!(hand_at(&mut engine, t), None, "at {t}");
+    }
+}
+
+#[test]
 fn nothing_holds_a_pen_over_what_drops_or_is_simply_there() {
     for kind in [
         EnterKind::Fade,
@@ -659,7 +742,8 @@ fn it_is_as_large_on_the_screen_at_any_zoom_and_any_depth() {
     let mut engine = scene(vec![stroke("a", &[[300.0, 200.0], [700.0, 200.0]])]);
     engine.set_playback(FRAME, HAND_IN_MS + 100.0);
     let mut sizes = Vec::new();
-    for scale in [0.2, 1.0, 7.0] {
+    // From where the scene fills the picture (1.2) in.
+    for scale in [1.2, 3.0, 7.0] {
         engine.camera.scale = scale;
         sizes.push(size_of(engine.paint_view().hand.unwrap().matrix));
     }
@@ -667,17 +751,32 @@ fn it_is_as_large_on_the_screen_at_any_zoom_and_any_depth() {
     assert_close(sizes[1], sizes[2]);
     // A scene a thousand times smaller, and one of another shape in the same picture.
     assert_close(
-        hand_scale([1.0, 0.6], [1200.0, 720.0]),
-        hand_scale(WIDE, [1200.0, 720.0]),
+        hand_scale([1.0, 0.6], [1200.0, 720.0], 1200.0),
+        hand_scale(WIDE, [1200.0, 720.0], 1.2),
     );
     // On a phone held upright it is a hand for the strip the scene is, not for the screen.
-    let upright = hand_scale([1600.0, 900.0], [390.0, 844.0]);
+    let upright = hand_scale([1600.0, 900.0], [390.0, 844.0], 1.0);
     assert!(upright * 145.0 < 390.0 * 9.0 / 16.0 * 0.5, "{upright}");
     // And in a film twice as large, twice as large.
     assert_close(
-        hand_scale(WIDE, [2400.0, 1440.0]),
-        2.0 * hand_scale(WIDE, [1200.0, 720.0]),
+        hand_scale(WIDE, [2400.0, 1440.0], 2.4),
+        2.0 * hand_scale(WIDE, [1200.0, 720.0], 1.2),
     );
+}
+
+#[test]
+fn over_a_scene_played_where_it_lies_it_is_a_hand_for_what_is_seen_of_it() {
+    // A scene that is a corner of the picture, because nobody went up to it: the hand is as
+    // large beside it as beside one that fills the picture, and does not cover it.
+    let share = |scale: f64| {
+        let mut engine = scene(vec![stroke("a", &[[300.0, 200.0], [700.0, 200.0]])]);
+        engine.camera.scale = scale;
+        engine.set_playback(FRAME, HAND_IN_MS + 100.0);
+        size_of(engine.paint_view().hand.unwrap().matrix) / (WIDE[1] * scale)
+    };
+    let filling = 1.2;
+    assert_close(share(0.2), share(filling));
+    assert_close(share(0.7), share(filling));
 }
 
 #[test]
@@ -863,6 +962,24 @@ fn the_choice_is_the_films_and_is_one_step() {
 }
 
 #[test]
+fn when_two_scenes_disagree_the_first_to_be_played_decides() {
+    // As after a paste from another film: the order they play in, not the one on the board.
+    let (first, last) = (
+        frame_named("first", 1, Some(DrawsWith::Left)),
+        frame_named("last", 2, Some(DrawsWith::Pen)),
+    );
+    let silent = frame_named(FRAME, 0, None);
+    let mut nowhere = frame_named("nowhere", 0, Some(DrawsWith::Right));
+    nowhere.path_step = None;
+    for order in [
+        vec![&nowhere, &last, &first, &silent],
+        vec![&silent, &first, &last, &nowhere],
+    ] {
+        assert_eq!(film_draws_with(order.into_iter()), Some(DrawsWith::Left));
+    }
+}
+
+#[test]
 fn a_scene_added_later_is_drawn_by_the_same_hand() {
     let mut later = frame_named("later", 1, None);
     later.x = 1200.0;
@@ -896,6 +1013,65 @@ fn a_stepped_scene_has_its_hand_a_step_at_a_time() {
     let one = at(&mut engine, cue.start + step);
     assert_eq!(one, at(&mut engine, cue.start + step * 1.9));
     assert!(far(one, at(&mut engine, cue.start + step * 2.0)) > 20.0);
+}
+
+/// A scene shown `pictures` of the film to a step, with a right hand.
+fn stepped(pictures: u32, things: Vec<DrawElement>) -> DrawEngine {
+    let mut frame = frame_named(FRAME, 0, Some(DrawsWith::Right));
+    if let Some(scene) = frame.scene.as_mut() {
+        scene.step = Some(pictures);
+    }
+    let mut elements = vec![frame];
+    elements.extend(things);
+    let mut engine = engine_with_measure(elements);
+    engine.set_viewport(1000.0, 600.0, 1.0);
+    engine
+}
+
+#[test]
+fn in_a_stepped_scene_the_tip_is_on_the_end_of_the_line_at_every_step() {
+    let points = [[100.0, 100.0], [900.0, 100.0]];
+    let mut engine = stepped(3, vec![stroke("a", &points)]);
+    let cue = cue(&cues_of(&engine), "a").clone();
+    let mut steps = 0;
+    let mut t = cue.start;
+    while t < cue.end {
+        // A step of it is there at its turn (`Cue::lead`).
+        let share = (t - cue.start + cue.lead) / (cue.end - cue.start + cue.lead);
+        let end = [100.0 + 800.0 * share, 100.0];
+        let hand = hand_at(&mut engine, t).expect("drawing it");
+        assert!(
+            far(hand, end) < 0.01,
+            "{share} of it is there: the hand is at {hand:?}, not {end:?}"
+        );
+        steps += 1;
+        t += 100.0;
+    }
+    assert!(steps >= 4, "{steps} steps");
+}
+
+#[test]
+fn what_a_long_step_has_there_at_once_the_hand_is_seen_to_have_drawn() {
+    // Each stroke is over in less than a step, so it is simply there at its turn — and the
+    // hand the scene waited for is at the end of it.
+    let mut engine = stepped(
+        12,
+        vec![
+            stroke("a", &[[100.0, 100.0], [160.0, 100.0]]),
+            stroke("b", &[[700.0, 400.0], [760.0, 400.0]]),
+        ],
+    );
+    let cues = cues_of(&engine);
+    for (id, end) in [("a", [160.0, 100.0]), ("b", [760.0, 400.0])] {
+        let cue = cue(&cues, id);
+        assert_eq!(cue.start, cue.end, "{id} takes no time");
+        assert!(cue.start > 0.0, "{id} waits for the hand");
+        let hand = hand_at(&mut engine, cue.start);
+        assert!(
+            hand.is_some_and(|hand| far(hand, end) < 0.01),
+            "{id}: {hand:?}"
+        );
+    }
 }
 
 #[test]
@@ -1017,4 +1193,52 @@ fn a_scene_that_draws_itself_has_the_hand_in_it_and_is_at_rest_without_it() {
         .collect();
     assert_eq!((times[0], times[times.len() - 1]), (0.0, 1.0));
     assert!(times.windows(2).all(|pair| pair[0] <= pair[1]));
+}
+
+#[test]
+fn the_file_that_draws_itself_has_the_hand_go_right_into_a_corner() {
+    // Drawn in about a sixth of a second, so the hand is written down only a few times
+    // over it — and at each corner whichever moment that is.
+    let zigzag = stroke(
+        "a",
+        &[
+            [300.0, 300.0],
+            [331.0, 210.0],
+            [359.0, 300.0],
+            [391.0, 210.0],
+            [418.0, 300.0],
+            [500.0, 300.0],
+        ],
+    );
+    let engine = scene(vec![zigzag.clone()]);
+    let svg = engine
+        .export_scene_svg(FRAME, &ExportOptions::default())
+        .unwrap();
+    let list = |after: &str, name: &str| -> String {
+        let (_, rest) = svg.split_once(after).unwrap();
+        let (_, rest) = rest.split_once(&format!("{name}=\"")).unwrap();
+        rest.split_once('"').unwrap().0.to_owned()
+    };
+    let moved: Vec<[f64; 2]> = list("type=\"translate\"", "values")
+        .split(';')
+        .map(|pair| {
+            let (x, y) = pair.split_once(' ').unwrap();
+            [x.parse().unwrap(), y.parse().unwrap()]
+        })
+        .collect();
+    // The file's own size over the scene's.
+    let view = list("<svg", "viewBox");
+    let across: f64 = view.split(' ').nth(2).unwrap().parse().unwrap();
+    let by = across / WIDE[0];
+    for corner in zigzag.points.as_ref().unwrap() {
+        let at = [(300.0 + corner[0]) * by, (300.0 + corner[1]) * by];
+        let nearest = moved
+            .iter()
+            .map(|place| far(*place, at))
+            .fold(f64::MAX, f64::min);
+        assert!(
+            nearest < 0.5 * by,
+            "it passes {nearest} from the corner at {corner:?}"
+        );
+    }
 }

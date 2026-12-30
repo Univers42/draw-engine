@@ -32,7 +32,7 @@ use crate::scene::playback::{
     MAX_HOLD_MS, MAX_SCENE_STEP,
 };
 use crate::scene::rig::{acts_done_ms, ACTED_HOLD_MS};
-use crate::scene::{is_frame, DrawElement};
+use crate::scene::{frame_children, is_frame, DrawElement};
 
 /// One scene, for the host that plays them: how long it takes to draw, how long it then
 /// stays, and how it gives way to the next.
@@ -118,6 +118,10 @@ pub struct SceneFacts {
     pub without_hold: Option<LengthFrom>,
     /// The one scene selected: its frame's id. `None` for several.
     pub frame_id: Option<String>,
+    /// Nothing is in any of them, so there is nothing to play: a frame takes only what
+    /// lies wholly inside it, and one drawn a little too small round a picture is as
+    /// empty as one drawn on blank board.
+    pub empty: bool,
     /// Their rhythm: how many pictures of the video a step lasts, and 0 for a smooth
     /// scene. `None` when they differ.
     pub step: Option<u32>,
@@ -478,8 +482,10 @@ impl DrawEngine {
     }
 
     /// Changes the entrance of everything selected by `change`, as one step of undo,
-    /// synced and saved like any edit. An entrance that says nothing the defaults do not
-    /// is not stored — nor one that says only what its scene says of everything in it.
+    /// synced and saved like any edit. What the defaults say is not stored, and neither is
+    /// an entrance that says nothing else; but a **kind someone chose** is, Draw too. A
+    /// scene can be told later how its things enter when they do not say, and one that was
+    /// told to be drawn has said.
     fn change_entrance(&mut self, change: impl Fn(&mut Entrance)) {
         let changed: Vec<DrawElement> = self
             .entering_selection()
@@ -487,8 +493,8 @@ impl DrawEngine {
             .filter_map(|element| {
                 let mut entrance = element.enter.clone().unwrap_or_default();
                 change(&mut entrance);
-                let said = !entrance.says_nothing_in(self.scene_entrance_of(element));
-                let next = said.then_some(entrance);
+                let entrance = entrance.without_defaults();
+                let next = (entrance != Entrance::default()).then_some(entrance);
                 (next != element.enter).then(|| {
                     let mut patched = element.clone();
                     patched.enter = next;
@@ -502,11 +508,8 @@ impl DrawEngine {
     }
 
     /// Sets how the selection enters, each `Some` being one thing to set and each `None`
-    /// one to leave as it is. One step of undo, synced and saved like any edit. An
-    /// entrance that says nothing the defaults do not is not stored.
-    ///
-    /// In a scene whose things enter some other way than drawn (`SceneTiming::enter`), a
-    /// thing told to be drawn keeps the word: left out, it would enter as the scene says.
+    /// one to leave as it is. One step of undo, synced and saved like any edit. A kind is
+    /// kept whatever it is; of the rest, what nothing said means is not stored.
     pub fn set_entrance(
         &mut self,
         kind: Option<EnterKind>,
@@ -548,7 +551,7 @@ impl DrawEngine {
     ) {
         self.change_entrance(|entrance| {
             if let Some(order) = order {
-                entrance.order = (order != DrawOrder::default()).then_some(order);
+                entrance.order = Some(order);
             }
             if let Some(kind) = kind {
                 entrance.kind = Some(kind);
@@ -560,7 +563,7 @@ impl DrawEngine {
                 entrance.with = Some(with);
             }
             if let Some(from) = from {
-                entrance.from = (from != WipeFrom::default()).then_some(from);
+                entrance.from = Some(from);
             }
         });
     }
@@ -779,6 +782,9 @@ impl DrawEngine {
                 [only] => Some(only.id.clone()),
                 _ => None,
             },
+            empty: selected
+                .iter()
+                .all(|frame| frame_children(self.scene.iter_ordered(), &frame.id).is_empty()),
             step,
             // Of one of them, when they share a step: they are shown at one rate today,
             // and a scene with a rate of its own would make this differ where steps agree.

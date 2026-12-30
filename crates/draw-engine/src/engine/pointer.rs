@@ -20,13 +20,22 @@ pub(crate) fn recorded(pressure: f64) -> f64 {
 }
 
 /// Adds to a stroke being drawn how hard the pointer pressed at the point just added:
-/// one pressure for each point, and never one without the other. Nothing for a stroke
-/// whose press began no record.
+/// one pressure for each point, and never one without the other.
 ///
 /// The first sample that differs from the press is what shows the device reads pressure
-/// at all, and from then on the stroke is drawn from the record (`begin_freedraw`).
-pub(crate) fn record_pressure(element: &mut DrawElement, pressure: f64) {
+/// at all, and from then on the stroke is drawn from the record (`begin_freedraw`). A
+/// stroke whose press began none — it was pressed as a mouse or a finger that cannot tell
+/// would be (`pressed`) — begins it there, with every sample before it pressed as the press
+/// was: it was a pen, and it had said so all along.
+pub(crate) fn record_pressure(element: &mut DrawElement, pressure: f64, pressed: f64) {
     let points = element.points.as_ref().map_or(0, Vec::len);
+    if element.pressures.is_none() {
+        let pressed = recorded(pressed);
+        if !pressure.is_finite() || recorded(pressure) == pressed {
+            return;
+        }
+        element.pressures = Some(vec![pressed]);
+    }
     let Some(pressures) = element.pressures.as_mut() else {
         return;
     };
@@ -347,15 +356,14 @@ impl DrawEngine {
         self.pointer_pressure = pressure;
     }
 
-    /// The pressure a press begins a stroke with, when the device gave one: a number
-    /// above nothing and other than a half.
+    /// The pressure a press begins a stroke with, when that alone says the device may read
+    /// one: a number above nothing and other than a half.
     ///
     /// A half is what the platform reports for a pointer that cannot tell — a mouse, most
     /// fingers — and is the oracle's own test: `const simulatePressure = event.pressure
     /// === 0.5` (`App.tsx@1118751f:9910`). Nothing at all is the same answer from the
-    /// platforms that report a finger as 0: a pointer that is down and pressing on
-    /// nothing has not been measured, and read as a pressure it would be the thinnest
-    /// line there is.
+    /// platforms that report a finger as 0. A pen can land on either, though, and is told
+    /// by the first sample that differs ([`record_pressure`]).
     fn pen_reading(&self) -> Option<f64> {
         let pressure = self.pointer_pressure;
         (pressure.is_finite() && pressure > 0.0 && pressure != NO_PRESSURE)
@@ -386,11 +394,12 @@ impl DrawEngine {
         // finger's has always thinned with its speed. The record is read from the first
         // sample that differs (`record_pressure`), and a stroke that ends with none is a
         // stroke a mouse drew (`end_freedraw`). The oracle reads any press that is not a
-        // half; that one departure is the only difference.
+        // half, and no stroke whose press is one.
         if let Some(pressure) = self.pen_reading() {
             element.pressures = Some(vec![pressure]);
             element.simulate_pressure = Some(true);
         }
+        self.pressed_at = self.pointer_pressure;
         let id = element.id.clone();
         self.scene.add(element);
         self.interaction = Some(Interaction::Freedraw { id, start: world });

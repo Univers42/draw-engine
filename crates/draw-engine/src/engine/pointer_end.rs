@@ -357,7 +357,7 @@ impl DrawEngine {
     /// Directly below the frame, or directly above its highest member when one sits above
     /// it (`getFrameChildrenInsertionIndex`, `frame.ts@1118751f:521-536`). A label counts
     /// with its shape's frame, since here only the shape carries it.
-    fn stack_under_frame(
+    pub(super) fn stack_under_frame(
         &mut self,
         frame: &str,
         joined: &std::collections::HashSet<String>,

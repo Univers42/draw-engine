@@ -146,6 +146,14 @@ pub struct FlatLines {
 
 /// Below this share of paper a picture is not a drawing on a sheet.
 const LEAST_PAPER: f32 = 0.35;
+/// Two places this far apart, in pixels, are asked how unlike they are ([`modelled`])…
+const MODELLED_OVER: usize = 3;
+/// …and in the middle one of all that are asked they are this unlike, in levels, when light
+/// falls on what is there. A flat colour's are the same, a painted wash's all but, and a
+/// scan's grain comes to half of this.
+const MODELLED: usize = 6;
+/// Fewer of its pixels than this inside a colour say nothing of the picture: a hundredth.
+const MODELLED_LEAST: usize = 100;
 /// More strokes than this at the reference size is texture, not drawing.
 const MOST_STROKES: usize = 3000;
 /// A line's own width, times this and a little, is the widest thing still a line.
@@ -292,6 +300,47 @@ fn reach_ends(stroke: &mut graph::RawStroke, soft: &[u8], w: usize, h: usize) {
     }
 }
 
+/// Whether what lies inside the picture's colours, `fat`, is **lit** and not coloured in: a
+/// photograph of things on a white table, which is paper nearly all over and has not one
+/// flat colour in what is not. Asked well inside each colour, clear of its edges.
+fn modelled(sorted: &ink::Ink, fat: &[u8]) -> bool {
+    let (w, h) = (sorted.w, sorted.h);
+    let within = grid::distance(fat, w, h);
+    // What nine pixels come to: one alone is its grain.
+    let mean = |x: usize, y: usize| -> [i32; 3] {
+        let mut sum = [0i32; 3];
+        for row in y - 1..=y + 1 {
+            for pixel in &sorted.rgb[row * w + x - 1..=row * w + x + 1] {
+                for (total, channel) in sum.iter_mut().zip(pixel) {
+                    *total += i32::from(*channel);
+                }
+            }
+        }
+        sum.map(|total| total / 9)
+    };
+    let unlike = |a: [i32; 3], b: [i32; 3]| {
+        (0..3)
+            .map(|c| (a[c] - b[c]).unsigned_abs())
+            .max()
+            .unwrap_or(0) as usize
+    };
+    let clear = MODELLED_OVER + 2;
+    let mut asked = 0usize;
+    let mut lit = 0usize;
+    for y in clear..h.saturating_sub(clear) {
+        for x in clear..w.saturating_sub(clear) {
+            if within[y * w + x] <= clear as f32 {
+                continue;
+            }
+            asked += 1;
+            let across = unlike(mean(x - MODELLED_OVER, y), mean(x + MODELLED_OVER, y));
+            let down = unlike(mean(x, y - MODELLED_OVER), mean(x, y + MODELLED_OVER));
+            lit += usize::from(across.max(down) >= MODELLED);
+        }
+    }
+    asked * MODELLED_LEAST >= w * h && lit * 2 > asked
+}
+
 impl LinePlan {
     /// Reads an RGBA picture, row by row.
     pub fn of(rgba: &[u8], width: usize, height: usize) -> Result<Self, String> {
@@ -430,6 +479,7 @@ impl LinePlan {
         let rings = || objects.iter().flat_map(|object| &object.areas);
         let count = strokes().count();
         let kind = if !sorted.sheet
+            || modelled(&sorted, &fat)
             || sorted.paper_share < LEAST_PAPER
             || count as f32 > MOST_STROKES as f32 * scale.max(1.0)
         {

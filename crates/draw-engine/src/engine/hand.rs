@@ -156,7 +156,7 @@ impl DrawEngine {
         view: [f64; 2],
         colours: HandColours,
     ) -> HandShown {
-        let arm = arm_length(frame, view);
+        let arm = arm_length(frame, view, camera.scale);
         let of = (
             with_side(with),
             pose.holding,

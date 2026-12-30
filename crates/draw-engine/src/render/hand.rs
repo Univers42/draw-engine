@@ -36,8 +36,9 @@ use crate::text::FontKey;
 /// Where the tip is at a share of an entrance, share after share.
 type Way = Vec<(f64, [f64; 2])>;
 
-/// How many steps a curve of an outline is followed in.
-const CURVE_STEPS: usize = 8;
+/// How far from the line's own end the tip may be while it goes round a curve, as a share of
+/// the longer side of what is drawn: a third of a pixel for one that fills a large screen.
+const OFF_THE_LINE: f64 = 0.0002;
 /// The quickest an arm goes from one side to the other and is still seen to, in
 /// milliseconds. A colour laid in sixteen sweeps in a fifth of a second is a shake: the
 /// hand crosses as often as it can be seen to, and stays level with the marker's front.
@@ -196,6 +197,7 @@ fn drawn_way(element: &DrawElement, ms: f64) -> Way {
             way
         };
     };
+    let off = element.width.abs().max(element.height.abs()) * OFF_THE_LINE;
     if has_line {
         let line = if line_of_its_own {
             along_points(points)
@@ -206,7 +208,7 @@ fn drawn_way(element: &DrawElement, ms: f64) -> Way {
             let mut line = Vec::new();
             for (ops, length) in &strokes {
                 line.extend(
-                    along(ops, CURVE_STEPS)
+                    along(ops, off)
                         .into_iter()
                         .map(|(so_far, at)| ((gone + so_far) / total.max(f64::MIN_POSITIVE), at)),
                 );
@@ -219,7 +221,7 @@ fn drawn_way(element: &DrawElement, ms: f64) -> Way {
     // The colour: once the line is done, when there is one, and all the way when not.
     let from = if has_line { PEN_FILL_FROM } else { 0.0 };
     let laid_in = ms * (1.0 - from);
-    let colour: Way = if let Some(outline) = solid_outline(&drawable) {
+    let colour: Way = if let Some(outline) = solid_outline(&drawable, off) {
         back_and_forth(&outline, BRUSH_SLANT, BRUSH_SWEEPS, laid_in)
     } else {
         hatched(&drawable, laid_in)
@@ -234,18 +236,13 @@ fn drawn_way(element: &DrawElement, ms: f64) -> Way {
     way
 }
 
-/// The outline a drawable's solid colour fills.
-fn solid_outline(drawable: &draw_rough::Drawable) -> Option<Vec<[f64; 2]>> {
+/// The outline a drawable's solid colour fills, to within `off`.
+fn solid_outline(drawable: &draw_rough::Drawable, off: f64) -> Option<Vec<[f64; 2]>> {
     let set = drawable
         .sets
         .iter()
         .find(|set| set.kind == OpSetKind::FillPath)?;
-    Some(
-        along(&set.ops, CURVE_STEPS)
-            .into_iter()
-            .map(|(_, at)| at)
-            .collect(),
-    )
+    Some(along(&set.ops, off).into_iter().map(|(_, at)| at).collect())
 }
 
 /// The way over a hatching: from one of its strokes to another further on, as many as can
@@ -274,11 +271,11 @@ fn hatched(drawable: &draw_rough::Drawable, ms: f64) -> Way {
     (0..=count)
         .filter_map(|turn| {
             let index = (strokes.len() - 1) * turn / count.max(1);
-            let way = along(&strokes[index].0, 1);
+            let ends = along(&strokes[index].0, f64::INFINITY);
             let at = if turn % 2 == 0 {
-                way.first()
+                ends.first()
             } else {
-                way.last()
+                ends.last()
             }?;
             Some((if turn == count { 1.0 } else { begins[index] }, at.1))
         })
@@ -488,6 +485,15 @@ fn ink_for(element: &DrawElement, kind: EnterKind) -> String {
     }
 }
 
+/// Where the tip is at `t`, straight from one place of its way to the next.
+fn between_places(a: (f64, [f64; 2]), b: (f64, [f64; 2]), t: f64) -> [f64; 2] {
+    let share = ((t - a.0) / (b.0 - a.0).max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
+    [
+        a.1[0] + (b.1[0] - a.1[0]) * share,
+        a.1[1] + (b.1[1] - a.1[1]) * share,
+    ]
+}
+
 /// The track of the hand through a scene whose timeline is `cues`.
 ///
 /// `element` finds a thing by its id; `over` is the box each thing being uncovered is
@@ -501,7 +507,10 @@ pub fn track_of<'a>(
 ) -> Track {
     let mut stints: Vec<Stint> = Vec::new();
     let mut together: Option<(EnterKind, f64, f64)> = None;
-    for cue in cues.iter().filter(|cue| cue.end > cue.start) {
+    // What is over in less than a step of a stepped scene is there at once, at its turn: the
+    // hand the scene waited for is at the end of it then.
+    let seen = |cue: &&Cue| cue.end > cue.start || (cue.by_pen && cue.lead > 0.0);
+    for cue in cues.iter().filter(seen) {
         let Some(element) = element(&cue.id) else {
             continue;
         };
@@ -525,10 +534,16 @@ pub fn track_of<'a>(
             .filter(|(share, _)| *share <= drawn_by + 1e-9)
             .map(|(share, at)| (begins + share * whole, at))
             .collect();
-        // Never before its turn: in a stepped scene a step of it is there at once.
+        // Never before its turn: in a stepped scene a step of it is there at once, and the
+        // tip is at the end of that much.
         if let Some(first) = way.iter().rposition(|(t, _)| *t < cue.start) {
+            let before = way[first];
+            let there = match way.get(first + 1) {
+                Some(next) => between_places(before, *next, cue.start),
+                None => before.1,
+            };
             way.drain(..first);
-            way[0].0 = cue.start;
+            way[0] = (cue.start, there);
         }
         stints.push(Stint {
             id: cue.id.clone(),
@@ -548,28 +563,36 @@ const SHORT_SIDE: f64 = 500.0;
 /// How large the hand is drawn, in pixels to a unit of its own drawing, over a scene
 /// `frame` wide and high in a picture `view` wide and high.
 ///
-/// A share of the scene **as it would fill the picture**, and nothing to do with where the
-/// camera is: the same size at any zoom. On a phone held upright, where a wide scene is a
-/// strip across the middle, it is a hand for the strip and not one for the screen, which
-/// would cover all of it.
-pub fn hand_scale(frame: [f64; 2], view: [f64; 2]) -> f64 {
+/// A share of the scene **as it fills the picture**, however near the camera goes: the same
+/// size at any zoom from there in. On a phone held upright, where a wide scene is a strip
+/// across the middle, it is a hand for the strip and not one for the screen, which would
+/// cover all of it.
+///
+/// And of the scene **as it is seen** where it is smaller than that: a scene played where it
+/// lies on the board, with nobody gone up to it, has a hand for what there is of it to see.
+/// `zoom` is how large a unit of the scene is on the screen.
+pub fn hand_scale(frame: [f64; 2], view: [f64; 2], zoom: f64) -> f64 {
     let (width, height) = (frame[0].abs(), frame[1].abs());
     if !(width > 0.0 && height > 0.0) {
         return view[0].min(view[1]) / SHORT_SIDE;
     }
     let fits = (view[0] / width).min(view[1] / height);
-    width.min(height) * fits / SHORT_SIDE
+    let seen = if zoom > 0.0 { fits.min(zoom) } else { fits };
+    width.min(height) * seen / SHORT_SIDE
 }
 
 /// How long an arm is made to a whole number of, so that it is not another drawing whenever
 /// the window is a pixel larger.
 const ARM_STEP: f64 = 250.0;
+/// In so many of those: long enough beside a scene a hundredth of the picture.
+const LONGEST_ARM: f64 = 640.0;
 
 /// How long the arm is over a scene `frame` in a picture `view`, in units of the hand's own
 /// drawing: enough to run off the picture from any corner of it.
-pub fn arm_length(frame: [f64; 2], view: [f64; 2]) -> f64 {
-    let across = view[0].hypot(view[1]) * 1.2 / hand_scale(frame, view).max(f64::MIN_POSITIVE);
-    (across / ARM_STEP).ceil().clamp(1.0, 64.0) * ARM_STEP
+pub fn arm_length(frame: [f64; 2], view: [f64; 2], zoom: f64) -> f64 {
+    let scale = hand_scale(frame, view, zoom).max(f64::MIN_POSITIVE);
+    let across = view[0].hypot(view[1]) * 1.2 / scale;
+    (across / ARM_STEP).ceil().clamp(1.0, LONGEST_ARM) * ARM_STEP
 }
 
 /// How far to either side of how it is drawn the hand turns about its tip, in radians.
@@ -597,7 +620,7 @@ pub fn placed_hand(
     frame: [f64; 2],
     view: [f64; 2],
 ) -> [f64; 6] {
-    let scale = hand_scale(frame, view);
+    let scale = hand_scale(frame, view, camera.scale);
     let side = if with == DrawsWith::Left { -1.0 } else { 1.0 };
     let tip = world_to_screen(camera, pose.at[0], pose.at[1]);
     // Half the scene as it fills the picture; the picture itself for a scene of no size.

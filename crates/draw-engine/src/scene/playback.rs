@@ -139,21 +139,16 @@ impl Entrance {
         self.order.unwrap_or_default()
     }
 
-    /// Whether this says nothing the defaults do not: the entrance that is not stored.
-    pub fn is_default(&self) -> bool {
-        self.says_nothing_in(EnterKind::Draw)
-    }
-
-    /// [`Self::is_default`] in a scene whose things enter as `scene`. There, a thing told
-    /// to be **drawn** has said something, and so its word is kept: left out, it would
-    /// come in as the scene says. A kind other than Draw is always said.
-    pub fn says_nothing_in(&self, scene: EnterKind) -> bool {
-        self.kind
-            .is_none_or(|kind| kind == EnterKind::Draw && scene == EnterKind::Draw)
-            && self.speed() == EnterSpeed::Normal
-            && !self.with()
-            && self.from() == WipeFrom::default()
-            && self.order() == DrawOrder::default()
+    /// This with everything left out that nothing said means already. Not its kind: a thing
+    /// told to be drawn is drawn whatever its scene is told later.
+    pub fn without_defaults(self) -> Self {
+        Self {
+            kind: self.kind,
+            speed: self.speed.filter(|speed| *speed != EnterSpeed::Normal),
+            with: self.with.filter(|with| *with),
+            from: self.from.filter(|from| *from != WipeFrom::default()),
+            order: self.order.filter(|order| *order != DrawOrder::default()),
+        }
     }
 }
 

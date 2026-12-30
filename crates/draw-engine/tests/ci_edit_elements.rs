@@ -586,3 +586,76 @@ fn skips_a_size_that_is_no_size_and_a_label_on_its_own() {
         .edit_elements(r#"{"edits":[{"id":"right","width":"wide"}]}"#)
         .is_none());
 }
+
+// ------------------------------------------------------------------- how it is played
+
+/// A thing's entrance and its scene's rhythm, said by id: what the Enter and the Scene
+/// rows write, as one step, and the person's selection still theirs.
+#[test]
+fn says_how_a_thing_enters_and_how_its_scene_is_played() {
+    let frame = |id: &str, y: f64| {
+        let area = Geometry {
+            x: 0.0,
+            y,
+            width: 400.0,
+            height: 300.0,
+        };
+        named(create_element_default(DrawElementType::Frame, area), id)
+    };
+    let mut card = named(filled(box_at(40.0, 40.0, 80.0, 60.0)), "card");
+    card.frame_id = Some("one".into());
+    let mut engine = engine_with_scene(vec![card, frame("one", 0.0), frame("two", 400.0)]);
+    engine.select(vec!["two".into()]);
+
+    let done = engine
+        .edit_elements(&edits(serde_json::json!([
+            { "id": "card", "enter": { "kind": "wipe", "from": "top", "stay": 800 } },
+            { "id": "one", "scene": { "step": 2, "enter": "cut", "hold": 300, "pen": "right" } },
+            { "id": "one", "enter": { "kind": "cut" } },
+            { "id": "card", "scene": { "step": 2 } },
+        ])))
+        .expect("it reads");
+    assert_eq!(done.edited, ["card", "one"]);
+    assert_eq!(
+        done.skipped,
+        ["one", "card"],
+        "a frame does not come in, and only a frame is a scene"
+    );
+
+    let as_json = |id: &str| serde_json::to_value(get(&engine, id)).expect("an element");
+    assert_eq!(
+        as_json("card")["enter"],
+        serde_json::json!({ "kind": "wipe", "from": "top" })
+    );
+    assert_eq!(
+        as_json("card")["leave"],
+        serde_json::json!({ "kind": "cut", "stay": 800 })
+    );
+    assert_eq!(
+        as_json("one")["scene"],
+        serde_json::json!({ "hold": 300, "step": 2, "enter": "cut", "pen": "right" })
+    );
+    assert_eq!(
+        as_json("two")["scene"],
+        serde_json::json!({ "pen": "right" }),
+        "one hand draws the whole film"
+    );
+    assert_eq!(engine.get_selection(), ["two"]);
+
+    engine.undo();
+    let undone = get(&engine, "card");
+    assert!(undone.enter.is_none() && undone.leave.is_none(), "one step");
+    assert!(get(&engine, "two").scene.is_none());
+
+    engine.redo();
+    let back = serde_json::json!([
+        { "id": "card", "enter": { "stay": -1 } },
+        { "id": "one", "scene": { "step": 0, "pen": "none" } },
+    ]);
+    engine.edit_elements(&edits(back)).expect("it reads");
+    assert!(get(&engine, "card").leave.is_none(), "it stays to the end");
+    let scene = get(&engine, "one")
+        .scene
+        .expect("its hold is still its own");
+    assert_eq!((scene.step, scene.pen), (None, None));
+}

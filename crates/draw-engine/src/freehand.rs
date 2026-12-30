@@ -168,7 +168,7 @@ impl<'a> Ink<'a> {
 
 /// The furthest from its sample a corner's outline goes, in half-widths of the line: a
 /// spike sharper than sixty degrees is cut short.
-const FURTHEST_CORNER: f64 = 2.0;
+pub const FURTHEST_CORNER: f64 = 2.0;
 
 /// The two sides of a stroke: for each sample that has a direction, a point a radius to
 /// its left and one a radius to its right, and which sample that was.
@@ -227,8 +227,10 @@ fn sides(
             }
         };
         // A line that carries its own width is as wide going into a corner as along its
-        // runs: its two sides meet further out than the line is wide, by as much as the
-        // corner is sharp. (One whose width is worked out keeps the outline it always had.)
+        // runs: its two sides meet half way between the runs, whichever is the longer, and
+        // further out than the line is wide, by as much as the corner is sharp. (One whose
+        // width is worked out keeps the outline it always had.)
+        let mut along = (dx / length, dy / length);
         let radius = if pressures.is_some() && turns.get(i) == Some(&true) {
             let step = |a: [f64; 2], b: [f64; 2]| {
                 let (x, y) = (b[0] - a[0], b[1] - a[1]);
@@ -239,11 +241,18 @@ fn sides(
             let half_turn = ((1.0 + into.0 * out.0 + into.1 * out.1) / 2.0)
                 .max(0.0)
                 .sqrt();
+            // A line that turns right back on itself has no way half between: it keeps the
+            // one its neighbours give it.
+            let (x, y) = (into.0 + out.0, into.1 + out.1);
+            let both = x.hypot(y);
+            if both > 1e-9 {
+                along = (x / both, y / both);
+            }
             radius / half_turn.max(1.0 / FURTHEST_CORNER)
         } else {
             radius
         };
-        let (nx, ny) = (-dy / length * radius, dx / length * radius);
+        let (nx, ny) = (-along.1 * radius, along.0 * radius);
         left.push([x + nx, y + ny]);
         right.push([x - nx, y - ny]);
         samples.push(i);
@@ -696,7 +705,7 @@ pub const CORNER_STRAIGHT_DEG: f64 = 5.0;
 
 /// How far the line turns at `at`, from the step into it to the step out of it, in
 /// degrees from 0 to 180. Nothing where either step has no length.
-fn turn_between(before: [f64; 2], at: [f64; 2], after: [f64; 2]) -> f64 {
+pub(crate) fn turn_between(before: [f64; 2], at: [f64; 2], after: [f64; 2]) -> f64 {
     let into = [at[0] - before[0], at[1] - before[1]];
     let out = [after[0] - at[0], after[1] - at[1]];
     let lengths = into[0].hypot(into[1]) * out[0].hypot(out[1]);

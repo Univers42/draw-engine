@@ -388,6 +388,19 @@ impl Track {
         &self.stints
     }
 
+    /// Every moment the tip may turn at, in order: the places its way is laid by. Between two
+    /// of them it goes straight, or — crossing, or in a hurry — smoothly.
+    pub fn turns(&self) -> Vec<f64> {
+        let mut turns: Vec<f64> = self
+            .stints
+            .iter()
+            .flat_map(|stint| stint.way.iter().map(|(t, _)| *t))
+            .collect();
+        turns.sort_by(f64::total_cmp);
+        turns.dedup();
+        turns
+    }
+
     /// Whether the hand goes from stint `index` straight to the next, or out and back in.
     fn goes_across(&self, index: usize) -> bool {
         match (self.stints.get(index), self.stints.get(index + 1)) {

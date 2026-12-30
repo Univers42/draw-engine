@@ -158,6 +158,14 @@ pub const PLAN_DRAWN_BY: f64 = 0.9;
 /// box's units, and so not filled by a disc. A turn alone does not say: a gentle one
 /// leaves as wide a notch in a line ten times as fat as a sharp one does in a thin one.
 const NOTCH: f64 = 0.25;
+/// The longer side of the smallest box [`NOTCH`] is said for. A smaller one was brought in
+/// at depth and is seen as large as any other, so its widest notch is as much smaller.
+const NOTCH_BOX: f64 = 100.0;
+
+/// The widest notch left in what is laid over a box `width` by `height`.
+fn notch_in(width: f64, height: f64) -> f64 {
+    NOTCH * (width.max(height) / NOTCH_BOX).min(1.0)
+}
 
 /// What of a picture is uncovered at a moment of its being drawn in, in the picture's own
 /// box (`0, 0` its top-left corner, in its own units): everything the painter clips it to.
@@ -206,8 +214,8 @@ fn winding(ring: &[[f64; 2]]) -> f64 {
 
 impl Uncovered {
     /// Lays a fat line along `points`, `half` to a side, round at its ends and at every
-    /// turn sharp enough to need it.
-    fn lay(&mut self, points: &[[f64; 2]], half: f64) {
+    /// turn that would leave a notch wider than `notch`.
+    fn lay(&mut self, points: &[[f64; 2]], half: f64, notch: f64) {
         let Some((&first, rest)) = points.split_first() else {
             return;
         };
@@ -233,7 +241,7 @@ impl Uncovered {
             if let Some(was) = before {
                 let turn = (heading - was + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
                     - std::f64::consts::PI;
-                if turn.abs() * half > NOTCH {
+                if turn.abs() * half > notch {
                     self.discs.push([from[0], from[1], half]);
                 }
             }
@@ -294,7 +302,11 @@ pub fn scribble(width: f64, height: f64, progress: f64) -> Uncovered {
     let mut uncovered = Uncovered::default();
     let (way, half) = scribble_way(width, height);
     if progress > 0.0 {
-        uncovered.lay(&partial_points(&way, progress.min(1.0)), half);
+        uncovered.lay(
+            &partial_points(&way, progress.min(1.0)),
+            half,
+            notch_in(width, height),
+        );
     }
     if progress >= 1.0 {
         uncovered.tip = None;
@@ -343,7 +355,7 @@ pub fn uncover(
             let way = line_way(&line.points, plan.aspect);
             let points: Vec<[f64; 2]> = line.points.iter().map(place).collect();
             if way <= left {
-                uncovered.lay(&points, line.half * unit);
+                uncovered.lay(&points, line.half * unit, notch_in(width, height));
                 left -= way;
             } else {
                 // Cut where the pen is, by the length it has gone — measured on the
@@ -358,7 +370,7 @@ pub fn uncover(
                     .iter()
                     .map(|p| [p[0] * width, p[1] * plan.aspect * height])
                     .collect();
-                uncovered.lay(&cut, line.half * unit);
+                uncovered.lay(&cut, line.half * unit, notch_in(width, height));
                 all_drawn = false;
                 break 'drawing;
             }
@@ -1044,20 +1056,40 @@ pub fn partial_outline_by_pen(sets: &[OpSet], share: f64) -> Vec<OpSet> {
     }]
 }
 
+/// The most steps one curve is followed in, however long.
+const MOST_STEPS: f64 = 96.0;
+
+/// How many straight steps `op`, drawn from `from`, is followed in so that no moment of it
+/// is further than `off` from where the curve is cut at that moment.
+///
+/// Between two cuts a step apart in the curve's parameter, a straight line gone along evenly
+/// strays from the curve by an eighth of the step's square times how hard the curve bends:
+/// at the most six times the larger of the two bends of its control points. That counts what
+/// it speeds up as well as what it turns, so a line rough drew as a curve is held to it too.
+fn steps_of(from: [f64; 2], op: &Op, off: f64) -> usize {
+    let Op::BCurveTo([x1, y1, x2, y2, x, y]) = *op else {
+        return 1;
+    };
+    let bend = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+        (a[0] - 2.0 * b[0] + c[0]).hypot(a[1] - 2.0 * b[1] + c[1])
+    };
+    let most = bend(from, [x1, y1], [x2, y2]).max(bend([x1, y1], [x2, y2], [x, y]));
+    let steps = (0.75 * most / off.max(f64::MIN_POSITIVE)).sqrt().ceil();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let steps = steps.clamp(1.0, MOST_STEPS) as usize;
+    steps
+}
+
 /// Where the end of `ops` is as they are drawn, each with how far along it that is by the
-/// measure a part of them is taken by ([`partial_ops`]): a curve in `pieces` steps, each
-/// exactly where the curve is cut there. The first is where the pen is put down.
-pub fn along(ops: &[Op], pieces: usize) -> Vec<(f64, [f64; 2])> {
+/// measure a part of them is taken by ([`partial_ops`]): straight from each to the next is
+/// never further than `off` from where they are cut. The first is where the pen is put down.
+pub fn along(ops: &[Op], off: f64) -> Vec<(f64, [f64; 2])> {
     let mut at = [0.0, 0.0];
     let mut gone = 0.0;
     let mut way = Vec::new();
     for op in ops {
         let length = length_of(at, op);
-        let steps = if matches!(op, Op::BCurveTo(_)) {
-            pieces.max(1)
-        } else {
-            1
-        };
+        let steps = steps_of(at, op, off);
         for step in 1..=steps {
             #[allow(clippy::cast_precision_loss)]
             let t = step as f64 / steps as f64;

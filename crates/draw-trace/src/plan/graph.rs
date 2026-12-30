@@ -239,9 +239,14 @@ impl Graph {
     }
 
     /// Takes the spurs off, draws each crossing in to one node, and makes one edge of two
-    /// that meet at a node nothing else does — until nothing changes.
+    /// that meet at a node nothing else does — until nothing changes. Every round takes an
+    /// edge away, so there is a last one.
+    ///
+    /// All the crossings there are in one round, and all the nodes passed through: a
+    /// picture of a thousand crossings is not a thousand rounds. Only what a join has
+    /// changed the ends of waits for the next.
     fn tidy(&mut self, scale: f32) {
-        for _ in 0..24 {
+        loop {
             let mut changed = false;
             let ends = self.ends_at();
             // Spurs: open at one end, at a fork at the other, and adding nothing — the ink
@@ -288,63 +293,24 @@ impl Graph {
             // and a longer one when every other arm at both its ends runs on along it —
             // two lines crossing at a slant are one thinned line for as long as they
             // overlap, where the bar of an H, as long, has its arms square to it.
-            let stub = self.edges.iter().enumerate().position(|(index, edge)| {
-                if !(edge.alive
-                    && edge.a != edge.b
-                    && ends[edge.a].len() >= 3
-                    && ends[edge.b].len() >= 3)
-                {
-                    return false;
+            let mut settled = vec![true; self.nodes.len()];
+            for index in 0..self.edges.len() {
+                if self.is_stub(index, &ends, &settled) {
+                    self.draw_in(index, &ends, &mut settled);
+                    changed = true;
                 }
-                let length = length_of(&edge.points);
-                let wide = self.nodes[edge.a].radius + self.nodes[edge.b].radius;
-                if length < 0.6 * wide + 2.0 {
-                    return true;
-                }
-                length < 4.0 * wide + 4.0
-                    && [(edge.a, true), (edge.b, false)]
-                        .iter()
-                        .all(|&(node, start)| {
-                            let out = self.leaving((index, start));
-                            ends[node].iter().filter(|end| end.0 != index).all(|&end| {
-                                let way = self.leaving(end);
-                                way[0] * out[0] + way[1] * out[1] < ALONG
-                            })
-                        })
-            });
-            if let Some(index) = stub {
-                let (a, b) = (self.edges[index].a, self.edges[index].b);
-                let length = length_of(&self.edges[index].points);
-                self.edges[index].alive = false;
-                let (pa, pb) = (self.nodes[a].at, self.nodes[b].at);
-                let middle = [(pa[0] + pb[0]) / 2.0, (pa[1] + pb[1]) / 2.0];
-                self.nodes[a].at = middle;
-                // As wide as the whole of what it stands for: the two forks and the
-                // stub between them, so that a stroke goes straight across all of it.
-                self.nodes[a].radius =
-                    self.nodes[a].radius.max(self.nodes[b].radius) + length / 2.0;
-                for edge in self.edges.iter_mut().filter(|edge| edge.alive) {
-                    if edge.b == b {
-                        edge.b = a;
-                    }
-                    if edge.a == b {
-                        edge.a = a;
-                    }
-                    let last = edge.points.len() - 1;
-                    if edge.a == a {
-                        edge.points[0] = middle;
-                    }
-                    if edge.b == a {
-                        edge.points[last] = middle;
-                    }
-                }
+            }
+            if changed {
                 continue;
             }
             // Two edges and nothing else at a node: one line passing through.
-            let through = (0..self.nodes.len())
-                .find(|&node| ends[node].len() == 2 && ends[node][0].0 != ends[node][1].0);
-            if let Some(node) = through {
-                let (first, second) = (ends[node][0], ends[node][1]);
+            for node in 0..self.nodes.len() {
+                let &[first, second] = ends[node].as_slice() else {
+                    continue;
+                };
+                if !settled[node] || first.0 == second.0 {
+                    continue;
+                }
                 let mut tail = self.take_from(second, node);
                 let head = &mut self.edges[first.0];
                 // The first edge, turned so that it ends at the node.
@@ -356,9 +322,74 @@ impl Graph {
                 head.points.extend(tail.points.drain(1..));
                 head.half.extend(tail.half.drain(1..));
                 head.b = tail.b;
-                continue;
+                // Which end of which edge is at these has changed.
+                settled[head.a] = false;
+                settled[head.b] = false;
+                changed = true;
             }
-            break;
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    /// Whether the edge `index` is the stub of a crossing, asked of ends that are as they
+    /// were when `ends` was made: `settled` says of each node whether its are.
+    fn is_stub(&self, index: usize, ends: &[Vec<End>], settled: &[bool]) -> bool {
+        let edge = &self.edges[index];
+        if !(edge.alive
+            && edge.a != edge.b
+            && settled[edge.a]
+            && settled[edge.b]
+            && ends[edge.a].len() >= 3
+            && ends[edge.b].len() >= 3)
+        {
+            return false;
+        }
+        let length = length_of(&edge.points);
+        let wide = self.nodes[edge.a].radius + self.nodes[edge.b].radius;
+        if length < 0.6 * wide + 2.0 {
+            return true;
+        }
+        length < 4.0 * wide + 4.0
+            && [(edge.a, true), (edge.b, false)]
+                .iter()
+                .all(|&(node, start)| {
+                    let out = self.leaving((index, start));
+                    ends[node].iter().filter(|end| end.0 != index).all(|&end| {
+                        // From further off than a pairing asks: an arm bends on its way
+                        // in to a fork, to meet the other half way between them.
+                        let way = self.leaving_by(end, 2.0);
+                        way[0] * out[0] + way[1] * out[1] < ALONG
+                    })
+                })
+    }
+
+    /// Draws the stub `index` in to one node, half way along it.
+    fn draw_in(&mut self, index: usize, ends: &[Vec<End>], settled: &mut [bool]) {
+        let (a, b) = (self.edges[index].a, self.edges[index].b);
+        let length = length_of(&self.edges[index].points);
+        self.edges[index].alive = false;
+        let (pa, pb) = (self.nodes[a].at, self.nodes[b].at);
+        let middle = [(pa[0] + pb[0]) / 2.0, (pa[1] + pb[1]) / 2.0];
+        self.nodes[a].at = middle;
+        // As wide as the whole of what it stands for: the two forks and the stub between
+        // them, so that a stroke goes straight across all of it.
+        self.nodes[a].radius = self.nodes[a].radius.max(self.nodes[b].radius) + length / 2.0;
+        settled[a] = false;
+        settled[b] = false;
+        for &(at, starts) in ends[a].iter().chain(&ends[b]) {
+            let edge = &mut self.edges[at];
+            let last = edge.points.len() - 1;
+            if starts {
+                edge.a = a;
+                edge.points[0] = middle;
+                settled[edge.b] = false;
+            } else {
+                edge.b = a;
+                edge.points[last] = middle;
+                settled[edge.a] = false;
+            }
         }
     }
 
@@ -385,9 +416,14 @@ impl Graph {
     /// The way an edge leaves its node at `end`: a unit vector toward the point a little
     /// along it — far enough to be clear of the node's own muddle.
     fn leaving(&self, end: End) -> [f32; 2] {
+        self.leaving_by(end, 1.0)
+    }
+
+    /// [`Self::leaving`], told by a point `times` as far along.
+    fn leaving_by(&self, end: End, times: f32) -> [f32; 2] {
         let edge = &self.edges[end.0];
         let node = if end.1 { edge.a } else { edge.b };
-        let along = (2.0 * self.nodes[node].radius + 2.0).max(5.0);
+        let along = times * (2.0 * self.nodes[node].radius + 2.0).max(5.0);
         let from = self.nodes[node].at;
         let mut walked = 0.0;
         let mut to = from;

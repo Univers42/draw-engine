@@ -32,8 +32,13 @@ impl Sheet {
     fn line(&mut self, a: [f32; 2], b: [f32; 2], width: f32, colour: [f32; 3]) -> &mut Self {
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
         let squared = (dx * dx + dy * dy).max(1e-9);
-        for y in 0..self.h {
-            for x in 0..self.w {
+        // Only where it can be: a picture of hundreds of marks is drawn mark by mark.
+        let reach = |i: usize, side: usize| {
+            let (low, high) = (a[i].min(b[i]) - width, a[i].max(b[i]) + width);
+            (low.max(0.0) as usize)..((high + 2.0).max(0.0) as usize).min(side)
+        };
+        for y in reach(1, self.h) {
+            for x in reach(0, self.w) {
                 let p = [x as f32 + 0.5, y as f32 + 0.5];
                 let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / squared).clamp(0.0, 1.0);
                 let gap = (p[0] - a[0] - dx * t).hypot(p[1] - a[1] - dy * t);
@@ -96,6 +101,95 @@ impl Sheet {
                 pixels[y * w + x] = sum.map(|value| value / 9.0);
             }
         }
+        Self { w, h, pixels }
+    }
+
+    /// The sheet as it comes back from a JPEG file of this quality: brightness and colour
+    /// apart, colour at half the size, each square of eight pixels as rounded waves — by
+    /// the tables of the standard's own annex K, scaled as every encoder scales them.
+    fn as_jpeg(&self, quality: f32) -> Self {
+        const LUMA: [u8; 64] = [
+            16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57,
+            69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55,
+            64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100,
+            103, 99,
+        ];
+        const CHROMA: [u8; 16] = [
+            17, 18, 24, 47, 18, 21, 26, 66, 24, 26, 56, 99, 47, 66, 99, 99,
+        ];
+        let share = if quality < 50.0 {
+            50.0 / quality
+        } else {
+            2.0 - quality / 50.0
+        };
+        let cosines: [f32; 64] = std::array::from_fn(|i| {
+            let (v, at) = (i / 8, i % 8);
+            let scale = if v == 0 { 0.125f32.sqrt() } else { 0.5 };
+            scale * ((2 * at + 1) as f32 * v as f32 * std::f32::consts::PI / 16.0).cos()
+        });
+        let waves = |v: usize, at: usize| cosines[8 * v + at];
+        let through = |plane: &[f32], w: usize, h: usize, luma: bool| -> Vec<f32> {
+            let mut out = vec![0.0f32; w * h];
+            for (by, bx) in (0..h.div_ceil(8)).flat_map(|y| (0..w.div_ceil(8)).map(move |x| (y, x)))
+            {
+                let at = |x: usize, y: usize| (8 * by + y).min(h - 1) * w + (8 * bx + x).min(w - 1);
+                let square: [f32; 64] = std::array::from_fn(|p| plane[at(p % 8, p / 8)]);
+                let mut kept = [0.0f32; 64];
+                for (i, value) in kept.iter_mut().enumerate() {
+                    let (v, u) = (i / 8, i % 8);
+                    let sum: f32 = (0..64)
+                        .map(|p| square[p] * waves(u, p % 8) * waves(v, p / 8))
+                        .sum();
+                    let table = if luma {
+                        LUMA[i]
+                    } else if u < 4 && v < 4 {
+                        CHROMA[4 * v + u]
+                    } else {
+                        99
+                    };
+                    let step = (f32::from(table) * share).round().max(1.0);
+                    *value = (sum / step).round() * step;
+                }
+                for p in 0..64 {
+                    out[at(p % 8, p / 8)] = (0..64)
+                        .map(|i| kept[i] * waves(i % 8, p % 8) * waves(i / 8, p / 8))
+                        .sum();
+                }
+            }
+            out
+        };
+        let (w, h) = (self.w, self.h);
+        let of = |r: f32, g: f32, b: f32, plus: f32| -> Vec<f32> {
+            let one = |p: &[f32; 3]| r * p[0] + g * p[1] + b * p[2] + plus;
+            self.pixels.iter().map(one).collect()
+        };
+        let luma = through(&of(0.299, 0.587, 0.114, -128.0), w, h, true);
+        let (half_w, half_h) = (w.div_ceil(2), h.div_ceil(2));
+        let halved = |full: Vec<f32>| {
+            let small: Vec<f32> = (0..half_w * half_h)
+                .map(|at| {
+                    let (x, y) = (2 * (at % half_w), 2 * (at / half_w));
+                    let (x1, y1) = ((x + 1).min(w - 1), (y + 1).min(h - 1));
+                    (full[y * w + x] + full[y * w + x1] + full[y1 * w + x] + full[y1 * w + x1])
+                        / 4.0
+                })
+                .collect();
+            through(&small, half_w, half_h, false)
+        };
+        let blue = halved(of(-0.1687, -0.3313, 0.5, 0.0));
+        let red = halved(of(0.5, -0.4187, -0.0813, 0.0));
+        let pixels = (0..w * h)
+            .map(|at| {
+                let small = (at / w) / 2 * half_w + (at % w) / 2;
+                let (y, cb, cr) = (luma[at] + 128.0, blue[small], red[small]);
+                [
+                    y + 1.402 * cr,
+                    y - 0.3441 * cb - 0.7141 * cr,
+                    y + 1.772 * cb,
+                ]
+                .map(|value| value.round().clamp(0.0, 255.0))
+            })
+            .collect();
         Self { w, h, pixels }
     }
 
@@ -281,6 +375,55 @@ fn a_cross_is_two_strokes_and_a_colour_under_a_line_is_an_area_under_it() {
     assert!(arms.iter().all(|&l| (l - 96.0).abs() < 6.0), "{arms:?}");
 }
 
+/// However many crossings there are: a hatched wall is as many strokes as it was drawn with.
+/// Two lines crossing at a slant thin to a stub with a fork at each end, and past
+/// twenty-four of them in one picture the rest were left as five pieces each.
+#[test]
+fn every_crossing_is_two_strokes_however_many_there_are() {
+    for side in [3usize, 12] {
+        let cell = 1024.0 / side as f32;
+        let mut sheet = Sheet::new(1024, 1024, PAPER);
+        for index in 0..side * side {
+            let middle = |i: usize| (i as f32 + 0.5) * cell;
+            let (x, y) = (middle(index % side), middle(index / side));
+            let (dx, dy) = (0.36 * cell, 0.2 * cell);
+            sheet.line([x - dx, y - dy], [x + dx, y + dy], 5.0, INK);
+            sheet.line([x - dx, y + dy], [x + dx, y - dy], 5.0, INK);
+        }
+        let plan = sheet.plan();
+        assert_eq!(
+            plan.stats.lines,
+            2 * side * side,
+            "of {} crossings",
+            side * side
+        );
+    }
+}
+
+/// A clean drawing leaves nothing out, and is not told that it did: the crumbs of
+/// in-between colour along the outer side of an outline are that line's soft edge. A
+/// boat drawn with a pen and three colours in it said "39 marks too small to draw are left out",
+/// and nothing was missing. What stands alone on the paper is still counted.
+#[test]
+fn the_soft_edge_of_an_outline_is_not_counted_as_marks_left_out() {
+    let sail = |sheet: &mut Sheet| {
+        sheet.disc([260.0, 260.0], 153.0, INK);
+        sheet.disc([260.0, 260.0], 147.0, [232.0, 89.0, 12.0]);
+        sheet.disc([560.0, 120.0], 83.0, INK);
+        sheet.disc([560.0, 120.0], 77.0, [165.0, 216.0, 255.0]);
+        sheet.line([460.0, 460.0], [680.0, 300.0], 6.0, INK);
+    };
+    let mut clean = Sheet::new(720, 520, PAPER);
+    sail(&mut clean);
+    let plan = clean.plan();
+    assert_eq!(plan.stats.specks, 0, "a clean picture");
+
+    let mut spotted = Sheet::new(720, 520, PAPER);
+    sail(&mut spotted);
+    spotted.pixels[30 * 720 + 30] = INK;
+    assert_eq!(spotted.plan().stats.specks, 1, "one crumb on the paper");
+}
+
 #[test]
 fn light_marks_on_a_dark_ground_read_as_the_same_marks() {
     let dark = [30.0, 30.0, 30.0];
@@ -341,6 +484,70 @@ fn a_scan_with_grain_and_a_shadow_across_it_reads_as_the_same_marks() {
 }
 
 #[test]
+fn the_ripples_a_jpeg_leaves_round_a_mark_are_nobodys_marks() {
+    // Ink, red and blue lines at every slope: each rings in its own way.
+    let red = [224.0, 49.0, 49.0];
+    let blue = [25.0, 113.0, 194.0];
+    let marks = [
+        ([40.0, 40.0], [280.0, 40.0], 4.0, INK),
+        ([40.0, 80.0], [240.0, 160.0], 4.0, INK),
+        ([320.0, 40.0], [320.0, 200.0], 5.0, INK),
+        ([360.0, 40.0], [520.0, 150.0], 4.0, red),
+        ([560.0, 40.0], [610.0, 210.0], 4.0, blue),
+        ([40.0, 230.0], [260.0, 210.0], 6.0, INK),
+        ([40.0, 280.0], [180.0, 440.0], 3.0, INK),
+        ([280.0, 300.0], [460.0, 350.0], 4.0, red),
+        ([280.0, 400.0], [460.0, 385.0], 5.0, INK),
+        ([500.0, 300.0], [600.0, 420.0], 4.0, blue),
+    ];
+    let mut sheet = Sheet::new(640, 480, PAPER);
+    for (a, b, width, colour) in marks {
+        sheet.line(a, b, width, colour);
+    }
+    assert_eq!(strokes(&sheet.plan()).len(), marks.len());
+    for quality in [90.0, 75.0, 50.0, 30.0] {
+        let plan = sheet.as_jpeg(quality).plan();
+        assert_eq!(plan.stats.kind, PlanKind::Lines);
+        assert_eq!(
+            strokes(&plan).len(),
+            marks.len(),
+            "saved at a quality of {quality}"
+        );
+    }
+}
+
+#[test]
+fn a_jpegs_pale_wash_and_pale_line_are_still_marks() {
+    let mut sheet = Sheet::new(480, 360, PAPER);
+    // A wash in an outline, one of its own, and a pale line that starts beside a dark one.
+    sheet
+        .disc([110.0, 110.0], 80.0, INK)
+        .disc([110.0, 110.0], 76.0, [225.0, 240.0, 255.0])
+        .disc([340.0, 110.0], 60.0, [240.0, 236.0, 222.0])
+        .line([60.0, 260.0], [220.0, 260.0], 4.0, INK)
+        .line([200.0, 275.0], [440.0, 320.0], 5.0, [214.0, 214.0, 214.0]);
+    for quality in [90.0, 60.0] {
+        let plan = sheet.as_jpeg(quality).plan();
+        assert_eq!(strokes(&plan).len(), 3, "saved at a quality of {quality}");
+        // The two washes; a corner of the palest may be read as a wash of its own.
+        let areas = plan.stats.areas;
+        assert!(
+            (2..=3).contains(&areas),
+            "{areas} at a quality of {quality}"
+        );
+    }
+    // All of it in a mark's reach, and still a wash: it is broader than any ripple.
+    let mut small = Sheet::new(200, 160, PAPER);
+    small
+        .disc([100.0, 80.0], 18.0, INK)
+        .disc([100.0, 80.0], 14.0, [225.0, 240.0, 255.0]);
+    for quality in [90.0, 60.0] {
+        let areas = small.as_jpeg(quality).plan().stats.areas;
+        assert_eq!(areas, 1, "a small wash at a quality of {quality}");
+    }
+}
+
+#[test]
 fn a_photograph_is_told_apart_and_still_given_something() {
     // No paper: a sky that runs from one colour to another, hills, grain.
     let (w, h) = (240usize, 160usize);
@@ -373,6 +580,74 @@ fn a_photograph_is_told_apart_and_still_given_something() {
     );
     // It is all ground and no marks: none is laid under a stencil of it.
     assert_eq!(plan.ground, None);
+}
+
+#[test]
+fn a_photograph_of_things_on_white_is_one_all_the_same() {
+    // Three balls lit from one side, on white: nearly all of it is paper, and there is not
+    // one flat colour in what is not.
+    let mut sheet = Sheet::new(600, 400, PAPER);
+    for (centre, colour) in [
+        ([170.0, 210.0], [230.0, 120.0, 30.0]),
+        ([310.0, 190.0], [220.0, 40.0, 40.0]),
+        ([440.0, 220.0], [110.0, 170.0, 40.0]),
+    ] {
+        for y in 0..sheet.h {
+            for x in 0..sheet.w {
+                let (dx, dy) = (x as f32 - centre[0], y as f32 - centre[1]);
+                let radius = 62.0f32;
+                let inside = 1.0 - (dx * dx + dy * dy) / (radius * radius);
+                if inside > 0.0 {
+                    let facing = (-0.5 * dx - 0.6 * dy) / radius + 0.62 * inside.sqrt();
+                    let lit = 0.18 + 0.9 * facing.max(0.0);
+                    sheet.pixels[y * sheet.w + x] = colour.map(|c: f32| (c * lit).min(255.0));
+                }
+            }
+        }
+    }
+    let plan = sheet.plan();
+    assert!(plan.stats.paper > 0.8, "{}", plan.stats.paper);
+    assert_eq!(plan.stats.kind, PlanKind::Photograph);
+    // The same three laid in flat are a drawing — and so are they with a light across each
+    // that a person would have painted.
+    let mut flat = Sheet::new(600, 400, PAPER);
+    flat.disc([170.0, 210.0], 62.0, [230.0, 120.0, 30.0])
+        .disc([310.0, 190.0], 62.0, [220.0, 40.0, 40.0])
+        .disc([440.0, 220.0], 62.0, [110.0, 170.0, 40.0]);
+    assert_eq!(flat.plan().stats.kind, PlanKind::Lines);
+    for y in 0..flat.h {
+        for x in 0..flat.w {
+            let pixel = &mut flat.pixels[y * flat.w + x];
+            if *pixel != PAPER {
+                *pixel = pixel.map(|c| c * (1.0 - 0.0006 * y as f32));
+            }
+        }
+    }
+    assert_eq!(
+        flat.plan().stats.kind,
+        PlanKind::Lines,
+        "a wash that deepens"
+    );
+}
+
+#[test]
+fn a_shadow_across_one_corner_of_a_scan_is_no_mark() {
+    // Three quarters of the sheet are lit evenly, so its paper is one peak: the corner in
+    // shadow is all the same the paper, and not a wash.
+    let mut dice = Dice(11);
+    let mut sheet = five_marks([236.0, 232.0, 220.0]);
+    let (w, h) = (sheet.w, sheet.h);
+    for (at, pixel) in sheet.pixels.iter_mut().enumerate() {
+        let (x, y) = ((at % w) as f32 / w as f32, (at / w) as f32 / h as f32);
+        let light = 1.0 - 0.45 * (x + y - 1.25).clamp(0.0, 0.75) / 0.75;
+        let grain = dice.bell() * 5.0;
+        *pixel = pixel.map(|c| (c * light + grain).clamp(0.0, 255.0));
+    }
+    let plan = sheet.plan();
+    assert_eq!(plan.stats.areas, 0, "nothing of it is a colour");
+    let lines = plan.stats.lines;
+    assert!((5..=7).contains(&lines), "{lines} lines for five marks");
+    assert!(plan.stats.paper > 0.9, "{}", plan.stats.paper);
 }
 
 #[test]
