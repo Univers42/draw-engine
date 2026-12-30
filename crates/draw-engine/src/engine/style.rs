@@ -88,6 +88,8 @@ impl DrawEngine {
     /// Nor anything a peer holds, nor the label of a shape that is not ours to change —
     /// locked and not carried, or held by a peer: a label is laid out in its shape and
     /// grows it, so restyling the words restyles the shape.
+    ///
+    /// Nor a tracing picture in hand: its strength is its own (`underlay.rs`).
     pub(super) fn restylable(
         &self,
         element: &DrawElement,
@@ -99,7 +101,7 @@ impl DrawEngine {
                     .get_or_init(|| self.carried_selection())
                     .contains(&el.id)
         };
-        ours(element) && self.container_of(element).is_none_or(ours)
+        !element.is_underlay() && ours(element) && self.container_of(element).is_none_or(ours)
     }
 
     /// The heads of the selected lines and arrows — `None` leaves that end as it is — and
@@ -854,6 +856,25 @@ impl DrawEngine {
     /// `actionZoomToFitSelection` (`actionCanvas.tsx@1118751f:336-376`).
     pub fn zoom_to_fit_selection(&mut self) {
         self.fit_to_view(true, crate::ViewportFit::Contain);
+    }
+
+    /// The scene `frame`, whole and clear of the host's chrome, no closer than 100%: where a
+    /// picture to trace over has just been laid. Whether there is such a scene. Ours; the
+    /// selection is left alone, so this is not [`Self::zoom_to_fit_selection_in_viewport`].
+    pub fn zoom_to_fit_scene(&mut self, frame: &str) -> bool {
+        let Some(frame) = self.live_frame(frame) else {
+            return false;
+        };
+        let target = crate::zoom_to_fit_bounds_at(
+            crate::scene::element_bounds(frame),
+            self.width,
+            self.height,
+            self.room_offsets(),
+            crate::ViewportFit::ScaleDown,
+            frame.unit().recip(),
+        );
+        self.animate_camera_to(target, CAMERA_ZOOM_MS);
+        true
     }
 
     /// The three fits' shared body: `getCommonBounds` of the selection when asked and

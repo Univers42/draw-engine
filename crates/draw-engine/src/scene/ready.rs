@@ -49,10 +49,12 @@ impl PictureState {
     }
 }
 
-/// Whether `element` is a picture there is something to decode for.
+/// Whether `element` is a picture there is something to decode for. Not a tracing picture:
+/// no play and no picture of the board has it, and nothing waits for it.
 fn has_picture(element: &DrawElement) -> bool {
     !element.is_deleted
         && is_image(element)
+        && !element.is_underlay()
         && element
             .data_url
             .as_deref()

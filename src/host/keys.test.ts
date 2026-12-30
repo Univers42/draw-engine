@@ -149,6 +149,42 @@ describe("dispatchKeyDown", () => {
   });
 
   /**
+   * Ours. Enter with nothing to edit begins the next piece of the scene, Shift+Enter one
+   * after a pause; which tools draw is the host's to say, so its answer decides the key.
+   */
+  it("asks for the next piece on Enter with nothing selected, after a pause with Shift", () => {
+    for (const taken of [true, false]) {
+      const asked: boolean[] = [];
+      const callbacks = {
+        onNextPiece: (afterPause: boolean) => {
+          asked.push(afterPause);
+          return taken;
+        },
+      };
+      const { engine } = recording();
+      const enter = dispatchKeyDown(session(engine, { callbacks }), event({ key: "Enter" }));
+      const shifted = dispatchKeyDown(
+        session(engine, { callbacks }),
+        event({ key: "Enter", shiftKey: true }),
+      );
+      assert.deepEqual([enter, shifted], taken ? ["prevent", "prevent"] : ["pass", "pass"]);
+      assert.deepEqual(asked, [false, true]);
+    }
+  });
+
+  it("asks for no piece mid-stroke, held down, with a selection, or while a path is placed", () => {
+    const asked: boolean[] = [];
+    const callbacks = { onNextPiece: (afterPause: boolean) => asked.push(afterPause) > 0 };
+    const enter = event({ key: "Enter" });
+    dispatchKeyDown(session(recording().engine, { callbacks, down: true }), enter);
+    dispatchKeyDown(session(recording().engine, { callbacks }), event({ key: "Enter", repeat: true }));
+    dispatchKeyDown(session(recording(["a"]).engine, { callbacks }), enter);
+    dispatchKeyDown(session(recording([], true).engine, { callbacks }), enter);
+    dispatchKeyDown(session(recording().engine, { callbacks }), event({ key: "Enter", ctrlKey: true }));
+    assert.deepEqual(asked, []);
+  });
+
+  /**
    * Ctrl+G toggles; Ctrl+Shift+G is still the explicit ungroup. The oracle's Ctrl+G is a
    * no-op once a selection is grouped, which leaves the key with no inverse.
    */

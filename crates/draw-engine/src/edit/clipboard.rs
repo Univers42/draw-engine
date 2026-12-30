@@ -46,7 +46,11 @@ pub fn expand_for_copy_among<'a>(
     let wanted = with_labels(elements.iter().copied(), &grown);
     elements
         .into_iter()
-        .filter(|element| !element.is_deleted && wanted.contains(&element.id))
+        // A copied scene leaves its tracing picture behind: it is under one drawing, and the
+        // clipboard would carry its megabytes.
+        .filter(|element| {
+            !element.is_deleted && !element.is_underlay() && wanted.contains(&element.id)
+        })
         .cloned()
         .collect()
 }

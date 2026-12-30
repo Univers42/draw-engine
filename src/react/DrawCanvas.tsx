@@ -26,6 +26,7 @@ export function DrawCanvas({
   onNotice,
   onContextMenu,
   onToolLockChange,
+  onNextPiece,
   onPointerDown,
   onPointerMove,
   onPointerUp,
@@ -49,6 +50,7 @@ export function DrawCanvas({
   callbacks.onNotice = onNotice;
   callbacks.onContextMenu = onContextMenu;
   callbacks.onToolLockChange = onToolLockChange;
+  callbacks.onNextPiece = onNextPiece;
   callbacks.onPointerDown = onPointerDown;
   callbacks.onPointerMove = onPointerMove;
   callbacks.onPointerUp = onPointerUp;

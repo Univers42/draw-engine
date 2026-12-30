@@ -534,6 +534,9 @@ impl DrawEngine {
         // A label stays where it was on the board; its arrow is shorter now, so the gap
         // the arrow leaves for it and the wrap it was given are worked out again.
         self.rewrap_linear_labels(labels);
+        for id in &created {
+            self.made_from(id, super::pieces::MadeFrom::Itself);
+        }
         self.push_history_keeping_frames(&created);
         self.request_draw();
     }

@@ -294,6 +294,7 @@ impl DrawEngine {
                 .place_above(std::slice::from_ref(&text_id), &container_id);
             let laid = self.laid_out(&as_label(text, &container_id));
             self.put_laid(laid);
+            self.made_from(&container_id, super::pieces::MadeFrom::With(text_id));
             containers.push(container_id);
         }
         self.apply_bindings();

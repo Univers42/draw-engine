@@ -55,9 +55,11 @@ impl DrawEngine {
     /// stays, as does a label whose shape stays. The labels of what moves and the children
     /// of a moving frame come too, even one a peer holds: the stack is not stamped, so it
     /// takes nothing from their edit.
+    ///
+    /// A tracing picture in hand stays under her drawing: over it, it is no use to her.
     pub fn reorder_selection(&mut self, mode: ZOrderMode) {
         let carried = self.carried_selection();
-        if carried.is_empty() {
+        if carried.is_empty() || self.adjusting_underlay.is_some() {
             return;
         }
         let next: Vec<DrawElement> = {
@@ -325,7 +327,8 @@ impl DrawEngine {
         let patches: Vec<DrawElement> = self
             .scene
             .iter_ordered()
-            .filter(|el| el.locked())
+            // Not a tracing picture: it is locked for good, and leaves by its own rows.
+            .filter(|el| el.locked() && !el.is_underlay())
             .cloned()
             .map(|mut el| {
                 el.locked = Some(false);
@@ -347,7 +350,11 @@ impl DrawEngine {
     /// Whether "Unlock all" is on offer: nothing selected, and something locked
     /// (`predicate`, `actionElementLock.ts@1118751f:166-171`).
     pub fn can_unlock_all(&self) -> bool {
-        self.selected_ids.is_empty() && self.scene.iter_ordered().any(DrawElement::locked)
+        self.selected_ids.is_empty()
+            && self
+                .scene
+                .iter_ordered()
+                .any(|el| el.locked() && !el.is_underlay())
     }
 
     /// What Lock and Unlock act on: the selection, what its frames hold and the labels of
@@ -365,7 +372,7 @@ impl DrawEngine {
         let ids = crate::edit::with_labels(self.scene.iter_ordered(), &ids);
         self.scene
             .iter_ordered()
-            .filter(|el| ids.contains(&el.id))
+            .filter(|el| ids.contains(&el.id) && !el.is_underlay())
             .cloned()
             .collect()
     }

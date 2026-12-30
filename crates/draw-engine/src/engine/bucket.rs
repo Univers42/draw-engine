@@ -31,7 +31,7 @@ impl DrawEngine {
             .scene
             .ordered_cloned()
             .into_iter()
-            .filter(|e| !e.is_deleted)
+            .filter(|e| !e.is_deleted && !e.is_underlay())
             .collect();
         let refs: Vec<&DrawElement> = live.iter().collect();
         let found = compute_bucket_fill(point, &refs, &options);
@@ -66,6 +66,7 @@ impl DrawEngine {
         let id = element.id.clone();
         self.scene.put(element);
         self.place_fill(&id, &fill);
+        self.arrives_with_its_lines(&id, &fill);
         // After the scene is final, never before. `push_history` both snapshots and tells
         // the host what changed, so calling it first published the scene *without* the
         // fill in it — the paint appeared on the canvas, the autosaver was handed a scene
@@ -317,6 +318,41 @@ impl DrawEngine {
             | BucketFillFailure::TooSmall
             | BucketFillFailure::InvalidPolygon => Some(Notice::FillRegionNotClosed),
         };
+    }
+
+    /// The colour comes with its lines, whenever she lays it: it is of the piece
+    /// (`pieces.rs`) of the last of them to appear, since until then the region is not
+    /// there to be coloured. The hat, whose brim lies on the face, comes with the hat.
+    ///
+    /// Of the lines **round** it, not of what stands in it: the eyes are drawn on a face
+    /// that is coloured already. Nothing to say when only its scene's frame is round it.
+    ///
+    /// ponytail: what stands in it is told by its box, clear of the region's on every side.
+    /// A line across a corner of a large region counts as in it, and the colour then comes
+    /// with the rest of the outline, before that line.
+    fn arrives_with_its_lines(&mut self, id: &str, fill: &BucketFill) {
+        let ring: Vec<[f64; 2]> = fill.scene_points.iter().map(|p| [p.x, p.y]).collect();
+        let [min_x, min_y, max_x, max_y] = crate::freehand::points_bounds(&ring);
+        let stands_in_it = |element: &DrawElement| {
+            let own = crate::scene::element_rotated_bounds(element);
+            let clear = crate::scene::BUCKET_FILL_COVER_MARGIN + element.stroke_width;
+            own.min_x > min_x + clear
+                && own.min_y > min_y + clear
+                && own.max_x < max_x - clear
+                && own.max_y < max_y - clear
+        };
+        let last = fill
+            .boundary_element_ids
+            .iter()
+            .chain(&fill.owner_id)
+            .filter_map(|id| self.scene.get(id))
+            .filter(|element| !crate::scene::is_frame(element) && !stands_in_it(element))
+            .map(|element| (element.enter.as_ref().and_then(|enter| enter.at), element))
+            .reduce(|last, next| if next.0 > last.0 { next } else { last })
+            .map(|(_, element)| element.id.clone());
+        if let Some(line) = last {
+            self.made_from(id, super::pieces::MadeFrom::With(line));
+        }
     }
 
     /// Move the new fill to where the geometry said it belongs in the stack.

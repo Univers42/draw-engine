@@ -78,6 +78,11 @@ pub enum Notice {
     /// The click would have recoloured a shape, or paint, that someone else in the room
     /// holds. Nothing was painted. A fresh design, 2026-12-30.
     FillHeld,
+    /// Undo took back a press of Next piece, which nothing on the board shows. A fresh
+    /// design, 2026-12-30.
+    PieceTakenBack,
+    /// And redo pressed it again.
+    PieceAskedAgain,
 }
 
 #[derive(Clone, Debug, Default)]

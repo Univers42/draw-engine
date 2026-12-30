@@ -8,6 +8,10 @@
 //! the three ways to depart from that: how an element enters, how fast, and whether it
 //! waits for the one before it.
 //!
+//! **And one that is not the stack's.** A scene drawn in *pieces* has an order of its own
+//! ([`Entrance::at`]): what shares a key arrives together, wherever it lies in the stack,
+//! and the keys say in what order. Front to back is then only front to back.
+//!
 //! Pure: no engine, no clock, no canvas. A timeline is a function of the scene, and a
 //! reveal is a function of a timeline and a moment, so every rule here is a native test
 //! (`tests/ci_playback.rs`). The painter only draws what [`reveal_at`] says.
@@ -50,7 +54,7 @@ pub enum EnterKind {
     /// does and nothing else. A group cuts in as one.
     Cut,
     /// A group's parts one at a beat, each simply there at its turn; a text on its own,
-    /// its lines. "In pieces" to a person.
+    /// its lines. "Bit by bit" to a person.
     Pieces,
     /// Whole and covered, as a scratched thing is, and uncovered by one hard edge going
     /// across it from a side, or round it ([`WipeFrom`]). "Uncover" to a person.
@@ -90,7 +94,7 @@ pub enum WipeFrom {
 /// An element's entrance. Every field is optional and absent means the default, so an
 /// element nobody has animated carries nothing at all — and a board saved before any of
 /// this reads exactly as it did.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entrance {
     /// `None`: as its scene says everything in it enters ([`SceneTiming::enter`]), which
@@ -109,6 +113,50 @@ pub struct Entrance {
     /// of a picture that is drawn in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<DrawOrder>,
+    /// Its place in the order its scene's things appear in, and with whom: the children
+    /// of a scene with the same key are one entrance — a **piece** — wherever they are in
+    /// the stack, and pieces enter by their keys, lowest first ([`in_turn`]). `None` in a
+    /// scene where another child has one: of the first piece, before every key. In a
+    /// scene where none has: the stack's own order, as ever.
+    ///
+    /// A fresh design, 2026-12-29. What cannot be read as a number is no key: it costs
+    /// itself, and never the element.
+    #[serde(
+        default,
+        deserialize_with = "a_key",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub at: Option<f64>,
+    /// How long after the entrance before it has **arrived** it begins, in milliseconds,
+    /// in place of the scene's gap. `None`: the gap.
+    #[serde(
+        default,
+        deserialize_with = "a_wait",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub wait: Option<u32>,
+}
+
+/// The longest a thing waits for its turn: the contract's `MAX_ACT_AT_MS`, and an act's.
+pub const MAX_WAIT_MS: u32 = 600_000;
+
+/// A number, or nothing for whatever else is stored there.
+fn read_number<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<f64>, D::Error> {
+    let stored = Option::<serde_json::Value>::deserialize(from)?;
+    Ok(stored
+        .and_then(|value| value.as_f64())
+        .filter(|number| number.is_finite()))
+}
+
+fn a_key<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<f64>, D::Error> {
+    read_number(from)
+}
+
+fn a_wait<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<u32>, D::Error> {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Ok(read_number(from)?
+        .filter(|ms| *ms >= 0.0)
+        .map(|ms| ms.round().min(f64::from(MAX_WAIT_MS)) as u32))
 }
 
 impl Entrance {
@@ -153,6 +201,8 @@ impl Entrance {
             && !self.with()
             && self.from() == WipeFrom::default()
             && self.order() == DrawOrder::default()
+            && self.at.is_none()
+            && self.wait.is_none()
     }
 }
 
@@ -553,11 +603,19 @@ fn piece_beat(entrance: &Entrance, step: Option<f64>) -> f64 {
 /// The pieces of a group that comes in pieces: each member by itself, and **a group
 /// inside the group as one piece**. `unit` is a run of siblings that share their
 /// outermost group; a piece is a run of them that share the group one in from it.
+///
+/// Of a piece that is no one group ([`Entrance::at`]), each group in it is a part.
 fn pieces<'a, 'b>(unit: &'b [&'a DrawElement]) -> Vec<&'b [&'a DrawElement]> {
-    fn inner(element: &DrawElement) -> Option<&str> {
+    let outermost = unit[0].group_ids.last();
+    let one_group = outermost.is_some() && unit.iter().all(|el| el.group_ids.last() == outermost);
+    let from_the_end = if one_group { 2 } else { 1 };
+    let inner = |element: &'a DrawElement| -> Option<&'a str> {
         let groups = &element.group_ids;
-        groups.len().checked_sub(2).map(|at| groups[at].as_str())
-    }
+        groups
+            .len()
+            .checked_sub(from_the_end)
+            .map(|at| groups[at].as_str())
+    };
     let mut pieces = Vec::new();
     let mut at = 0;
     while at < unit.len() {
@@ -626,6 +684,90 @@ pub(crate) fn unit_end(own: &[&DrawElement], at: usize) -> usize {
         }
     }
     end
+}
+
+/// Where a child of a scene stands in the order its things appear in.
+pub(crate) struct Place<'a> {
+    pub element: &'a DrawElement,
+    /// The key of its piece: its own, or its group's, which the group's first member says.
+    pub key: Option<f64>,
+    /// There from the scene's first moment ([`EnterKind::None`]): in a piece by its key,
+    /// and in nobody's way. A backdrop does not make what is drawn on it a backdrop.
+    pub there: bool,
+}
+
+/// Where each of `own` — a scene's children in array order, without their labels — stands
+/// in the order they appear in. `scene` is how things enter there that do not say.
+pub(crate) fn places<'a>(own: &[&'a DrawElement], scene: EnterKind) -> Vec<Place<'a>> {
+    let mut first_of: HashMap<&str, &DrawElement> = HashMap::new();
+    for element in own {
+        if let Some(group) = element.group_ids.last() {
+            first_of.entry(group.as_str()).or_insert(*element);
+        }
+    }
+    own.iter()
+        .map(|element| {
+            let speaker = element
+                .group_ids
+                .last()
+                .and_then(|group| first_of.get(group.as_str()))
+                .unwrap_or(element);
+            let says = speaker.enter.as_ref();
+            Place {
+                element,
+                key: says.and_then(|says| says.at),
+                there: says.and_then(|says| says.kind).unwrap_or(scene) == EnterKind::None,
+            }
+        })
+        .collect()
+}
+
+/// `own` in the order its entrances are taken, and where each entrance ends in it.
+///
+/// Where no child has a key that is the stack, cut as [`unit_end`] cuts it: what a scene
+/// always was. Where any has ([`Entrance::at`]), what is there from the first moment, and
+/// then a piece to a key — those with none first. [`unit_end`] is still what a **body**
+/// is (`scene/motion.rs` › `group_motion`): a piece arrives as one, and does not move as
+/// one.
+pub(crate) fn in_turn<'a>(
+    own: Vec<&'a DrawElement>,
+    scene: EnterKind,
+) -> (Vec<&'a DrawElement>, Vec<usize>) {
+    let mut ends = Vec::new();
+    let has_key = |element: &&DrawElement| element.enter.as_ref().is_some_and(|e| e.at.is_some());
+    if !own.iter().any(has_key) {
+        let mut at = 0;
+        while at < own.len() {
+            at = unit_end(&own, at);
+            ends.push(at);
+        }
+        return (own, ends);
+    }
+    let (there, mut waiting): (Vec<Place<'a>>, Vec<Place<'a>>) = places(&own, scene)
+        .into_iter()
+        .partition(|place| place.there);
+    // Stable: within a piece, the stack's order.
+    waiting.sort_by(|a, b| {
+        a.key
+            .partial_cmp(&b.key)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut order: Vec<&DrawElement> = there.iter().map(|place| place.element).collect();
+    let mut at = 0;
+    while at < order.len() {
+        at = unit_end(&order, at);
+        ends.push(at);
+    }
+    for (index, place) in waiting.iter().enumerate() {
+        order.push(place.element);
+        if waiting
+            .get(index + 1)
+            .is_none_or(|next| next.key != place.key)
+        {
+            ends.push(order.len());
+        }
+    }
+    (order, ends)
 }
 
 /// One entrance on the scene's clock: whose turn it is when, and how a stretch of what
@@ -768,7 +910,10 @@ pub fn scene_cues_at<'a>(
             if element.id == frame_id {
                 frame = Some(*element);
             }
-            !element.is_deleted && element.frame_id.as_deref() == Some(frame_id)
+            // Nor has a tracing picture: it is for drawing over, and is never played.
+            !element.is_deleted
+                && element.frame_id.as_deref() == Some(frame_id)
+                && !element.is_underlay()
         })
         .collect();
     let timing = frame.and_then(|frame| frame.scene.as_ref());
@@ -803,6 +948,8 @@ pub fn scene_cues_at<'a>(
     // When the next entrance that waits its turn begins, and when the last one that did began.
     let mut next_start = 0.0_f64;
     let mut previous_start = 0.0_f64;
+    // When the last of what came before has arrived: what a pause is counted from.
+    let mut arrived = 0.0_f64;
     let label_of = |element: &DrawElement| {
         children
             .iter()
@@ -812,14 +959,15 @@ pub fn scene_cues_at<'a>(
     // An entrance is one element, or one **group**: a run of children that share their
     // outermost group. A drawing is many strokes and arrives as one thing — the first
     // member says how (its kind, its speed, whether it waits), and the rest follow it.
+    // Or a **piece**: what shares a key, wherever it lies in the stack ([`in_turn`]).
     let own: Vec<&DrawElement> = children
         .iter()
         .copied()
         .filter(|element| element.container_id.is_none())
         .collect();
+    let (own, ends) = in_turn(own, scene_kind);
     let mut at = 0;
-    while at < own.len() {
-        let end_of_unit = unit_end(&own, at);
+    for end_of_unit in ends {
         let unit = &own[at..end_of_unit];
         at = end_of_unit;
 
@@ -845,10 +993,10 @@ pub fn scene_cues_at<'a>(
             leaving(&mut cues[first..], unit, &label_of, 0.0, step);
             continue;
         }
-        let start = on_beat(if entrance.with() {
-            previous_start
-        } else {
-            next_start
+        let start = on_beat(match entrance.wait {
+            _ if entrance.with() => previous_start,
+            Some(wait) => arrived + f64::from(wait.min(MAX_WAIT_MS)),
+            None => next_start,
         });
         let done = match kind {
             EnterKind::Draw => {
@@ -972,6 +1120,7 @@ pub fn scene_cues_at<'a>(
         leaving(&mut cues[first..], unit, &label_of, done, step);
         previous_start = start;
         next_start = next_start.max(done + gap);
+        arrived = arrived.max(done);
     }
     cues
 }

@@ -287,6 +287,19 @@ impl DrawEngine {
             if element.is_deleted || crate::scene::is_frame(element) {
                 continue;
             }
+            // A tracing picture is its scene's until it is taken away. Made larger than the
+            // scene to trace one part of it, it lies wholly within nothing, and judged so it
+            // would be in no scene's rows. One that has just come is judged where it landed.
+            if element.is_underlay()
+                && !self.scene.created_since_commit(&element.id)
+                && element
+                    .frame_id
+                    .as_deref()
+                    .and_then(|id| self.scene.get(id))
+                    .is_some_and(|frame| !frame.is_deleted && crate::scene::is_frame(frame))
+            {
+                continue;
+            }
             if !everything
                 && !touched.contains(&element.id)
                 && !element.group_ids.iter().any(|id| groups.contains(id))

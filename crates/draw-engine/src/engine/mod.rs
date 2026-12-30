@@ -37,6 +37,7 @@ mod pan_session;
 mod paste_text;
 mod peers;
 mod picture_plan;
+mod pieces;
 mod playback;
 mod point_edit;
 mod pointer;
@@ -46,6 +47,7 @@ mod present_path;
 mod radius;
 mod ready;
 mod rig;
+mod sample;
 mod script;
 mod selection_style;
 mod stamp;
@@ -53,6 +55,7 @@ mod style;
 mod text;
 mod text_session;
 mod types;
+mod underlay;
 pub mod vectorize;
 mod voice;
 
@@ -66,15 +69,20 @@ pub use flowchart::LinkDirection;
 pub use frame::{NoopPainter, PaintView, Painter, PeerMark};
 pub use hover::HoverCursor;
 pub use picture_plan::{PictureDraws, PlanRefusal};
+pub use pieces::{NoPiece, PieceBegun, PieceFacts, PIECE_PAUSE_MS};
 pub use playback::{EnterFacts, SceneFacts, ScenePlan};
 pub use rig::{
     ActPatch, JointFacts, JointMark, JointPlaced, PosedSelection, RigFacts, Shared, ACT_GAP_MS,
     JOINT_SNAP_PX, PIN_NEAR_SNAPS,
 };
+pub use sample::{sampled_colour, Sampled, SAMPLE_SIDE};
 pub use selection_style::{ArrowType, ColorDomain, Edges, SelectionStyle};
 pub use text_session::{TextEditLayout, TextEditSession};
 pub(crate) use types::{default_measure, Interaction, PointSelection};
 pub use types::{merge_style_patch, EngineEvents, FrameRenameRequest, Notice, TextEditRequest};
+pub use underlay::{
+    TracingFacts, TracingPicture, UnderlayPlaced, UNDERLAY_STRENGTH, UNDERLAY_STRENGTH_MIN,
+};
 
 const HANDLE_PX: f64 = 8.0;
 /// Reach for the handles that are not laid out by [`crate::selection::HandleLayout`] —
@@ -347,6 +355,32 @@ pub struct DrawEngine {
     /// Whether the cel before is ghosted under each cel (`flipbook.rs`). A way of looking,
     /// like the grid: session state, in no scene and no save.
     onion_skin: bool,
+    /// Whether the tracing pictures are shown (`underlay.rs`). A way of looking, like the
+    /// onion skin: session state, in no scene and no save.
+    underlays_shown: bool,
+    /// Whether they are kept off it while it is presented or recorded. See
+    /// [`Self::set_underlays_hushed`].
+    underlays_hushed: bool,
+    /// The tracing picture being moved or resized, if one is. Read through
+    /// [`Self::is_adjusting`]: it is in hand only while it is what is selected.
+    adjusting_underlay: Option<String>,
+    /// The scene the last element made here landed in, `None` for one that landed in none.
+    /// Told of nothing a peer made. See [`Self::drawing_scene`].
+    last_made_in: Option<String>,
+    /// The last element made here, when it landed in no scene, and the scene she was drawing
+    /// in before it. See `PieceFacts::outside`.
+    last_made_loose: Option<(String, Option<String>)>,
+    /// Which piece each thing dragged out of its scene was in, by its id: that scene, and the
+    /// key. Session state, so that dragged back it is where it was (`pieces.rs`).
+    left_piece: HashMap<String, (String, Option<f64>)>,
+    /// What lay in a scene when this board was opened: a film she has seen, whose order a
+    /// first press leaves alone (`pieces.rs` › `Pieces::kept`).
+    opened_with: HashSet<String>,
+    /// The pieces asked for in each scene, by its frame (`pieces.rs`): what the next thing
+    /// made there begins. Session state: nothing of it is stored but what is then made.
+    piece_notes: HashMap<String, Vec<pieces::PieceNote>>,
+    /// What the things made in the commit under way were made from. Empty between commits.
+    made_from: HashMap<String, pieces::MadeFrom>,
     /// Alt, as of the last pointer move. See `set_alt_held`.
     alt_held: bool,
     /// How hard the pointer is pressing, as of the event about to be reported: the
@@ -502,6 +536,15 @@ impl DrawEngine {
             act_preview: None,
             arrivals: HashMap::new(),
             onion_skin: false,
+            underlays_shown: true,
+            underlays_hushed: false,
+            adjusting_underlay: None,
+            last_made_in: None,
+            last_made_loose: None,
+            left_piece: HashMap::new(),
+            opened_with: HashSet::new(),
+            piece_notes: HashMap::new(),
+            made_from: HashMap::new(),
             alt_held: false,
             pointer_pressure: pointer::NO_PRESSURE,
             ctrl_held: false,
@@ -566,8 +609,17 @@ impl DrawEngine {
     pub fn set_scene(&mut self, scene: Scene) {
         self.scene = scene;
         self.act_preview = None;
+        self.last_made_in = None;
+        self.last_made_loose = None;
+        self.adjusting_underlay = None;
         // Whatever the painter holds is a picture of the scene this replaced.
         self.scene.start_journal();
+        self.opened_with = self
+            .scene
+            .iter_ordered()
+            .filter(|el| el.frame_id.is_some() && !el.is_deleted)
+            .map(|el| el.id.clone())
+            .collect();
         // Built by adding every element, so every element was pending for the host —
         // and the first edit after loading a board sent the whole board as its delta:
         // five megabytes of JSON for one stroke on a board of 2,000, serialised here and
@@ -775,6 +827,7 @@ impl DrawEngine {
         let view = crate::visible_world_rect(self.camera, self.width, self.height);
         self.scene
             .iter_ordered()
+            .filter(|el| !el.is_underlay())
             .filter(|el| !moving(&el.id) && el.container_id.as_ref().is_none_or(|id| !moving(id)))
             .map(crate::scene::element_bounds)
             .filter(|b| {
@@ -927,6 +980,7 @@ impl DrawEngine {
         };
         self.scene.iter_ordered().rev().find(|element| {
             if !eligible(element)
+                || self.out_of_reach(element)
                 || (element.kind == crate::scene::DrawElementType::Text
                     && self.container_of(element).is_some())
             {
@@ -1100,7 +1154,19 @@ impl DrawEngine {
         // The one door every selection goes through — a click, a marquee, a lasso, select
         // all, a group expanding — so what someone else holds can never be let in, and
         // nothing that acts on the selection can touch it. See `peers.rs`.
-        self.selected_ids = ids.into_iter().filter(|id| !self.is_held(id)).collect();
+        // Nor can a tracing picture nobody is adjusting. What is asked for decides: beside
+        // anything else, or in place of nothing, the one in hand is let go.
+        let mut ids: HashSet<String> = ids.into_iter().filter(|id| !self.is_held(id)).collect();
+        let in_hand = self
+            .adjusting_underlay
+            .take()
+            .filter(|id| ids.len() == 1 && ids.contains(id));
+        ids.retain(|id| {
+            in_hand.as_ref() == Some(id)
+                || !self.scene.get(id).is_some_and(DrawElement::is_underlay)
+        });
+        self.adjusting_underlay = in_hand;
+        self.selected_ids = ids;
         // A pose is of what was selected: another selection has none to show.
         self.end_act_preview();
         // The point editor belongs to one element, and closes the moment that element
@@ -1312,6 +1378,7 @@ impl DrawEngine {
         let free: Vec<String> = self
             .scene
             .iter_ordered()
+            .filter(|el| !el.is_underlay())
             .filter(|el| !el.locked() && self.container_of(el).is_none_or(|shape| !shape.locked()))
             .map(|el| el.id.clone())
             .collect();

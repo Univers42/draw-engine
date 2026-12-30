@@ -76,6 +76,8 @@ impl DrawEngine {
                 self.scene
                     .iter_ordered()
                     .filter(|el| !el.is_deleted && el.frame_id.as_deref() == Some(&source.id))
+                    // As a copied scene does: the next cel is drawn over the ghost.
+                    .filter(|el| !el.is_underlay())
                     .cloned(),
             );
         }
@@ -226,6 +228,7 @@ impl DrawEngine {
                     .scene
                     .iter_ordered()
                     .filter(|el| !el.is_deleted && el.frame_id.as_deref() == Some(&before.id))
+                    .filter(|el| !el.is_underlay())
                     .collect();
                 if elements.is_empty() {
                     return None;

@@ -41,6 +41,8 @@ web-sys = { version = "0.3", features = [
     # Decoding an inserted image. Kept decoded between frames; the element carries the
     # `data:` URL and the painter turns it into pixels once.
     "HtmlImageElement",
+    # Reading a few pixels back, for the colour under a point (`src/engine/sample.rs`).
+    "ImageData",
 ] }
 serde-wasm-bindgen = "0.6"
 getrandom = { version = "0.2", features = ["js"] }

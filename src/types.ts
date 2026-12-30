@@ -360,6 +360,8 @@ export interface DrawElement extends DrawElementStyle {
    */
   groupIds?: string[];
   locked?: boolean;
+  /** A picture to trace over: on the board and in nothing it makes. Always `locked`, too. */
+  underlay?: boolean;
   /**
    * A sticky note's: the height it was given, which it grows above to fit its label and
    * never shrinks below. Absent on a note from before the field: its height is its base.
@@ -800,7 +802,11 @@ export type DrawNotice =
   /** The click is inside a shape with a gap too wide to close. Nothing was painted. */
   | "fill-region-open"
   /** The click would have recoloured something another person holds. Nothing was painted. */
-  | "fill-held";
+  | "fill-held"
+  /** Undo took back a press of Next piece, which nothing on the board shows. */
+  | "piece-taken-back"
+  /** And redo pressed it again. */
+  | "piece-asked-again";
 
 export interface DrawEngineOptions {
   canvas: HTMLCanvasElement;
@@ -1084,6 +1090,10 @@ export interface SelectionStyle {
   enter: EnterFacts | null;
   /** The selection's timing as scenes: `null` unless it is frames and nothing else. */
   scene: SceneFacts | null;
+  /** The tracing pictures, whatever is selected: what their rows show. */
+  tracing: TracingFacts;
+  /** The pieces of the scene the selection is in, or the one she draws in. */
+  pieces: PieceFacts;
   /**
    * Whose colours a stroke pick sets: sticky notes' (their own palette, no transparent,
    * the row reads "Text color"), the other elements', or both.
@@ -1093,11 +1103,118 @@ export interface SelectionStyle {
   backgroundDomain: ColorDomain;
 }
 
+/** One tracing picture: a picture to draw over (`docs/reference/tracing.md` in the app). */
+export interface TracingPicture {
+  id: string;
+  /** How strongly it shows, in percent. Its own: never the pen's opacity. */
+  strength: number;
+}
+
+/** What the tracing rows show, wherever they are. */
+export interface TracingFacts {
+  /** How many there are on the board. */
+  count: number;
+  /** Whether they are shown: `setUnderlaysShown`. */
+  shown: boolean;
+  /** Whether they are off the board all the same, while it is presented or recorded. */
+  hushed: boolean;
+  /**
+   * The scene the rows are about: the one frame selected, or the scene the next stroke is
+   * taken to belong to. `null` when she is looking at none.
+   */
+  scene: string | null;
+  /** That scene's tracing picture, or with no scene one that lies in none. */
+  picture: TracingPicture | null;
+  /** The one being moved or resized: `adjustUnderlay`. */
+  adjusting: string | null;
+}
+
+/** What the panel shows of a scene's pieces (`docs/reference/pieces.md` in the app). */
+export interface PieceFacts {
+  /** The scene it is all about: the selection's, or the one she draws in. */
+  scene: string | null;
+  /** Whether that scene has been cut in pieces: what there is to forget. */
+  cut: boolean;
+  /** How many there are, one asked for and not yet drawn among them. */
+  count: number;
+  /** Which one, from 1: the selection's, or the one that what she draws next is in. `null`
+   *  for a selection of several. */
+  current: number | null;
+  /** Whether that one was asked for and has nothing in it yet. */
+  fresh: boolean;
+  /** The pause before it, in milliseconds. */
+  wait: number | null;
+  /** Whether the scene comes in a step at a time. */
+  steps: boolean;
+  /** Whether everything in it is there at once: a flipbook's cel has no pieces. */
+  atOnce: boolean;
+  /** Whether the last thing made lies in no scene, while one is being cut in pieces: it is
+   *  in no piece, and in no video. */
+  outside: boolean;
+}
+
+/** What `nextPiece` came to. */
+export interface PieceBegun {
+  scene: string;
+  /** Its number, from 1. */
+  piece: number;
+  /** Whether it is this press that cuts the scene in pieces. */
+  first: boolean;
+  /** Whether what it held keeps its order and its entrances, each thing a piece of its own;
+   *  with `first` and not this, all of it is piece 1. */
+  kept: boolean;
+  steps: boolean;
+  wait: number | null;
+}
+
+/** Why it came to nothing: no scene to draw in, or one where everything is there at once. */
+export interface NoPiece {
+  none: "no-scene" | "at-once";
+}
+
+/** No pieces, on a board with no scene. */
+export const NO_PIECES: PieceFacts = {
+  scene: null,
+  cut: false,
+  count: 0,
+  current: null,
+  fresh: false,
+  wait: null,
+  steps: false,
+  atOnce: false,
+  outside: false,
+};
+
+/** What `sampleColour` read. */
+export interface Sampled {
+  colour: string;
+  /** Whether nothing was there and it is the paper's: ink of that colour is not seen. */
+  paper: boolean;
+}
+
+/** Where `insertUnderlay` put a picture. */
+export interface UnderlayPlaced {
+  id: string;
+  frameId: string;
+  /** Whether the scene was made for it: there was none on the board. */
+  madeScene: boolean;
+}
+
 /** A colour pick's domain: sticky notes keep colours of their own. */
 export type ColorDomain = "regular" | "sticky" | "mixed";
 
 /** The arrow types the engine draws: Excalidraw's `ARROW_TYPE`. */
 export type ArrowType = "sharp" | "round" | "elbow";
+
+/** No tracing picture, on a board with none. */
+export const NO_TRACING: TracingFacts = {
+  count: 0,
+  shown: true,
+  hushed: false,
+  scene: null,
+  picture: null,
+  adjusting: null,
+};
 
 /** What a panel shows before an engine exists: the default style, nothing selected. */
 export const EMPTY_SELECTION_STYLE: SelectionStyle = {
@@ -1139,6 +1256,8 @@ export const EMPTY_SELECTION_STYLE: SelectionStyle = {
   figureHasRatio: false,
   enter: null,
   scene: null,
+  tracing: NO_TRACING,
+  pieces: NO_PIECES,
   strokeDomain: "regular",
   backgroundDomain: "regular",
 };
@@ -1169,7 +1288,7 @@ export const ENTER_KINDS = [
  *
  * And the three a cut-out film is made of: `cut`, there whole at its turn; `pieces`, a
  * group's parts one at a beat, each there whole at its own turn; `wipe`, uncovered by one
- * hard edge from a side or going round (`WipeFrom`). "Cut in", "In pieces" and "Uncover"
+ * hard edge from a side or going round (`WipeFrom`). "Cut in", "Bit by bit" and "Uncover"
  * to a person.
  */
 export type EnterKind = (typeof ENTER_KINDS)[number];
@@ -1200,6 +1319,8 @@ export type LeaveKind = (typeof LEAVE_KINDS)[number];
 export const DEFAULT_STAY_MS = 1200;
 /** The longest a thing can be told to stay before it leaves, in milliseconds. */
 export const MAX_STAY_MS = 600_000;
+/** The longest pause there is before a piece: the engine's `MAX_WAIT_MS`. */
+export const MAX_WAIT_MS = 600_000;
 /** The most pictures of the video one step of a stepped scene lasts. */
 export const MAX_SCENE_STEP = 12;
 
@@ -1380,6 +1501,15 @@ export interface Entrance {
   from?: WipeFrom;
   /** The order a picture is drawn in along its plan. Absent: as the plan has it. */
   order?: DrawOrder;
+  /**
+   * The key of the piece it is in: what shares one arrives together, the pieces in the
+   * order of their keys, whatever is in front of what. Absent in a scene with keys: of its
+   * first piece. The engine's own to give (`nextPiece`), never the page's.
+   */
+  at?: number;
+  /** How long after the entrance before it has arrived this one begins, in milliseconds.
+   *  Absent: the scene's own gap. */
+  wait?: number;
 }
 
 /**

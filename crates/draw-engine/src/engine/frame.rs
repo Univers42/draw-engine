@@ -87,6 +87,10 @@ pub struct PaintView<'a> {
     /// What is ghosted under each flipbook cel, by the cel's id: the cel before it, moved
     /// to lie where this one is (`flipbook.rs`). Empty unless the onion skin is on.
     pub onion: std::collections::HashMap<&'a str, super::OnionGhost<'a>>,
+    /// Whether the tracing pictures are in `elements` (`underlay.rs`): not while a scene is
+    /// played, not in an export, and not while they are hidden. The painter keys its kept
+    /// pictures on it: hiding one changes no element.
+    pub underlays: bool,
     /// The flowchart cluster previewed while Ctrl/Cmd is held (`engine/flowchart.rs`),
     /// culled to the viewport. Not in `elements`: it is painted faded over the cached
     /// picture of the board, which it changes on every press without touching.
@@ -248,6 +252,7 @@ fn without_editor_chrome(view: &mut PaintView<'_>) {
     view.motion = std::collections::HashMap::new();
     view.scratch = std::collections::HashMap::new();
     view.onion = std::collections::HashMap::new();
+    view.underlays = false;
 }
 
 /// One peer's hold, as the painter draws it. See `peers.rs`.
@@ -455,6 +460,9 @@ impl DrawEngine {
             .iter()
             .copied()
             .filter(|element| self.editing_text_id() != Some(element.id.as_str()))
+            // The one door every painted export goes through, so none can have a tracing
+            // picture in it, whatever it was asked for.
+            .filter(|element| !element.is_underlay())
             .collect()
     }
 
@@ -503,6 +511,28 @@ impl DrawEngine {
             clips.clear();
         }
         (clips, names)
+    }
+
+    /// The board through `camera` onto a square of `side` pixels, one to one, with none of
+    /// the editor's furniture and **no element in it**: what a colour is sampled by
+    /// (`sample.rs`), which puts one in at a time. Cut off at the edge of its frame, as on
+    /// screen.
+    pub(super) fn bare_view(&self, camera: Camera, side: f64) -> PaintView<'_> {
+        let visible = crate::camera::visible_world_rect(camera, side, side);
+        let (frame_clips, _) = self.frame_chrome(&visible);
+        let mut view = self.paint_view();
+        view.camera = camera;
+        view.width = side;
+        view.height = side;
+        view.dpr = 1.0;
+        view.detail_scale = camera.scale;
+        view.in_motion = false;
+        view.grid.enabled = false;
+        view.elements = Vec::new();
+        view.frame_clips = frame_clips;
+        view.frame_names = Vec::new();
+        without_editor_chrome(&mut view);
+        view
     }
 
     pub fn paint_view(&self) -> PaintView<'_> {
@@ -609,6 +639,7 @@ impl DrawEngine {
         // moves on every screen while it is being moved. See `peers.rs`.
         let previews = self.previews();
         let cutting = !self.cutting.is_empty();
+        let underlays = self.paints_underlays();
         let mut elements: Vec<&DrawElement> = Vec::new();
         for element in self.scene.iter_ordered() {
             if cutting {
@@ -638,6 +669,7 @@ impl DrawEngine {
             // On screen where the show has it at this moment, not where it is drawn: an
             // act carries a thing into sight, and out of it.
             if !element.is_deleted
+                && (underlays || !element.is_underlay())
                 && editing != Some(element.id.as_str())
                 && crate::render::bounds::intersects_viewport_shown(
                     element,
@@ -653,6 +685,7 @@ impl DrawEngine {
             for element in &peer.preview {
                 if self.scene.get(&element.id).is_none()
                     && !element.is_deleted
+                    && (underlays || !element.is_underlay())
                     && crate::render::bounds::intersects_viewport(element, &visible)
                 {
                     elements.push(element);
@@ -718,6 +751,7 @@ impl DrawEngine {
             motion,
             scratch: crate::render::reveal::scratch_boxes(self.scene.iter_ordered(), &self.reveal),
             onion: self.onion_ghosts(),
+            underlays,
             flowchart_pending,
             selected,
             group_box,

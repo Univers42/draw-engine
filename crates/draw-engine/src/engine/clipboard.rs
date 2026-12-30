@@ -129,12 +129,15 @@ impl DrawEngine {
         // A pose being previewed is of the scene as it was: any edit ends it.
         self.end_act_preview();
         self.judge_created_frame_membership(given);
+        self.note_where_made();
+        self.settle_pieces();
         // Only a step that changed something is recorded. A click that selected, or a
         // commit after a peer's patch and nothing of ours, used to push an entry anyway —
         // one that undid nothing and threw the redo stack away.
         let selected = std::rc::Rc::new(self.selection_state());
         if let Some(step) = self.take_local_step(&selected) {
             self.history.push(step);
+            self.drop_undone_notes();
         }
         // The next step begins with what this one left selected.
         self.settled_selection = selected;
@@ -168,6 +171,9 @@ impl DrawEngine {
         let _ = self.scene.take_baseline();
         let _ = self.scene.take_order_baseline();
         self.remote_refused.clear();
+        self.piece_notes.clear();
+        self.left_piece.clear();
+        self.made_from.clear();
         self.history.reset(super::stamp::HistoryEntry::default());
         self.settle_selection();
     }
@@ -190,18 +196,19 @@ impl DrawEngine {
     /// Undo, as a new edit of only what the step changed: see `stamp.rs`.
     pub fn undo(&mut self) {
         // While a text is being typed, undo is its editor's own (`text_session.rs`).
-        if self.text_session.is_some() || !self.history.can_undo() {
+        if self.text_session.is_some() || self.take_back_press() || !self.history.can_undo() {
             return;
         }
         self.fill_in_step();
         let step = self.history.current().clone();
         self.history.undo();
         self.replay_step(&step, false);
+        self.step_undone(step.seq);
         self.after_history_step(&step.selection.0);
     }
 
     pub fn redo(&mut self) {
-        if self.text_session.is_some() {
+        if self.text_session.is_some() || self.press_again() {
             return;
         }
         if self.history.redo().is_none() {
@@ -782,7 +789,13 @@ impl DrawEngine {
             })
             .cloned()
             .collect();
+        // But not its tracing picture, which was only ever for drawing in it: left, it would
+        // be a faint picture no click can take away.
+        let (traced, kept): (HashSet<String>, HashSet<String>) = kept
+            .into_iter()
+            .partition(|id| self.scene.get(id).is_some_and(DrawElement::is_underlay));
         let mut doomed: HashSet<String> = doomed_selected.iter().cloned().collect();
+        doomed.extend(traced);
         for id in &doomed_selected {
             if let Some(element) = self.scene.get(id) {
                 if let Some(bound) = &element.bound_text_id {

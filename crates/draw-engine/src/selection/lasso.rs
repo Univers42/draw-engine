@@ -196,7 +196,7 @@ pub fn elements_in_lasso_at<'a>(
 
     let mut out = Vec::new();
     for element in elements {
-        if element.is_deleted || element.locked() {
+        if element.is_deleted || element.locked() || element.is_underlay() {
             continue;
         }
         // A label belongs to its container and is taken with it, never on its own.
