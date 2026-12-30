@@ -926,7 +926,7 @@ fn no_string_of_a_board_can_write_into_an_svg_or_break_it() {
             element.name = Some(bad.into());
             element.embed_url = Some(bad.into());
             element.data_url = Some(if ink == bad {
-                format!("data:image/png;base64,{bad}")
+                format!("data:image/png;base64,{bad}").into()
             } else {
                 "https://evil.example/seen.png".into()
             });
