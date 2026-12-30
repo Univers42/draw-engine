@@ -213,7 +213,7 @@ fn rgb_to_hex(r: u8, g: u8, b: u8, alpha: f64) -> String {
 }
 
 /// A CSS colour as channels and an alpha, or `None` for one this cannot read.
-fn parse_css_color(color: &str) -> Option<(u8, u8, u8, f64)> {
+pub(crate) fn parse_css_color(color: &str) -> Option<(u8, u8, u8, f64)> {
     let value = color.trim();
     if value == "transparent" {
         return Some((0, 0, 0, 0.0));

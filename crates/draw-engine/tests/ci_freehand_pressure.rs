@@ -676,6 +676,44 @@ mod its_outline {
         }
     }
 
+    /// Its two sides meet further out than the line is wide, so it does not draw in
+    /// towards the corner from the point before it: eight wide a step from the corner is
+    /// eight wide.
+    #[test]
+    fn a_line_is_as_wide_going_into_a_corner_as_along_its_run() {
+        let points = [
+            [0.0, 0.0],
+            [50.0, 0.0],
+            [80.0, 0.0],
+            [100.0, 0.0],
+            [100.0, 20.0],
+            [100.0, 50.0],
+            [100.0, 100.0],
+        ];
+        let (outline, _) = stroke_outline_of(pressed(&points, &[1.0; 7]), 8.0, THINNING);
+        for along in [85.0, 90.0, 95.0] {
+            for (side, there) in [(3.8, true), (-3.8, true), (4.2, false), (-4.2, false)] {
+                assert_eq!(
+                    inked(&outline, [along, side]),
+                    there,
+                    "{side} from the middle, {} short of the corner",
+                    100.0 - along
+                );
+            }
+        }
+        // A spike is cut short, no further out than twice the half-width.
+        let spike = [
+            [0.0, 0.0],
+            [50.0, 0.0],
+            [100.0, 0.0],
+            [50.0, 14.0],
+            [0.0, 28.0],
+        ];
+        let (outline, _) = stroke_outline_of(pressed(&spike, &[1.0; 5]), 8.0, THINNING);
+        let furthest = outline.iter().map(|p| p[0]).fold(0.0, f64::max);
+        assert!(furthest <= 108.0 + 1e-9, "{furthest}");
+    }
+
     /// A loop that begins and ends on a corner has no ends to round: it goes round the
     /// corner it began at as it goes round the others, as wide as it was pressed.
     #[test]

@@ -209,6 +209,7 @@ impl DrawEngine {
             self.now_ms,
         );
         element.name = Some(crate::scene::default_frame_name(self.scene.iter_ordered()));
+        self.join_film(&mut element);
         let id = element.id.clone();
         self.scene.add(element);
         self.interaction = Some(Interaction::Draft {

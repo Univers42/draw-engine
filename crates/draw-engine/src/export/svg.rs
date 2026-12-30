@@ -44,7 +44,7 @@ fn image_transform(
     )
 }
 
-fn escape_xml(value: &str) -> String {
+pub(super) fn escape_xml(value: &str) -> String {
     value
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -167,6 +167,15 @@ fn linear_svg(
     let Some(label) = label.filter(|_| !body.is_empty()) else {
         return body;
     };
+    let id = escape_xml(&format!("mask-{}", element.id));
+    format!(
+        "{}<g mask=\"url(#{id})\">{body}</g>",
+        label_mask(element, label, &id)
+    )
+}
+
+/// The mask called `id` that cuts a line's stroke away under its label.
+pub(super) fn label_mask(element: &DrawElement, label: &DrawElement, id: &str) -> String {
     // The stroke cut away under the label, as the canvas cuts it: a mask white
     // everywhere around the arrow but for the label's padded box
     // (`staticSvgScene.ts@1118751f:404-470`). In user space, or an axis-aligned arrow's
@@ -178,9 +187,8 @@ fn linear_svg(
         width,
         height,
     } = crate::render::label_cut_reach(element);
-    let id = escape_xml(&format!("mask-{}", element.id));
     format!(
-        "<mask id=\"{id}\" maskUnits=\"userSpaceOnUse\" x=\"{x}\" y=\"{y}\" width=\"{width}\" height=\"{height}\"><rect x=\"{x}\" y=\"{y}\" width=\"{width}\" height=\"{height}\" fill=\"#fff\"/><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"#000\"/></mask><g mask=\"url(#{id})\">{body}</g>",
+        "<mask id=\"{id}\" maskUnits=\"userSpaceOnUse\" x=\"{x}\" y=\"{y}\" width=\"{width}\" height=\"{height}\"><rect x=\"{x}\" y=\"{y}\" width=\"{width}\" height=\"{height}\" fill=\"#fff\"/><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"#000\"/></mask>",
         hole.x, hole.y, hole.width, hole.height
     )
 }
@@ -222,7 +230,7 @@ fn linear_body_svg(element: &DrawElement, palette: &ExportPalette<'_>) -> String
 /// (`render/path_data.rs`), so this one strays up to a twelfth of a unit from the true
 /// one, and shows facets on its round ends past about 800%. A larger number here is a
 /// larger file for every stroke.
-const PRESSED_STROKE_DETAIL: f64 = 4.0;
+pub(super) const PRESSED_STROKE_DETAIL: f64 = 4.0;
 
 /// The ink of a freehand stroke that carries its own width (`DrawElement::pressed`), as
 /// the filled outline the canvas paints (`path_data::freehand_path_data_of`): as wide at
@@ -256,7 +264,7 @@ fn pressed_stroke_svg(
     ))
 }
 
-fn element_svg<'a>(
+pub(super) fn element_svg<'a>(
     element: &DrawElement,
     lookup: impl Fn(&str) -> Option<&'a DrawElement>,
     palette: &ExportPalette<'_>,
@@ -464,6 +472,17 @@ pub(crate) fn sticky_svg(element: &DrawElement, now: f64, palette: &ExportPalett
 ///
 /// ponytail: no `direction` — the canvas does not lay out right-to-left text either.
 fn text_svg(element: &DrawElement, palette: &ExportPalette<'_>) -> String {
+    text_svg_with(element, palette, |_, line| escape_xml(line))
+}
+
+/// [`text_svg`], with what goes in each line's `<text>` — line `i` of the text, as it was
+/// typed — written by `written`: a scene that draws itself has its letters appear in turn
+/// (`export/scene_svg.rs`).
+pub(super) fn text_svg_with(
+    element: &DrawElement,
+    palette: &ExportPalette<'_>,
+    mut written: impl FnMut(usize, &str) -> String,
+) -> String {
     let text = element.text.as_deref().unwrap_or("");
     let font_size = crate::text::layout::font_size_of(element);
     let family = crate::scene::resolved_font_family(element);
@@ -489,7 +508,7 @@ fn text_svg(element: &DrawElement, palette: &ExportPalette<'_>) -> String {
             format!(
                 "<text x=\"{anchor_x}\" y=\"{}\" font-family=\"{css}\" font-size=\"{font_size}px\" fill=\"{fill}\" text-anchor=\"{text_anchor}\" style=\"white-space: pre;\" dominant-baseline=\"alphabetic\">{}</text>",
                 i as f64 * line_height + first,
-                escape_xml(line)
+                written(i, line)
             )
         })
         .collect::<String>();

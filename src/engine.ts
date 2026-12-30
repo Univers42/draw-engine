@@ -1,4 +1,7 @@
-import { DrawEngine as WasmDrawEngine } from "../pkg/draw_engine.js";
+import {
+  DrawEngine as WasmDrawEngine,
+  svgShapesSay as engineSvgShapesSay,
+} from "../pkg/draw_engine.js";
 import { screenToWorld } from "./cameraMath";
 import { readProbe, resetProbe, timeHitTest } from "./host/probe";
 import {
@@ -32,6 +35,10 @@ import type {
   Entrance,
   EraserMode,
   FigureParams,
+  FilmFacts,
+  FilmRate,
+  FilmShape,
+  FilmSize,
   FlipAxis,
   FlowchartDirection,
   FlowchartShape,
@@ -1349,6 +1356,77 @@ export class DrawEngine {
   }
 
   /**
+   * What a film of this board is made with: how many pictures a second, and its paper —
+   * `null` for whatever the board has on this screen.
+   */
+  filmFacts(): FilmFacts {
+    return JSON.parse(this.inner.filmFactsJson()) as FilmFacts;
+  }
+
+  /**
+   * Sets the film's rate and its paper on every scene: **one step**, each left out left as
+   * it is, and a `paper` of `null` taken back to the board's own. The rate is what a step
+   * of a stepped scene is counted in, played and exported alike; the paper is what every
+   * scene is played and exported on, in the colours things were drawn in, whatever theme
+   * the board is looked at in. Whether anything changed.
+   */
+  setFilm(patch: { rate?: FilmRate; paper?: string | null }): boolean {
+    return this.inner.setFilm(JSON.stringify(patch));
+  }
+
+  /**
+   * The picture a film of this board is made of, for a shape and a short side in pixels:
+   * its size, both sides even, and how many scenes are of another shape and lie in it with
+   * paper either side. `null` when the board has no scene.
+   */
+  filmSize(shape: FilmShape, shortSide: number): FilmSize | null {
+    const json = this.inner.filmSizeJson(shape, shortSide);
+    return json === undefined ? null : (JSON.parse(json) as FilmSize);
+  }
+
+  /**
+   * Takes the board over to make a film: until `endFilm` the canvas is the film's picture,
+   * `width` by `height` pixels whatever size the window is, with nothing of the editor in
+   * it. Then, for each picture: `filmScene` or `filmFlight`, `paintFilm`, and take the
+   * canvas — it is painted when `paintFilm` returns. Nothing is written and no event sent.
+   */
+  beginFilm(width: number, height: number): void {
+    this.inner.beginFilm(width, height);
+  }
+
+  /** The camera that fits scene `frameId` to the film's picture, with no margin. */
+  filmFit(frameId: string): Camera | null {
+    const [x, y, scale] = this.inner.filmFit(frameId);
+    return x === undefined || y === undefined || scale === undefined ? null : { x, y, scale };
+  }
+
+  /**
+   * Puts scene `frameId` in the film's picture as it looks `tMs` after it began and
+   * `showMs` after the film did (`setPlayback`). Whether it is there to be put.
+   */
+  filmScene(frameId: string, tMs: number, showMs: number): boolean {
+    return this.inner.filmScene(frameId, tMs, showMs);
+  }
+
+  /**
+   * Puts a moment of the flight between two scenes in the film's picture: the camera at
+   * `camera`, `at` of the way there (0 to 1), nothing drawn yet in the scene flown to.
+   */
+  filmFlight(from: string, to: string, at: number, camera: Camera, showMs: number): boolean {
+    return this.inner.filmFlight(from, to, at, camera.x, camera.y, camera.scale, showMs);
+  }
+
+  /** Paints the film's picture on the canvas, now. */
+  paintFilm(): void {
+    this.inner.paintFilm();
+  }
+
+  /** Gives the board back as it was: the window's size, the camera, the board at rest. */
+  endFilm(): void {
+    this.inner.endFilm();
+  }
+
+  /**
    * Whether a picture of the whole board can be painted whole: every picture on it has
    * been decoded, or cannot be read. A poll like `sceneReady`, for `exportThumbnail`: asked in idle time, a
    * few pictures are begun at each call, so a board of hundreds never stops the page to
@@ -1626,6 +1704,19 @@ export class DrawEngine {
   }
 
   /**
+   * The scene `frameId` as one SVG file that plays its entrances by itself — no script, so
+   * it plays in an `<img>` — and ends as the scene stands. What loops, what a thing does
+   * once it has arrived, the camera and the voice are not in it. `null` for what is not a
+   * live frame.
+   */
+  exportSceneSvg(
+    frameId: string,
+    options: Pick<SvgExport, "transparent" | "darkMode"> = {},
+  ): string | null {
+    return this.inner.exportSceneSvg(frameId, options.transparent, options.darkMode) ?? null;
+  }
+
+  /**
    * The drawing as a PNG, of the selection when `selectionOnly` says so.
    *
    * The framing, the size and the background are the engine's — `ExportFrame` in
@@ -1749,7 +1840,8 @@ export class DrawEngine {
    * Replaces the image `imageId` with its trace, in one undoable step: the traced regions
    * as a group of editable shapes, one SVG picture in the image's box, or its drawn lines
    * — each mark a freehand stroke as wide as the mark was, over each colour area as a
-   * filled shape. Tracing itself happens off the main thread — see `TraceWorker` in
+   * filled shape — or, for an SVG, its own shapes, which nothing has to trace.
+   * Tracing itself happens off the main thread — see `TraceWorker` in
    * `./vectorize`.
    */
   vectorizeImage(
@@ -1783,6 +1875,8 @@ export class DrawEngine {
         lines.aspect,
         json,
       );
+    } else if (insert.as === "own") {
+      raw = this.inner.vectorizeToOwnShapes(imageId, JSON.stringify(insert.shapes), json);
     } else {
       raw = this.inner.vectorizeToPicture(imageId, insert.dataUrl, json);
     }
@@ -1832,6 +1926,37 @@ export class DrawEngine {
         )
       : this.inner.setDrawPlanScribbled(imageId);
     return (refused as import("./vectorize").PlanRefusal | undefined) ?? null;
+  }
+
+  /**
+   * {@link setDrawPlan} for an SVG picture, from its own shapes: it is drawn along its own
+   * paths, and nothing is traced. `"not-drawn-by-its-shapes"` when they are no way to draw
+   * it — line art written as outlines, thousands of patches: read it with the tracer then.
+   */
+  setDrawPlanOfShapes(
+    imageId: string,
+    shapes: import("./vectorize").SvgShapes,
+  ): import("./vectorize").PlanRefusal | null {
+    const refused = this.inner.setDrawPlanOfShapes(imageId, JSON.stringify(shapes));
+    return (refused as import("./vectorize").PlanRefusal | undefined) ?? null;
+  }
+
+  /**
+   * What an SVG's own shapes come to as things on the board — how many lines, how many
+   * filled shapes — and a picture of them, for whoever offers to put them there. `null`
+   * for what is not an SVG's shapes.
+   */
+  ownShapes(shapes: import("./vectorize").SvgShapes): import("./vectorize").OwnShapes | null {
+    const [stats, preview] = engineSvgShapesSay(JSON.stringify(shapes)) ?? [];
+    if (stats === undefined || preview === undefined) return null;
+    return {
+      ...parseJson<Omit<import("./vectorize").OwnShapes, "preview">>(stats, {
+        lines: 0,
+        areas: 0,
+        points: 0,
+      }),
+      preview,
+    };
   }
 
   /** Everything the properties panel shows. Ask again when `styleRevision()` moves. */

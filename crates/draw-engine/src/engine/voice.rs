@@ -38,7 +38,7 @@ pub(super) fn inherit_sound(copy: &mut DrawElement, existing: &DrawElement) {
 }
 
 impl DrawEngine {
-    fn live_frame(&self, frame_id: &str) -> Option<&DrawElement> {
+    pub(super) fn live_frame(&self, frame_id: &str) -> Option<&DrawElement> {
         self.scene
             .get(frame_id)
             .filter(|element| !element.is_deleted && is_frame(element))

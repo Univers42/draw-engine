@@ -392,3 +392,29 @@ fn a_thumbnail_part_way_is_begun_again_when_a_font_arrives_or_the_theme_changes(
         "dark or light"
     );
 }
+
+/// A gentle bend in a fat line leaves a notch as wide, for its picture, in a small one.
+#[test]
+fn a_fat_bending_line_is_as_whole_in_a_picture_brought_in_at_depth() {
+    use draw_engine::render::reveal::uncover;
+    use draw_engine::scene::draw_plan::{DrawOrder, DrawPlan, TraceLines};
+    // Forty points round a gentle arc, a tenth of the picture wide.
+    let strokes: Vec<f64> = (0..40)
+        .flat_map(|i| {
+            let turn = f64::from(i) / 39.0 * std::f64::consts::PI;
+            [0.5 - 0.4 * turn.cos(), 0.7 - 0.4 * turn.sin(), 0.05]
+        })
+        .collect();
+    let lines = TraceLines {
+        aspect: 1.0,
+        objects: vec![1, 0],
+        stroke_colours: vec![0],
+        stroke_lengths: vec![40],
+        strokes,
+        ..TraceLines::default()
+    };
+    let plan = DrawPlan::of(&lines).expect("setup: a plan of one line");
+    let discs = |side: f64| uncover(&plan, DrawOrder::Plan, side, side, 0.8).discs.len();
+    assert!(discs(100.0) > 10, "setup: a fat line that bends has joints");
+    assert_eq!(discs(0.001), discs(100.0));
+}

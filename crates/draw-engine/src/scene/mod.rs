@@ -6,6 +6,7 @@ pub mod elbow;
 pub mod element;
 pub mod embed;
 pub mod figure;
+pub mod film;
 pub mod frame;
 pub mod geometry;
 pub mod image;
@@ -21,6 +22,8 @@ pub mod script;
 pub mod shape_path;
 pub mod sticky;
 pub mod store;
+pub mod svg_path;
+pub mod svg_shapes;
 pub mod voice;
 
 pub use binding::*;
@@ -28,6 +31,10 @@ pub use bucket_fill::*;
 pub use element::*;
 pub use embed::*;
 pub use figure::*;
+pub use film::{
+    film_bars, film_fit, film_paper, film_size, film_window, window_between, FilmShape, FilmSize,
+    FILM_RATES, MAX_FILM_SIDE,
+};
 pub use frame::*;
 pub use geometry::*;
 pub use image::*;

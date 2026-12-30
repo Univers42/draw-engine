@@ -691,10 +691,10 @@ impl DrawEngine {
             })
             .collect();
 
-        PaintView {
+        self.as_filmed(PaintView {
             scene: &self.scene,
             camera: self.camera,
-            theme: self.theme.clone(),
+            theme: self.theme_shown(),
             grid: self.grid_here(),
             width: self.width,
             height: self.height,
@@ -745,7 +745,7 @@ impl DrawEngine {
             joint_marks,
             pinned_to: self.pinned_to(),
             posed,
-        }
+        })
     }
 
     pub fn paint_if_dirty(&mut self, painter: &mut impl Painter) {

@@ -111,6 +111,7 @@ impl DrawEngine {
         let made = frame.id.clone();
         frame.name = next_name(source.name.as_deref());
         frame.scene = Some(cel(Some(source.id.clone())));
+        self.join_film(frame);
         // A cel is the next picture, not the scene said again: the copy keeps no voice.
         frame.sound = None;
         // On the path, the cel comes right after the frame it follows.
@@ -130,9 +131,21 @@ impl DrawEngine {
                     }),
             );
         }
-        if source.scene.is_none() {
+        // Nobody has timed it: it says nothing, or only what the whole film is made with.
+        let untimed = source.scene.clone().is_none_or(|mut timing| {
+            (timing.rate, timing.paper) = (None, None);
+            timing.is_default()
+        });
+        if untimed {
             let mut first = source.clone();
-            first.scene = Some(cel(None));
+            first.scene = Some(SceneTiming {
+                rate: source.scene.as_ref().and_then(|timing| timing.rate),
+                paper: source
+                    .scene
+                    .as_ref()
+                    .and_then(|timing| timing.paper.clone()),
+                ..cel(None)
+            });
             patches.push(first);
         }
 
