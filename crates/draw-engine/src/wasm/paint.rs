@@ -16,9 +16,10 @@ use crate::render::cache::{shape_fingerprint, ShapeCache};
 use crate::render::default_arrowhead;
 use crate::render::opts::{dash_array, generate_rough_options};
 use crate::render::reveal::{
-    brush_sweeps, ease_out, fill_box, laying_in, outline_progress, partial_lines, partial_outline,
-    partial_points, partial_pressures, partial_text, picture_uncovered, placed, pop_scale,
-    scratch_marks, scribble, sketch_so_far, travels, uncovers, wipe_clip, Placed, Uncovered,
+    brush_sweeps, ease_out, fill_box, laying_in, laying_in_by_pen, outline_progress, partial_lines,
+    partial_outline, partial_outline_by_pen, partial_points, partial_pressures, partial_text,
+    picture_uncovered, picture_uncovered_by_pen, placed, pop_scale, scratch_marks, scribble,
+    sketch_so_far, travels, uncovers, wipe_clip, Placed, Uncovered,
 };
 use crate::render::scroll::{chrome_digest, layer_key, LayerKey};
 use crate::scene::element::StrokeStyle;
@@ -165,7 +166,13 @@ fn paint_image(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawEle
     let decoded = decoded_image(element);
     // Still being drawn in as its scene is played: what its plan — or, with none, a
     // scribble — has uncovered of it so far (`render/reveal.rs` › `picture_uncovered`).
-    let drawing = tracing(element).map(|progress| picture_uncovered(element, progress));
+    let drawing = tracing(element).map(|progress| {
+        if drawn_by_pen() {
+            picture_uncovered_by_pen(element, progress)
+        } else {
+            picture_uncovered(element, progress)
+        }
+    });
 
     with_element_transform(ctx, view, element, || match decoded {
         Some(image) => {
@@ -648,7 +655,11 @@ fn replay_deep(ctx: &CanvasRenderingContext2d, element: &DrawElement, deep: Deep
 /// own and the finished outline is exactly the one painted from then on.
 fn replay_traced(ctx: &CanvasRenderingContext2d, element: &DrawElement, progress: f64) {
     let has_line = !crate::scene::is_transparent(&element.stroke_color);
-    let fill = laying_in(progress, has_line);
+    let fill = if drawn_by_pen() {
+        laying_in_by_pen(progress, has_line)
+    } else {
+        laying_in(progress, has_line)
+    };
     let fill_weight = element.stroke_width / 2.0;
     SHAPES.with(|shapes| {
         let mut shapes = shapes.borrow_mut();
@@ -700,7 +711,12 @@ fn replay_traced(ctx: &CanvasRenderingContext2d, element: &DrawElement, progress
         }
         let outline = Drawable {
             shape: drawable.shape,
-            sets: partial_outline(&drawable.sets, outline_progress(progress)),
+            // Round it once and then again when a pen is seen going round it.
+            sets: if drawn_by_pen() {
+                partial_outline_by_pen(&drawable.sets, outline_progress(progress))
+            } else {
+                partial_outline(&drawable.sets, outline_progress(progress))
+            },
         };
         for (_, path) in build_paths(&outline) {
             set_ink_stroke(ctx, &element.stroke_color);
@@ -844,6 +860,14 @@ fn tracing(element: &DrawElement) -> Option<f64> {
         .with(std::cell::Cell::get)
         .filter(|reveal| reveal.kind == EnterKind::Draw && is_traced(element.kind))
         .map(|reveal| reveal.progress)
+}
+
+/// Whether a pen is seen drawing the element being painted (`scene/playback.rs` ›
+/// `Cue::by_pen`).
+fn drawn_by_pen() -> bool {
+    REVEAL
+        .with(std::cell::Cell::get)
+        .is_some_and(|reveal| reveal.by_pen)
 }
 
 /// What an entrance that is not a tracing does to the element being painted: the factor
@@ -2000,7 +2024,11 @@ impl Painter for CanvasPainter<'_> {
             let appended = paint_on_top(layers, view, key, digest);
             let plan = plan_layer(layers.painted, key, view.camera);
             let bare = crate::render::scroll::overlay_is_empty(
-                view.selected.len() + view.peer_marks.len() + view.flowchart_pending.len(),
+                // The hand that draws a scene is over the picture as chrome is.
+                view.selected.len()
+                    + view.peer_marks.len()
+                    + view.flowchart_pending.len()
+                    + usize::from(view.hand.is_some()),
                 view.marquee.is_some(),
                 view.lasso.len(),
                 view.laser.len() + view.peer_lasers.len() + usize::from(view.eraser_ring.is_some()),
@@ -2084,6 +2112,7 @@ impl Painter for CanvasPainter<'_> {
         paint_flowchart_pending(ctx, view);
         STATE.with(|s| s.borrow_mut().reset());
         FONT.with(|f| *f.borrow_mut() = None);
+        paint_hand(ctx, view);
         let _ = ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
         paint_overlay(ctx, view);
         // Last, so the beam is over the selection chrome as well as the drawing. It is
@@ -2091,6 +2120,21 @@ impl Painter for CanvasPainter<'_> {
         paint_laser(ctx, view);
         paint_eraser_ring(ctx, view);
     }
+}
+
+/// The hand that is drawing the scene being played: its strokes, by the painter every
+/// stroke on the board goes through, over the finished picture.
+fn paint_hand(ctx: &CanvasRenderingContext2d, view: &PaintView) {
+    let Some(hand) = &view.hand else {
+        return;
+    };
+    let dpr = view.dpr;
+    let device = mul([dpr, 0.0, 0.0, dpr, 0.0, 0.0], hand.matrix);
+    DETAIL_SCALE.with(|scale| scale.set(device[0].hypot(device[1])));
+    for stroke in hand.strokes.iter() {
+        paint_freedraw(ctx, device, stroke);
+    }
+    STATE.with(|s| s.borrow_mut().reset());
 }
 
 /// The eraser's ring: a circle at the pointer as wide as the eraser reaches.
@@ -2838,6 +2882,18 @@ fn paint_text(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawElem
         let align = crate::scene::resolved_text_align(element);
         ctx.set_text_align(crate::render::canvas_text_align(align));
         let anchor_x = crate::render::text_anchor_x(align, element.width) / by;
+        // Written by a pen, a letter is put where it stays: a centred line is not pushed
+        // along by each new one, with the pen in the middle of what it has written.
+        if drawn_by_pen() && align != crate::scene::TextAlign::Left {
+            let whole = element.text.as_deref().unwrap_or("");
+            ctx.set_text_align("left");
+            for (i, (line, full)) in text.split('\n').zip(whole.split('\n')).enumerate() {
+                let wide = ctx.measure_text(full).map_or(0.0, |line| line.width());
+                let left = crate::render::hand::line_left(element, wide * by) / by;
+                let _ = ctx.fill_text(line, left, (i as f64 * line_height + first) / by);
+            }
+            return;
+        }
         for (i, line) in text.split('\n').enumerate() {
             let _ = ctx.fill_text(line, anchor_x, (i as f64 * line_height + first) / by);
         }

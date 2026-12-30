@@ -1203,6 +1203,14 @@ export const SCENE_TRANSITIONS = ["fly", "cut", "fade"] as const;
 export type SceneTransition = (typeof SCENE_TRANSITIONS)[number];
 
 /**
+ * What a film is seen drawn with (`scene/hand.rs`): a pen by itself, or a right or a left
+ * hand holding one. Nothing is the absence of all three. The contract's `DRAWS_WITH`
+ * mirrors it.
+ */
+export const DRAWS_WITH = ["pen", "right", "left"] as const;
+export type DrawsWith = (typeof DRAWS_WITH)[number];
+
+/**
  * Motion: what an element that has arrived keeps doing while its scene is played
  * (`crates/draw-engine/src/scene/motion.rs`). No oracle. In the order the panel offers
  * them; the contract's lists (`packages/contract/src/element.ts`) mirror these.
@@ -1413,6 +1421,11 @@ export interface SceneTiming {
    * frame's `sound`. Read by the one length rule, after a typed `hold`.
    */
   voice?: SceneVoice;
+  /**
+   * What the whole film is seen drawn with. Written on every frame at once
+   * (`setDrawsWith`) and read off all of them, never set for one scene.
+   */
+  pen?: DrawsWith;
 }
 
 /** How much sound one value of a voice's `env` stands for, in milliseconds. */
@@ -1588,6 +1601,8 @@ export interface SceneFacts {
   stepMs: number | null;
   /** How everything in them enters that does not say how itself. `null` for mixed. */
   enter: EnterKind | null;
+  /** What the whole film is seen drawn with, whichever scenes these are. `null`: nothing. */
+  pen: DrawsWith | null;
 }
 
 /** One scene for the host that plays them, in milliseconds. */

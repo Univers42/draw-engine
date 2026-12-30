@@ -14,7 +14,7 @@
 
 use draw_rough::ops::{Op, OpSet, OpSetKind};
 
-use crate::scene::draw_plan::{area_way, line_way, DrawOrder, DrawPlan};
+use crate::scene::draw_plan::{area_way, line_way, pen_gone, pen_pieces, DrawOrder, DrawPlan};
 use crate::scene::motion::{element_matrix, mul, Moved, STILL};
 use crate::scene::playback::{EnterKind, Reveal, WipeFrom};
 use crate::scene::DrawElement;
@@ -55,10 +55,24 @@ pub fn laying_in(progress: f64, has_line: bool) -> f64 {
     }
 }
 
+/// Where in an entrance the colour begins when a pen is seen drawing the thing: once its
+/// line is done. By itself a colour comes in under the end of the line ([`FILL_FROM`]);
+/// a pen has one tip, and would be finishing the line while the colour laid itself.
+pub const PEN_FILL_FROM: f64 = OUTLINE_SHARE;
+
+/// [`laying_in`] for a thing a pen is seen drawing.
+pub fn laying_in_by_pen(progress: f64, has_line: bool) -> f64 {
+    if has_line {
+        ((progress - PEN_FILL_FROM) / (1.0 - PEN_FILL_FROM)).clamp(0.0, 1.0)
+    } else {
+        progress.clamp(0.0, 1.0)
+    }
+}
+
 /// How many sweeps of the marker lay a colour in.
 pub const BRUSH_SWEEPS: usize = 6;
 /// The slant of a sweep, in radians: up to the right, the way a right hand colours.
-const BRUSH_SLANT: f64 = -0.35;
+pub const BRUSH_SLANT: f64 = -0.35;
 /// How far a sweep reaches over the one beside it, as a share of its width, so no hairline
 /// of paper shows between two.
 const BRUSH_OVERLAP: f64 = 0.08;
@@ -84,7 +98,7 @@ pub fn brush_sweeps(width: f64, height: f64, share: f64) -> Vec<[[f64; 2]; 4]> {
 /// How many passes of the scribble uncover a thing that is scratched out.
 pub const SCRATCH_PASSES: usize = 9;
 /// The slant of a pass, in radians: steeper than the marker's, a hand scratching quickly.
-const SCRATCH_SLANT: f64 = -0.6;
+pub const SCRATCH_SLANT: f64 = -0.6;
 /// How far a pass reaches over the one beside it, as a share of its width.
 const SCRATCH_OVERLAP: f64 = 0.1;
 
@@ -404,6 +418,26 @@ pub fn picture_uncovered(element: &DrawElement, progress: f64) -> Uncovered {
         Some(plan) => uncover(plan, order, width, height, progress),
         None => scribble(width, height, progress),
     }
+}
+
+/// [`picture_uncovered`] for a picture a pen is seen drawing: its lines in the same order
+/// and the same way, with the time between them that the pen takes to get there
+/// (`scene/draw_plan.rs` › `pen_pieces`).
+pub fn picture_uncovered_by_pen(element: &DrawElement, progress: f64) -> Uncovered {
+    let lines = element
+        .draw_plan
+        .as_deref()
+        .filter(|plan| !plan.scribble && plan.way() > 0.0);
+    let Some(plan) = lines.filter(|_| progress > 0.0 && progress < PLAN_DRAWN_BY) else {
+        return picture_uncovered(element, progress);
+    };
+    let order = element
+        .enter
+        .as_ref()
+        .map_or_else(DrawOrder::default, crate::scene::playback::Entrance::order);
+    let pieces = pen_pieces(&plan.in_order(order), plan.aspect);
+    let gone = pen_gone(&pieces, progress / PLAN_DRAWN_BY);
+    picture_uncovered(element, gone / plan.way() * PLAN_DRAWN_BY)
 }
 
 /// What an Uncover has uncovered of a box `width` by `height` at `progress` (0 to 1): one
@@ -942,6 +976,97 @@ pub fn partial_ops(ops: &[Op], share: f64) -> Vec<Op> {
 /// tracing ([`sketch_so_far`]) and a colour is brushed in ([`brush_sweeps`]).
 pub fn partial_outline(sets: &[OpSet], share: f64) -> Vec<OpSet> {
     traced_sets(sets, OpSetKind::Path, share)
+}
+
+/// The most strokes an outline is put in a pen's order for: past it they go as rough laid
+/// them. ponytail: the search is a stroke against every other; an outline of hundreds of
+/// strokes is one no pen order would be noticed in.
+const MOST_IN_ORDER: usize = 96;
+
+/// The strokes of a drawable's outline in the order **a pen** would go along them, each
+/// with its length: from the end of one on to the nearest one not yet drawn.
+///
+/// rough draws each side of a box twice before it goes on to the next, which nobody sees
+/// in a line that draws itself. A hand that does it goes back and forth over every side
+/// like a windscreen wiper; this has it go round once, and then round again.
+pub fn pen_outline(sets: &[OpSet]) -> Vec<(Vec<Op>, f64)> {
+    let mut left: Vec<(Vec<Op>, f64)> = sets
+        .iter()
+        .filter(|set| set.kind == OpSetKind::Path)
+        .flat_map(|set| strokes_of(&set.ops))
+        .collect();
+    if left.len() <= 2 || left.len() > MOST_IN_ORDER {
+        return left;
+    }
+    let begins = |stroke: &(Vec<Op>, f64)| stroke.0.first().map_or([0.0, 0.0], end_of);
+    let mut ordered = vec![left.remove(0)];
+    while !left.is_empty() {
+        let at = ordered
+            .last()
+            .and_then(|(ops, _)| ops.last())
+            .map_or([0.0, 0.0], end_of);
+        let nearest = (0..left.len())
+            .min_by(|a, b| {
+                distance(at, begins(&left[*a])).total_cmp(&distance(at, begins(&left[*b])))
+            })
+            .unwrap_or(0);
+        ordered.push(left.remove(nearest));
+    }
+    ordered
+}
+
+/// [`partial_outline`] in a pen's order ([`pen_outline`]): what is there of an outline a
+/// pen is seen drawing.
+pub fn partial_outline_by_pen(sets: &[OpSet], share: f64) -> Vec<OpSet> {
+    let strokes = pen_outline(sets);
+    let mut budget = strokes.iter().map(|(_, length)| length).sum::<f64>() * share.clamp(0.0, 1.0);
+    let mut ops = Vec::new();
+    for (stroke, _) in &strokes {
+        if budget <= 0.0 {
+            break;
+        }
+        budget = if share >= 1.0 {
+            ops.extend_from_slice(stroke);
+            budget
+        } else {
+            take(stroke, budget, &mut ops)
+        };
+    }
+    while matches!(ops.last(), Some(Op::Move(_))) {
+        ops.pop();
+    }
+    if ops.is_empty() {
+        return Vec::new();
+    }
+    vec![OpSet {
+        kind: OpSetKind::Path,
+        ops,
+    }]
+}
+
+/// Where the end of `ops` is as they are drawn, each with how far along it that is by the
+/// measure a part of them is taken by ([`partial_ops`]): a curve in `pieces` steps, each
+/// exactly where the curve is cut there. The first is where the pen is put down.
+pub fn along(ops: &[Op], pieces: usize) -> Vec<(f64, [f64; 2])> {
+    let mut at = [0.0, 0.0];
+    let mut gone = 0.0;
+    let mut way = Vec::new();
+    for op in ops {
+        let length = length_of(at, op);
+        let steps = if matches!(op, Op::BCurveTo(_)) {
+            pieces.max(1)
+        } else {
+            1
+        };
+        for step in 1..=steps {
+            #[allow(clippy::cast_precision_loss)]
+            let t = step as f64 / steps as f64;
+            way.push((gone + length * t, end_of(&cut(at, op, t))));
+        }
+        gone += length;
+        at = end_of(op);
+    }
+    way
 }
 
 /// A drawable's hatching — its [`OpSetKind::FillSketch`] sets, every pattern fill — drawn

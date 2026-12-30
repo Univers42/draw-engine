@@ -128,6 +128,9 @@ pub struct SceneFacts {
     /// How everything in them enters that does not say how itself: Draw when the scene
     /// says nothing.
     pub enter: Option<EnterKind>,
+    /// What the whole film is drawn with (`hand.rs`), whichever scenes are selected: `None`
+    /// for nothing, and never for a selection that differs — there is one answer.
+    pub pen: Option<crate::scene::hand::DrawsWith>,
 }
 
 /// The value every item shares, or `None` when they differ or there are none.
@@ -161,6 +164,11 @@ impl DrawEngine {
                 // stored, else what a voice or the scene's words leave after the
                 // drawing, else the default. And never so short that an act is cut off.
                 let hold = length_says(frame).hold_after(draw_ms);
+                // Nor so short that the camera leaves with the hand still in the picture.
+                let hold = match self.hand_track(&frame.id, &cues).ends() {
+                    Some(ends) => hold.max(ends - draw_ms),
+                    None => hold,
+                };
                 ScenePlan {
                     frame_id: frame.id.clone(),
                     draw_ms,
@@ -204,7 +212,15 @@ impl DrawEngine {
         // asked of the moment the step began. Only that — what moves once it has arrived
         // goes by the clocks as they are, and an arrival is on a step either way.
         let step = self.scene.get(frame_id).and_then(scene_step_ms);
-        let mut reveal = reveal_at(&cues, on_step(t_ms, step));
+        let shown_at = on_step(t_ms, step);
+        let mut reveal = reveal_at(&cues, shown_at);
+        // The hand is of the same picture as what it draws: a stepped scene has it a step
+        // at a time too. Only it moving is a new picture, and not one of the board.
+        let hand = self.hand_at(frame_id, &cues, shown_at);
+        if hand != self.hand {
+            self.hand = hand;
+            self.request_draw();
+        }
         // When each thing of this scene has arrived: what its motion is taken up from
         // (`scene/motion.rs` › `taken_up`).
         self.arrivals = cues.into_iter().map(|cue| (cue.id, cue.end)).collect();
@@ -273,6 +289,7 @@ impl DrawEngine {
         self.scene_clock = 0.0;
         self.motion_clock = 0.0;
         self.playback_frame = None;
+        self.hand = None;
         self.moving = false;
         self.motion_shown = HashMap::new();
         self.arrivals = HashMap::new();
@@ -774,6 +791,7 @@ impl DrawEngine {
                     .as_ref()
                     .map_or(EnterKind::Draw, SceneTiming::enter)
             })),
+            pen: self.draws_with(),
         })
     }
 }

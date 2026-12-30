@@ -79,6 +79,9 @@ pub struct PaintView<'a> {
     /// when its line changes shape. What is not in it is painted as it always is. Empty
     /// unless a scene is playing, and in an export: at rest nothing moves.
     pub motion: std::collections::HashMap<String, crate::scene::motion::Moved>,
+    /// The hand that is drawing the scene being played, when it is in the picture
+    /// (`engine/hand.rs`). Painted over everything, as it is over the paper.
+    pub hand: Option<super::hand::HandShown>,
     /// The box each thing being scratched out or uncovered is uncovered over, in the
     /// world, by id (`render/reveal.rs` › `scratch_boxes`): its own, or its group's. The
     /// painter lays the scribble's marks across it, or an Uncover's one edge, and clips
@@ -246,6 +249,7 @@ fn without_editor_chrome(view: &mut PaintView<'_>) {
     view.reveal = no_reveal();
     view.showing = false;
     view.motion = std::collections::HashMap::new();
+    view.hand = None;
     view.scratch = std::collections::HashMap::new();
     view.onion = std::collections::HashMap::new();
 }
@@ -596,6 +600,7 @@ impl DrawEngine {
         let motion = self.motions_now();
         self.clip_what_the_show_moves(&mut frame_clips, &motion);
         let joint_marks = self.joint_marks(&motion);
+        let hand = self.hand_shown(&motion);
         // A pose that moves what is selected: its frame goes where it is shown, and no
         // handle is drawn — none can be taken there (`rig.rs` › `selection_posed`).
         let posed = self.posed_selection(&motion);
@@ -716,6 +721,7 @@ impl DrawEngine {
             waiting_revision: self.waiting_revision,
             showing: self.playing || self.act_preview.is_some(),
             motion,
+            hand,
             scratch: crate::render::reveal::scratch_boxes(self.scene.iter_ordered(), &self.reveal),
             onion: self.onion_ghosts(),
             flowchart_pending,

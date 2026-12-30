@@ -28,6 +28,7 @@ import type {
   DrawPeer,
   DrawTheme,
   DrawTool,
+  DrawsWith,
   Act,
   ActPatch,
   EditOutcome,
@@ -1307,6 +1308,15 @@ export class DrawEngine {
    */
   setSceneTiming(patch: SceneTiming): void {
     this.inner.setSceneTiming(JSON.stringify(patch));
+  }
+
+  /**
+   * Sets what the whole film is seen drawn with — a pen, or a hand holding one — on every
+   * frame of the board, as one step. `null`: nothing. A drawn thing then waits for the hand
+   * to be there and is drawn at its pace, so scenes last a little longer (`scenePlan`).
+   */
+  setDrawsWith(pen: DrawsWith | null): void {
+    this.inner.setDrawsWith(pen);
   }
 
   /**

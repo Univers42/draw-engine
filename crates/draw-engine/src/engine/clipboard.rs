@@ -872,11 +872,21 @@ impl DrawEngine {
             .copied()
             .filter(|element| !element.is_deleted && !crate::scene::is_frame(element))
             .collect();
+        let cues = crate::scene::playback::scene_cues(self.scene.iter_ordered(), frame_id);
+        let hand = self
+            .draws_with()
+            .map(|with| crate::export::scene_svg::DrawnBy {
+                with,
+                track: self.hand_track(frame_id, &cues),
+                scene: [frame.width, frame.height],
+            })
+            .filter(|hand| !hand.track.is_empty());
         Some(crate::export::scene_svg::scene_that_draws_itself(
             &crate::export::scene_svg::PlayedScene {
                 id: frame_id,
                 elements,
-                cues: crate::scene::playback::scene_cues(self.scene.iter_ordered(), frame_id),
+                cues,
+                hand,
                 step: crate::scene::playback::scene_step_ms(frame),
                 frame: scope.frame,
             },

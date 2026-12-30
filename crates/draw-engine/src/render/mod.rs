@@ -3,6 +3,8 @@ pub mod arrowheads;
 pub mod bounds;
 pub mod cache;
 pub mod deep;
+pub mod hand;
+pub mod hand_art;
 pub mod ink;
 pub mod opts;
 pub mod outline;

@@ -136,6 +136,7 @@ pub use scene::{
     ALLOWED_EMBED_HOSTS, DEFAULT_EMBED_HEIGHT, DEFAULT_EMBED_WIDTH, HOST_PANEL_HEIGHT,
     HOST_PANEL_SCHEME, HOST_PANEL_WIDTH, VIDEO_EMBED_HEIGHT, VIDEO_EMBED_WIDTH,
 };
+pub use scene::{film_draws_with, DrawsWith, HandPose, Holding, Stint, Track};
 pub use scene::{
     is_sound, voice_of, voice_plan, SceneVoice, VoiceFacts, VoicePlan, ENV_STEP_MS, MAX_GAIN,
     MAX_SOUND_CHARS, MAX_VOICE_ENV_CHARS, MAX_VOICE_ID_CHARS, MAX_VOICE_MS, MIN_GAIN, UNITY_GAIN,

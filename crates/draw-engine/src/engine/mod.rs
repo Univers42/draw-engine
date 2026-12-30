@@ -25,6 +25,7 @@ mod flipbook;
 mod flowchart;
 mod frame;
 mod frame_rename;
+mod hand;
 mod hover;
 mod image;
 mod insert;
@@ -62,6 +63,7 @@ pub use eraser::{EraserMode, ERASER_SIZE_DEFAULT, ERASER_SIZE_MAX, ERASER_SIZE_M
 pub use flipbook::{OnionGhost, CEL_GAP, CEL_HOLD_MS, ONION_OPACITY};
 pub use flowchart::LinkDirection;
 pub use frame::{NoopPainter, PaintView, Painter, PeerMark};
+pub use hand::HandShown;
 pub use hover::HoverCursor;
 pub use picture_plan::{PictureDraws, PlanRefusal};
 pub use playback::{EnterFacts, SceneFacts, ScenePlan};
@@ -323,6 +325,11 @@ pub struct DrawEngine {
     /// `set_playback`. What has been drawn and who has arrived are told by it; session
     /// state like the rest of playback.
     playback_frame: Option<String>,
+    /// Where the hand that draws it is at that moment (`hand.rs`): `None` when it is not
+    /// in the picture, and always when nothing is being played.
+    hand: Option<crate::scene::hand::HandPose>,
+    /// What of the hand is kept from one moment to the next. Derived, and never needed.
+    hand_kept: hand::HandKept,
     scene_clock: f64,
     /// The show's clock: what a motion's phase runs from (`scene/motion.rs`). The time
     /// since the show began when the host says it (`set_playback_at`), and the scene's
@@ -490,6 +497,8 @@ impl DrawEngine {
             show_live: HashSet::new(),
             playing: false,
             playback_frame: None,
+            hand: None,
+            hand_kept: hand::HandKept::default(),
             scene_clock: 0.0,
             motion_clock: 0.0,
             moving: false,
