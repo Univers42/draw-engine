@@ -536,10 +536,16 @@ fn a_reworded_sentence_changes_the_note_and_the_length_in_one_step() {
         "trimmed"
     );
     assert_eq!(timing.target, Some(3200));
+    let reworded = children(&engine, scene)[0].clone();
     assert_eq!(
-        children(&engine, scene)[0].original_text,
-        caption.original_text,
-        "the caption is hers: a text on the board like any other"
+        reworded.original_text.as_deref(),
+        Some("Ensuite, on dessine la carte à la main."),
+        "the caption that said the old sentence says the new one"
+    );
+    assert_close(reworded.y + reworded.height, caption.y + caption.height);
+    assert_close(
+        reworded.x + reworded.width / 2.0,
+        caption.x + caption.width / 2.0,
     );
     assert!(
         !engine.set_scene_note(scene, "Ensuite, on dessine la carte à la main.", 8),
@@ -550,6 +556,11 @@ fn a_reworded_sentence_changes_the_note_and_the_length_in_one_step() {
     let timing = get(&engine, scene).scene.expect("timed");
     assert_eq!(timing.note.as_deref(), Some("Ensuite, on dessine."));
     assert_eq!(timing.target, Some(2000));
+    assert_eq!(
+        children(&engine, scene)[0].original_text,
+        caption.original_text,
+        "in the same step"
+    );
 
     // No sentence: no note and no estimate, and with nothing else said, nothing stored.
     assert!(engine.set_scene_note(scene, "   ", 0));
@@ -561,6 +572,35 @@ fn a_reworded_sentence_changes_the_note_and_the_length_in_one_step() {
         !engine.set_scene_note(&caption.id, "A sentence.", 2),
         "a text is no scene"
     );
+}
+
+#[test]
+fn a_caption_she_has_made_her_own_is_not_reworded_with_its_sentence() {
+    let mut engine = engine_with_measure(Vec::new());
+    let made = engine.add_scenes(SceneShape::Landscape, &script());
+    let said = |engine: &DrawEngine, scene: &str| children(engine, scene)[0].original_text.clone();
+    // Reworded on the board: it is another text now, whatever becomes of the sentence.
+    let own = children(&engine, &made[0])[0].id.clone();
+    engine.set_element_text(&own, "Une carte !");
+    assert!(engine.set_scene_note(&made[0], "Autre chose.", 2));
+    assert_eq!(said(&engine, &made[0]).as_deref(), Some("Une carte !"));
+
+    // Locked: nothing changes what she has locked.
+    let locked = children(&engine, &made[1])[0].id.clone();
+    engine.select(vec![locked]);
+    engine.toggle_lock_selection();
+    assert!(engine.set_scene_note(&made[1], "Autre chose.", 2));
+    assert_eq!(said(&engine, &made[1]).as_deref(), Some(SCRIPT[1].0));
+
+    // A sentence taken away takes no text off the board.
+    assert!(engine.set_scene_note(&made[2], "", 0));
+    assert_eq!(said(&engine, &made[2]).as_deref(), Some(SCRIPT[2].0));
+
+    // And another scene's caption, though it says the same, is another scene's.
+    assert!(engine.set_scene_note(&made[3], SCRIPT[4].0, 10));
+    assert!(engine.set_scene_note(&made[3], "Seulement ici.", 2));
+    assert_eq!(said(&engine, &made[4]).as_deref(), Some(SCRIPT[4].0));
+    assert_eq!(said(&engine, &made[3]).as_deref(), Some("Seulement ici."));
 }
 
 #[test]

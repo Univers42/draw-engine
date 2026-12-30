@@ -47,30 +47,41 @@ pub struct FilmSize {
     pub barred: usize,
 }
 
-/// A picture of the shape `width` by `height`, its short side `short`. Both sides are
-/// even, as an encoder that halves the colour's size asks; neither is over
-/// [`MAX_FILM_SIDE`]. `None` for a box with no extent.
-fn sized(width: f64, height: f64, short: f64) -> Option<(u32, u32)> {
-    if !(width > 0.0 && height > 0.0 && short > 0.0 && (width / height).is_finite()) {
+/// A picture of the shape `width` by `height`, its short side `short`, and no wider than
+/// `widest`. Both sides are even, as an encoder that halves the colour's size asks; neither
+/// is over [`MAX_FILM_SIDE`]. `None` for a box with no extent.
+fn sized(width: f64, height: f64, short: f64, widest: f64) -> Option<(u32, u32)> {
+    if !(width > 0.0 && height > 0.0 && short > 0.0 && widest > 0.0)
+        || !(width / height).is_finite()
+    {
         return None;
     }
-    let scale = (short / width.min(height)).min(MAX_FILM_SIDE / width.max(height));
+    let scale = (short / width.min(height))
+        .min(MAX_FILM_SIDE / width.max(height))
+        .min(widest / width);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let even = |side: f64| ((side * scale / 2.0).round() as u32 * 2).max(2);
     Some((even(width), even(height)))
 }
 
-/// The picture for `scenes`, the size of each on the board, in the order they are played.
-/// `None` when there is no scene to make a film of.
-pub fn film_size(scenes: &[(f64, f64)], shape: FilmShape, short: f64) -> Option<FilmSize> {
+/// The picture for `scenes`, the size of each on the board, in the order they are played:
+/// its short side `short` pixels, or as many as keep it no wider than `widest`. `None` when
+/// there is no scene to make a film of.
+pub fn film_size(
+    scenes: &[(f64, f64)],
+    shape: FilmShape,
+    short: f64,
+    widest: Option<f64>,
+) -> Option<FilmSize> {
+    let of = |width: f64, height: f64| sized(width, height, short, widest.unwrap_or(MAX_FILM_SIDE));
     let sizes: Vec<(u32, u32)> = scenes
         .iter()
-        .filter_map(|&(width, height)| sized(width, height, short))
+        .filter_map(|&(width, height)| of(width, height))
         .collect();
     let (width, height) = match shape {
-        FilmShape::Landscape => sized(16.0, 9.0, short)?,
-        FilmShape::Vertical => sized(9.0, 16.0, short)?,
-        FilmShape::Square => sized(1.0, 1.0, short)?,
+        FilmShape::Landscape => of(16.0, 9.0)?,
+        FilmShape::Vertical => of(9.0, 16.0)?,
+        FilmShape::Square => of(1.0, 1.0)?,
         FilmShape::Scenes => {
             let count = |size: &(u32, u32)| sizes.iter().filter(|other| *other == size).count();
             // The most common, and the first of those that are as common.
@@ -86,18 +97,36 @@ pub fn film_size(scenes: &[(f64, f64)], shape: FilmShape, short: f64) -> Option<
     (!sizes.is_empty()).then(|| FilmSize {
         width,
         height,
-        barred: sizes
+        // By what is painted, not by the size each would have alone: a scene a hair off
+        // the picture's shape covers it, and has no paper beside it to be told of.
+        barred: scenes
             .iter()
-            .filter(|size| **size != (width, height))
+            .filter(|&&(across, down)| of(across, down).is_some())
+            .filter(|&&(across, down)| !fills(across, down, (width, height)))
             .count(),
     })
 }
 
-/// Whether a scene of this size fills a picture of `film` pixels: it is of its shape, to
-/// the pixel its sides are rounded to.
-fn fills(bounds: &WorldBounds, film: (u32, u32)) -> bool {
-    let (width, height) = (bounds.max_x - bounds.min_x, bounds.max_y - bounds.min_y);
-    sized(width, height, f64::from(film.0.min(film.1))) == Some(film)
+/// Whether a scene `width` by `height` fills a picture of `film` pixels: it is of its
+/// shape, to the pixels its sides are rounded by.
+///
+/// Asked of the picture itself: is there a size at which this scene's two sides round to
+/// the picture's? Working the picture out again from its own short side is not that
+/// question — the short side was rounded too, and one scene in ten was then "another
+/// shape" than the picture made for it, with a line of paper down two sides.
+fn fills(width: f64, height: f64, film: (u32, u32)) -> bool {
+    // A side is the even number nearest, so it stands for a pixel either way; and the
+    // least there is, two, stands for everything under it.
+    let scales = |pixels: u32, side: f64| {
+        let least = if pixels <= 2 {
+            0.0
+        } else {
+            f64::from(pixels) - 1.0
+        };
+        (least / side, (f64::from(pixels) + 1.0) / side)
+    };
+    let (across, down) = (scales(film.0, width), scales(film.1, height));
+    across.0.max(down.0) <= across.1.min(down.1)
 }
 
 /// The camera that lays a scene in a picture of `film` pixels: whole, centred, with no
@@ -106,9 +135,10 @@ fn fills(bounds: &WorldBounds, film: (u32, u32)) -> bool {
 /// and one of another shape touches two sides of it.
 pub fn film_fit(bounds: &WorldBounds, film: (u32, u32)) -> Camera {
     let (width, height) = (f64::from(film.0), f64::from(film.1));
-    let across = width / (bounds.max_x - bounds.min_x).max(f64::MIN_POSITIVE);
-    let down = height / (bounds.max_y - bounds.min_y).max(f64::MIN_POSITIVE);
-    let scale = if fills(bounds, film) {
+    let wide = (bounds.max_x - bounds.min_x).max(f64::MIN_POSITIVE);
+    let tall = (bounds.max_y - bounds.min_y).max(f64::MIN_POSITIVE);
+    let (across, down) = (width / wide, height / tall);
+    let scale = if fills(wide, tall, film) {
         across.max(down)
     } else {
         across.min(down)

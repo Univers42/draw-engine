@@ -85,7 +85,7 @@ fn narrated(id: &str, voice: SceneVoice, sound: Option<&str>, version: u32) -> D
         voice: Some(voice),
         ..SceneTiming::default()
     });
-    element.sound = sound.map(str::to_owned);
+    element.sound = sound.map(Into::into);
     element.version = version;
     element.version_nonce = 7;
     element
@@ -519,4 +519,29 @@ fn a_voice_is_kept_inside_its_bounds() {
         !is_sound("data:audio/webm;base64,AA==="),
         "at most two pads"
     );
+}
+
+#[test]
+fn an_edit_of_a_narrated_scene_and_a_step_of_undo_keep_no_copy_of_its_voice() {
+    let mut engine = engine_with_scene(vec![narrated("one", take("take-1", 4000), Some(SOUND), 1)]);
+    let bytes = |engine: &DrawEngine| {
+        engine
+            .scene_sound("one")
+            .expect("the scene has its sound")
+            .as_ptr()
+    };
+    let held = bytes(&engine);
+    assert!(engine.set_scene_note("one", "Bonjour.", 1));
+    assert_eq!(
+        bytes(&engine),
+        held,
+        "a note typed on the scene made a second copy of its voice"
+    );
+    assert!(engine.set_film(Some(25), None));
+    assert!(engine.trim_scene_voice("one", Some(500), None));
+    assert_eq!(bytes(&engine), held, "a rate and a trim made more");
+    engine.undo();
+    engine.undo();
+    engine.redo();
+    assert_eq!(bytes(&engine), held, "undo's own steps hold copies");
 }
