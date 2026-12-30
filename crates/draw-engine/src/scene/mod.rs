@@ -21,6 +21,8 @@ pub mod script;
 pub mod shape_path;
 pub mod sticky;
 pub mod store;
+pub mod svg_path;
+pub mod svg_shapes;
 pub mod voice;
 
 pub use binding::*;

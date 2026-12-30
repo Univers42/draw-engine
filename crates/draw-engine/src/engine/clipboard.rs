@@ -850,6 +850,42 @@ impl DrawEngine {
         ))
     }
 
+    /// The scene `frame_id` as one SVG that draws itself: its entrances, on the timeline
+    /// the player plays them by, written into the file (`export/scene_svg.rs`). `None` for
+    /// what is not a live frame.
+    ///
+    /// What is in the picture is what an export of the frame has in it, less the frames:
+    /// a frame is a camera while a scene is played, and has no border.
+    pub fn export_scene_svg(
+        &self,
+        frame_id: &str,
+        options: &crate::export::ExportOptions,
+    ) -> Option<String> {
+        let frame = self
+            .scene
+            .get(frame_id)
+            .filter(|element| !element.is_deleted && crate::scene::is_frame(element))?;
+        let scope = crate::export::of_the_frame(&self.scene, frame, options);
+        let elements: Vec<&crate::DrawElement> = scope
+            .elements
+            .iter()
+            .copied()
+            .filter(|element| !element.is_deleted && !crate::scene::is_frame(element))
+            .collect();
+        Some(crate::export::scene_svg::scene_that_draws_itself(
+            &crate::export::scene_svg::PlayedScene {
+                id: frame_id,
+                elements,
+                cues: crate::scene::playback::scene_cues(self.scene.iter_ordered(), frame_id),
+                step: crate::scene::playback::scene_step_ms(frame),
+                frame: scope.frame,
+            },
+            self.scene.iter_ordered(),
+            options,
+            &self.theme,
+        ))
+    }
+
     /// What an export is **of**: the box and the elements, for the current selection.
     ///
     /// [`Self::export_svg`] and the PNG binding both go through this, so a selection, a

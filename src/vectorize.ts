@@ -143,10 +143,75 @@ export interface PlanResult {
 }
 
 /** Why the engine did not take a plan (`PlanRefusal` in `engine/picture_plan.rs`). */
-export type PlanRefusal = "not-a-picture" | "busy" | "malformed";
+export type PlanRefusal =
+  | "not-a-picture"
+  | "busy"
+  | "malformed"
+  /** An SVG whose own shapes are no way to draw it: read its lines off its pixels. */
+  | "not-drawn-by-its-shapes";
 
-/** What goes on the board: the editable rings, the picture, or the drawn lines. */
+/** What an SVG shape is before its transform, in its own numbers. */
+export type SvgForm =
+  /** A `<path>`: its `d`. */
+  | { form: "path"; d: string }
+  /** `x, y, width, height, rx, ry`. */
+  | { form: "rect"; at: number[] }
+  /** `cx, cy, rx, ry`: a circle is one. */
+  | { form: "ellipse"; at: number[] }
+  /** A `<line>`, a `<polyline>` or — closed — a `<polygon>`: two numbers a corner. */
+  | { form: "corners"; at: number[]; closed: boolean };
+
+/**
+ * One drawable shape of an SVG as the browser has it (`SvgShape` in the engine's
+ * `scene/svg_shapes.rs`): its form, the matrix that puts it in the picture, and what its
+ * styles come to. Everything after `matrix` may be left out: no colour, no line, whole.
+ */
+export type SvgShape = SvgForm & {
+  /** `a, b, c, d, e, f`: from the shape's own numbers to those of {@link SvgShapes.frame}. */
+  matrix: number[];
+  /** Its colour as CSS writes one, or a gradient's stops. */
+  fill?: string[];
+  fillOpacity?: number;
+  evenOdd?: boolean;
+  stroke?: string[];
+  strokeOpacity?: number;
+  /** In the shape's own numbers, as `dashes` are. */
+  strokeWidth?: number;
+  dashes?: number[];
+  /** How far into its dashes the line begins. */
+  dashFrom?: number;
+  /** The line stops flat at its ends (`stroke-linecap: butt`). */
+  flatEnds?: boolean;
+  /** Its own and that of every group it is in. */
+  opacity?: number;
+  /** The groups it is in, outermost first: any number that tells one from another. */
+  groups?: number[];
+  /** Somewhere the picture has what is no path: writing, a photograph. */
+  unread?: boolean;
+};
+
+/** An SVG's own shapes, in document order, as `apps/web`'s `svgShapes.ts` reads them. */
+export interface SvgShapes {
+  /** The box the document was laid out in: `x, y, width, height`. */
+  frame: number[];
+  shapes: SvgShape[];
+}
+
+/** What an SVG's own shapes come to on the board, and a picture of them. */
+export interface OwnShapes {
+  /** Lines, each a stroke of its own. */
+  lines: number;
+  /** Filled shapes, with a line round them or not. */
+  areas: number;
+  /** Points across all of them. */
+  points: number;
+  preview: string;
+}
+
+/** What goes on the board: the editable rings, the picture, the drawn lines, or an SVG's
+ *  own shapes. */
 export type VectorizeInsert =
+  | { as: "own"; shapes: SvgShapes }
   | { as: "shapes"; rings: TraceRings }
   | { as: "picture"; dataUrl: string }
   | { as: "lines"; lines: TraceLines };
