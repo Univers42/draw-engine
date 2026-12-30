@@ -904,6 +904,11 @@ impl DrawEngine {
             max_x: 0.0,
             max_y: 0.0,
         });
+        self.fit_bounds(bounds, natural, fit);
+    }
+
+    /// Eases the camera to where `bounds` fits the room ([`Self::room_offsets`]).
+    fn fit_bounds(&mut self, bounds: WorldBounds, natural: f64, fit: crate::ViewportFit) {
         let target = crate::zoom_to_fit_bounds_at(
             bounds,
             self.width,
@@ -913,6 +918,59 @@ impl DrawEngine {
             natural,
         );
         self.animate_camera_to(target, CAMERA_ZOOM_MS);
+    }
+
+    /// Brings the element `id` — a scene's frame — or, for `None`, what is selected to
+    /// where nothing of the host's covers it ([`Self::set_viewport_offsets`]): before a
+    /// scene is played or a thing previewed, and as a phone's sheet opens over the board.
+    /// How long the camera takes to get there, in milliseconds, for a host that waits for
+    /// it: nothing when it does not move, or jumps.
+    ///
+    /// **What is already wholly in sight does not move**, whatever its size or place: a
+    /// person who put it there is not taken elsewhere. It is judged where the camera is
+    /// going, so asking twice is asking once. Fitted as Shift+2 fits, no closer than 100%.
+    /// Bigger than the room at this zoom, it is zoomed out to hold it.
+    pub fn show_in_room(&mut self, id: Option<&str>) -> f64 {
+        let (bounds, natural) = match id {
+            Some(id) => {
+                let Some(shown) = self.scene.get(id).filter(|element| !element.is_deleted) else {
+                    return 0.0;
+                };
+                let shown = std::slice::from_ref(shown);
+                (
+                    crate::scene::scene_outline_bounds(shown.iter()),
+                    crate::scene::natural_zoom(shown.iter()),
+                )
+            }
+            None => {
+                let selected = self.get_selected_elements();
+                (
+                    crate::scene::scene_outline_bounds(selected.iter()),
+                    crate::scene::natural_zoom(selected.iter()),
+                )
+            }
+        };
+        let Some(bounds) = bounds else {
+            return 0.0;
+        };
+        let camera = self.camera_anim.map_or(self.camera, |anim| anim.to);
+        let ui = self.viewport_offsets;
+        let from = crate::world_to_screen(camera, bounds.min_x, bounds.min_y);
+        let to = crate::world_to_screen(camera, bounds.max_x, bounds.max_y);
+        // Half a pixel: a fit that landed on the edge of the room is in it.
+        let hair = 0.5;
+        if from.x >= ui.left - hair
+            && from.y >= ui.top - hair
+            && to.x <= self.width - ui.right + hair
+            && to.y <= self.height - ui.bottom + hair
+        {
+            return self
+                .camera_anim
+                .map_or(0.0, |anim| (anim.end_ms - self.now_ms).max(0.0));
+        }
+        self.fit_bounds(bounds, natural, crate::ViewportFit::ScaleDown);
+        self.camera_anim
+            .map_or(0.0, |anim| (anim.end_ms - self.now_ms).max(0.0))
     }
 
     fn animate_camera_to(&mut self, target: Camera, duration_ms: f64) {

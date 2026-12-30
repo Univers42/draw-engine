@@ -5,28 +5,9 @@ use serde::{Deserialize, Deserializer};
 use wasm_bindgen::prelude::*;
 
 use super::WasmEngine;
-use crate::scene::draw_plan::DrawOrder;
+use crate::engine::{AnimationDraft, EntrancePatch};
 use crate::scene::motion::{MotionAmount, MotionKind};
-use crate::scene::playback::{
-    EnterKind, EnterSpeed, SceneTransition, WipeFrom, MAX_STAY_MS, MAX_WAIT_MS,
-};
-
-/// What `setEntrance` takes: each field present is one thing to set.
-#[derive(Deserialize)]
-struct EntrancePatch {
-    #[serde(default)]
-    kind: Option<EnterKind>,
-    #[serde(default)]
-    speed: Option<EnterSpeed>,
-    #[serde(default)]
-    with: Option<bool>,
-    /// Where an Uncover sets off from.
-    #[serde(default)]
-    from: Option<WipeFrom>,
-    /// The order a picture is drawn in along its plan.
-    #[serde(default)]
-    order: Option<DrawOrder>,
-}
+use crate::scene::playback::{EnterKind, EnterSpeed, SceneTransition, MAX_STAY_MS, MAX_WAIT_MS};
 
 /// What `setMotion` takes. `kind` has to be **said**: `null` takes the motion away, and a
 /// patch that leaves it out is malformed rather than a way to clear one by accident. Each
@@ -98,6 +79,25 @@ impl WasmEngine {
             );
             self.flush();
         }
+    }
+
+    /// Shows, at rest, the selection as it is `t_ms` into its entrance or into how it
+    /// moves, with a draft in place of what it says: a JSON object of `enter` (what
+    /// `setEntrance` takes) or `move` (`index`, `kind`, `speed`, `amount`, as
+    /// `setMotionAt` takes; with no `index`, as `setMotion` does; with no `kind`, as it
+    /// is), and `acts` for what it does once with it. No `t_ms` is one still moment.
+    /// No draft ends it, and so does a malformed one. How long the whole of it lasts, in
+    /// milliseconds: 0 for nothing to see. Writes nothing.
+    #[wasm_bindgen(js_name = previewAnimation)]
+    pub fn preview_animation(&self, draft: Option<String>, t_ms: Option<f64>) -> f64 {
+        let draft = draft.and_then(|json| serde_json::from_str::<AnimationDraft>(&json).ok());
+        let length = self
+            .cell
+            .borrow_mut()
+            .engine
+            .preview_animation(draft, t_ms.filter(|t| t.is_finite()));
+        self.flush();
+        length
     }
 
     /// Sets how long the selection stays once it has arrived, in milliseconds, after

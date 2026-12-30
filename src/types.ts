@@ -1513,6 +1513,26 @@ export interface Entrance {
 }
 
 /**
+ * What `previewAnimation` shows of the selection: how it enters, or how it moves, with
+ * what is being tried in place of what it says. `{}` for either is "as it is". With both
+ * said, the entrance.
+ */
+export interface AnimationDraft {
+  /** What `setEntrance` would be given. `with` changes nothing here: all enter together. */
+  enter?: Entrance;
+  move?: {
+    /** One of its motions, as `setMotionAt`. Left out: all of them, as `setMotion`. */
+    index?: number;
+    /** Left out: its motions as they are. `null`: the one at `index`, taken away. */
+    kind?: MotionKind | null;
+    speed?: EnterSpeed;
+    amount?: MotionAmount;
+  };
+  /** With `move`: what it does once is shown too. */
+  acts?: boolean;
+}
+
+/**
  * An element that does not stay to the end: it is gone `stay` milliseconds after it has
  * arrived — after the whole of its group has, when it is in one. Absent `stay`:
  * `DEFAULT_STAY_MS`.
@@ -1628,6 +1648,13 @@ export interface VoicePlan {
 /** The shape of a video's scenes: 1920 by 1080, 1080 by 1920 or 1080 by 1080 units. */
 export const SCENE_SHAPES = ["landscape", "vertical", "square"] as const;
 export type SceneShape = (typeof SCENE_SHAPES)[number];
+
+/**
+ * What became of the words in a scene's picture when its sentence was changed
+ * (`setSceneNote`): they followed it, they are the person's own and did not, or there is
+ * nothing to tell.
+ */
+export type CaptionAfter = "followed" | "own" | "untold";
 
 /** The most scenes `addScenes` makes of one script: the engine's `MAX_SCRIPT_SCENES`. */
 export const MAX_SCRIPT_SCENES = 200;

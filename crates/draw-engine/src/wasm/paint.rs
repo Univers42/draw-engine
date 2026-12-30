@@ -17,9 +17,10 @@ use crate::render::default_arrowhead;
 use crate::render::opts::{dash_array, generate_rough_options};
 use crate::render::path_data::uncovered_clips;
 use crate::render::reveal::{
-    brush_sweeps, ease_out, fill_box, laying_in, outline_progress, partial_lines, partial_outline,
-    partial_points, partial_pressures, partial_text, picture_uncovered, placed, pop_scale,
-    scratch_marks, scribble, sketch_so_far, travels, uncovers, wipe_clip, Placed, Uncovered,
+    brush_sweeps, ease_out, fill_box, laying_in, lines_so_far, outline_progress, partial_lines,
+    partial_outline, partial_points, partial_pressures, partial_text, picture_uncovered, placed,
+    pop_scale, scratch_marks, scribble, sketch_so_far, travels, uncovers, wipe_clip, Placed,
+    Uncovered,
 };
 use crate::render::scroll::{chrome_digest, layer_key, LayerKey};
 use crate::scene::element::StrokeStyle;
@@ -2921,9 +2922,9 @@ fn freehand_path(
 /// board saved before families — keeps `"top"`, the top of each line on the top of its
 /// line box, exactly as it has always been drawn. See [`crate::render::text_line_placement`].
 fn paint_text(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawElement) {
-    let text = element.text.as_deref().unwrap_or("");
+    let whole = element.text.as_deref().unwrap_or("");
     // Still being traced as its scene is played: letter by letter.
-    let text = tracing(element).map_or(text, |progress| partial_text(text, progress));
+    let text = tracing(element).map_or(whole, |progress| partial_text(whole, progress));
     // Or coming in pieces: the lines that are there, each whole.
     let text = REVEAL
         .with(std::cell::Cell::get)
@@ -2955,8 +2956,21 @@ fn paint_text(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawElem
         let align = crate::scene::resolved_text_align(element);
         ctx.set_text_align(crate::render::canvas_text_align(align));
         let anchor_x = crate::render::text_anchor_x(align, element.width) / by;
-        for (i, line) in text.split('\n').enumerate() {
-            let _ = ctx.fill_text(line, anchor_x, (i as f64 * line_height + first) / by);
+        for (i, (line, cut_from)) in lines_so_far(whole, text).enumerate() {
+            let y = (i as f64 * line_height + first) / by;
+            // The one line still being written: from where the whole of it begins
+            // (`render::line_start`). ponytail: from its left end, so a line written right
+            // to left still slides; it wants its right end, and the direction it runs in.
+            let begins = cut_from
+                .filter(|_| align != crate::scene::TextAlign::Left)
+                .and_then(|whole| ctx.measure_text(whole).ok())
+                .map(|size| crate::render::line_start(align, element.width / by, size.width()));
+            if let Some(x) = begins {
+                ctx.set_text_align("left");
+                let _ = ctx.fill_text(line, x, y);
+            } else {
+                let _ = ctx.fill_text(line, anchor_x, y);
+            }
         }
     });
 }

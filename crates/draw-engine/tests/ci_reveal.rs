@@ -178,6 +178,38 @@ fn a_text_comes_a_letter_at_a_time_and_is_never_cut_inside_one() {
     assert_eq!(partial_text("", 0.5), "");
 }
 
+/// Each letter is where it will stay: a line half written begins where the whole of it will,
+/// whichever side the text is set to, and the lines before it are as they are at rest.
+#[test]
+fn half_a_centred_line_begins_where_the_whole_line_does() {
+    use draw_engine::render::{line_start, text_anchor_x};
+    use draw_engine::TextAlign;
+    // Ten to the letter, in a box of 200.
+    let wide = |line: &str| line.chars().count() as f64 * 10.0;
+    let text = "first line\nand another";
+    for (align, start) in [
+        (TextAlign::Left, 0.0),
+        (TextAlign::Center, 45.0),
+        (TextAlign::Right, 90.0),
+    ] {
+        for share in [0.55, 0.7, 0.9] {
+            let lines: Vec<_> = lines_so_far(text, partial_text(text, share)).collect();
+            assert_eq!(lines[0], ("first line", None), "written, so at rest");
+            let (line, whole) = lines[1];
+            let whole = whole.expect("the second is still being written");
+            assert!(whole.starts_with(line) && line.len() < whole.len());
+            assert_close(line_start(align, 200.0, wide(whole)), start);
+        }
+        // The last letter in, it is the line at rest, painted from its anchor.
+        let done: Vec<_> = lines_so_far(text, partial_text(text, 1.0)).collect();
+        assert_eq!(done, [("first line", None), ("and another", None)]);
+        assert_close(
+            line_start(align, 200.0, wide("and another")) + text_anchor_x(align, 110.0),
+            text_anchor_x(align, 200.0),
+        );
+    }
+}
+
 #[test]
 fn an_outline_leads_its_fill_and_a_pop_grows_to_its_size() {
     assert_close(outline_progress(0.0), 0.0);

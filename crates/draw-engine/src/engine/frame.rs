@@ -665,7 +665,7 @@ impl DrawEngine {
             let element = previews
                 .get(element.id.as_str())
                 .copied()
-                .unwrap_or(element);
+                .unwrap_or_else(|| self.as_previewed(element));
             // On screen where the show has it at this moment, not where it is drawn: an
             // act carries a thing into sight, and out of it.
             if !element.is_deleted
@@ -747,9 +747,9 @@ impl DrawEngine {
             reveal: &self.reveal,
             reveal_revision: self.reveal_revision,
             waiting_revision: self.waiting_revision,
-            showing: self.playing || self.act_preview.is_some(),
+            showing: self.playing || self.act_preview.is_some() || self.previews_animation(),
             motion,
-            scratch: crate::render::reveal::scratch_boxes(self.scene.iter_ordered(), &self.reveal),
+            scratch: self.uncovered_boxes(),
             onion: self.onion_ghosts(),
             underlays,
             flowchart_pending,

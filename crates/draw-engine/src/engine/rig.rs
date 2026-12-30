@@ -247,6 +247,67 @@ fn with_act(acts: &[Act], index: usize, change: impl FnOnce(Act) -> Act) -> (Vec
     (tagged.into_iter().map(|(_, act)| act).collect(), now)
 }
 
+/// One thing or more to say of a motion, each `None` left as it was. `kind` is said: `None`
+/// is no motion. What the setters write, and what a preview tries
+/// (`animate_preview.rs`): one meaning of a pick, kept or not.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct MotionPatch {
+    pub kind: Option<MotionKind>,
+    pub speed: Option<EnterSpeed>,
+    pub amount: Option<MotionAmount>,
+    pub together: Option<bool>,
+    pub offset: Option<f64>,
+    pub stiff: Option<bool>,
+    pub going: Option<bool>,
+}
+
+impl MotionPatch {
+    /// What it does not say, as `was` has it.
+    pub(super) fn keep(&mut self, was: Option<&Motion>) {
+        let Some(was) = was else {
+            return;
+        };
+        self.speed = self.speed.or(was.speed);
+        self.amount = self.amount.or(was.amount);
+        self.together = self.together.or(was.together);
+        self.offset = self.offset.or(was.offset);
+        self.stiff = self.stiff.or(was.stiff);
+        self.going = self.going.or(was.going);
+    }
+
+    /// The motion it comes to, or none.
+    pub(super) fn alone(&self) -> Option<Motion> {
+        self.kind.map(|kind| {
+            Motion {
+                kind,
+                speed: self.speed,
+                amount: self.amount,
+                together: self.together,
+                offset: self.offset,
+                stiff: self.stiff,
+                going: self.going,
+            }
+            .normalized()
+        })
+    }
+
+    /// `motions` with motion `index` so: changed, added at the end, or taken away. `None`
+    /// for an index there is nothing at.
+    pub(super) fn at(mut self, index: usize, motions: &[Motion]) -> Option<Vec<Motion>> {
+        let mut motions = motions.to_vec();
+        self.keep(motions.get(index));
+        match self.alone() {
+            None if index < motions.len() => {
+                motions.remove(index);
+            }
+            Some(motion) if index < motions.len() => motions[index] = motion,
+            Some(motion) if index == motions.len() && index < MAX_MOTIONS => motions.push(motion),
+            _ => return None,
+        }
+        Some(motions)
+    }
+}
+
 impl DrawEngine {
     /// What of the selection can be rigged, in the order of the scene — so "the first"
     /// is the same one every time: everything selected but the frames, a label being its
@@ -276,7 +337,7 @@ impl DrawEngine {
     }
 
     /// Whether `candidate` is pinned, directly or up its chain, to anything of `selected`.
-    fn pinned_up_to(&self, candidate: &DrawElement, selected: &HashSet<String>) -> bool {
+    pub(super) fn pinned_up_to(&self, candidate: &DrawElement, selected: &HashSet<String>) -> bool {
         let mut seen: HashSet<&str> = HashSet::from([candidate.id.as_str()]);
         let mut at = candidate;
         for _ in 0..=MAX_CHAIN {
@@ -1374,6 +1435,9 @@ impl DrawEngine {
         if self.act_preview == next {
             return;
         }
+        // Two ways of looking at one thing: the pose takes the place of an entrance or a
+        // motion being previewed (`animate_preview.rs`).
+        self.end_animation_preview();
         self.act_preview = next;
         self.reveal_revision = self.reveal_revision.wrapping_add(1);
         // The rig in its pose is live for the painter, as what a show moves is
@@ -1388,8 +1452,9 @@ impl DrawEngine {
     }
 
     /// Ends a preview: what every edit, every change of selection and every moment of a
-    /// show does.
+    /// show does. An entrance or a motion being previewed is ended with it.
     pub(super) fn end_act_preview(&mut self) {
+        self.end_animation_preview();
         if self.act_preview.take().is_some() {
             self.reveal_revision = self.reveal_revision.wrapping_add(1);
             self.refresh_show_live();
@@ -1400,6 +1465,9 @@ impl DrawEngine {
     /// What [`Self::preview_act`] shows: the pose of the selection's rig at the end of
     /// the previewed act (`scene/rig.rs` › `scene_pose`). Empty with none.
     pub(super) fn posed_now(&self) -> HashMap<String, Moved> {
+        if let Some(moved) = self.previewed_motions() {
+            return moved.clone();
+        }
         let Some((index, draft)) = self.act_preview else {
             return HashMap::new();
         };
@@ -1587,44 +1655,20 @@ impl DrawEngine {
         if self.playing {
             return;
         }
+        let patch = MotionPatch {
+            kind,
+            speed,
+            amount,
+            together,
+            offset,
+            stiff,
+            going,
+        };
         let changed = self
             .rigged()
             .into_iter()
             .filter_map(|mut element| {
-                let mut motions = motions_of(&element);
-                match kind {
-                    None if index < motions.len() => {
-                        motions.remove(index);
-                    }
-                    Some(kind) if index < motions.len() => {
-                        let was = motions[index];
-                        motions[index] = Motion {
-                            kind,
-                            speed: speed.or(was.speed),
-                            amount: amount.or(was.amount),
-                            together: together.or(was.together),
-                            offset: offset.or(was.offset),
-                            stiff: stiff.or(was.stiff),
-                            going: going.or(was.going),
-                        }
-                        .normalized();
-                    }
-                    Some(kind) if index == motions.len() && index < MAX_MOTIONS => {
-                        motions.push(
-                            Motion {
-                                kind,
-                                speed,
-                                amount,
-                                together,
-                                offset,
-                                stiff,
-                                going,
-                            }
-                            .normalized(),
-                        );
-                    }
-                    _ => return None,
-                }
+                let motions = patch.at(index, &motions_of(&element))?;
                 element.motion = (!motions.is_empty()).then_some(motions);
                 Some(element)
             })

@@ -31,15 +31,17 @@ pub use edit::{
     materialize_elements, reorder_elements, serialize_selection, ungroup_patches, AlignMode,
     FlipAxis, ZOrderMode,
 };
+pub use engine::CaptionAfter;
 pub use engine::EditOutcome;
 pub use engine::{
     sampled_colour, NoPiece, PieceBegun, PieceFacts, Sampled, TracingFacts, TracingPicture,
     UnderlayPlaced, PIECE_PAUSE_MS, SAMPLE_SIDE, UNDERLAY_STRENGTH, UNDERLAY_STRENGTH_MIN,
 };
 pub use engine::{
-    ActPatch, EnterFacts, FilmFacts, JointFacts, JointMark, JointPlaced, OnionGhost,
-    PosedSelection, RigFacts, SceneFacts, ScenePlan, Shared, ACT_GAP_MS, CEL_GAP, CEL_HOLD_MS,
-    JOINT_SNAP_PX, ONION_OPACITY, PIN_NEAR_SNAPS,
+    ActPatch, AnimationDraft, EnterFacts, EntrancePatch, FilmFacts, JointFacts, JointMark,
+    JointPlaced, MotionDraft, OnionGhost, PosedSelection, RigFacts, SceneFacts, ScenePlan, Shared,
+    ACT_GAP_MS, CEL_GAP, CEL_HOLD_MS, JOINT_SNAP_PX, ONION_OPACITY, PIN_NEAR_SNAPS,
+    PREVIEW_BLANK_MS, PREVIEW_MOVE_MS,
 };
 pub use engine::{
     ConvertTo, DrawEngine, EmbedFrame, EngineEvents, EraserMode, FrameRenameRequest, HoverCursor,

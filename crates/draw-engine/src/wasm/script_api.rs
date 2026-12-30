@@ -36,16 +36,23 @@ impl WasmEngine {
     }
 
     /// Sets the sentence of the scene `frame_id`, and the length its `words` come to; an
-    /// empty sentence takes both away. One step. Whether anything changed.
+    /// empty sentence takes both away. With `name`, the scene's name in the same step. What
+    /// became of the words in its picture (`CaptionAfter`); nothing when nothing changed.
     #[wasm_bindgen(js_name = setSceneNote)]
-    pub fn set_scene_note(&self, frame_id: &str, note: &str, words: u32) -> bool {
-        let changed = self
-            .cell
-            .borrow_mut()
-            .engine
-            .set_scene_note(frame_id, note, words);
+    pub fn set_scene_note(
+        &self,
+        frame_id: &str,
+        note: &str,
+        words: u32,
+        name: Option<String>,
+    ) -> Option<String> {
+        let after =
+            self.cell
+                .borrow_mut()
+                .engine
+                .reword_scene(frame_id, note, words, name.as_deref());
         self.flush();
-        changed
+        after.map(|caption| caption.word().to_owned())
     }
 
     /// How long a scene of `words` words is meant to last, in milliseconds: the estimate

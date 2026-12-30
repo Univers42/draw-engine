@@ -1123,6 +1123,18 @@ pub fn partial_text(text: &str, share: f64) -> &str {
     text
 }
 
+/// The lines of `shown`, the part of `text` that is there ([`partial_text`]): each with the
+/// whole line it is the beginning of, when it is not all there.
+pub fn lines_so_far<'a>(
+    text: &'a str,
+    shown: &'a str,
+) -> impl Iterator<Item = (&'a str, Option<&'a str>)> {
+    shown
+        .split('\n')
+        .zip(text.split('\n'))
+        .map(|(line, whole)| (line, (line.len() < whole.len()).then_some(whole)))
+}
+
 /// The lines of `text` that are there at `share` of a text that comes **in pieces**: the
 /// first so many of them whole, a line at a time and never a part of one. All of it at 1,
 /// none at 0. `share` is the lines there over the lines there are (`scene/playback.rs` ›

@@ -413,7 +413,7 @@ impl DrawEngine {
     }
 
     /// Whether it was a new picture.
-    fn show_reveal(&mut self, reveal: HashMap<String, Reveal>, playing: bool) -> bool {
+    pub(super) fn show_reveal(&mut self, reveal: HashMap<String, Reveal>, playing: bool) -> bool {
         // The same moment is the same picture: the layer it was painted into is kept.
         if reveal == self.reveal && playing == self.playing {
             return false;
@@ -563,23 +563,14 @@ impl DrawEngine {
     ) {
         // The order along its lines is each picture's own, and nobody else's.
         let whole = kind.is_some() || speed.is_some() || with.is_some() || from.is_some();
-        self.change_entrance(whole, |entrance| {
-            if let Some(order) = order {
-                entrance.order = (order != DrawOrder::default()).then_some(order);
-            }
-            if let Some(kind) = kind {
-                entrance.kind = Some(kind);
-            }
-            if let Some(speed) = speed {
-                entrance.speed = Some(speed);
-            }
-            if let Some(with) = with {
-                entrance.with = Some(with);
-            }
-            if let Some(from) = from {
-                entrance.from = (from != WipeFrom::default()).then_some(from);
-            }
-        });
+        let patch = super::EntrancePatch {
+            kind,
+            speed,
+            with,
+            from,
+            order,
+        };
+        self.change_entrance(whole, |entrance| patch.onto(entrance));
     }
 
     /// Sets how long the selection stays once it has arrived: `Some` milliseconds and it
@@ -621,21 +612,17 @@ impl DrawEngine {
             .entering_selection()
             .into_iter()
             .filter_map(|element| {
-                let was = element.motion.as_ref().and_then(|list| list.first());
-                let next = kind.map(|kind| {
-                    let motion = Motion {
-                        kind,
-                        speed: speed.or(was.and_then(|was| was.speed)),
-                        amount: amount.or(was.and_then(|was| was.amount)),
-                        together: together.or(was.and_then(|was| was.together)),
-                        // Nothing here sets it: what a script or the panel's own row
-                        // wrote is kept through a change of kind, pace or amount.
-                        offset: was.and_then(|was| was.offset),
-                        stiff: was.and_then(|was| was.stiff),
-                        going: was.and_then(|was| was.going),
-                    };
-                    vec![motion.normalized()]
-                });
+                // `offset`, `stiff` and `going` are not set here: what a script or the
+                // panel's own row wrote is kept through a change of kind, pace or amount.
+                let mut patch = super::rig::MotionPatch {
+                    kind,
+                    speed,
+                    amount,
+                    together,
+                    ..super::rig::MotionPatch::default()
+                };
+                patch.keep(element.motion.as_ref().and_then(|list| list.first()));
+                let next = patch.alone().map(|motion| vec![motion]);
                 (next != element.motion).then(|| {
                     let mut patched = element.clone();
                     patched.motion = next;

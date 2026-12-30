@@ -766,6 +766,86 @@ fn a_sentence_is_cut_to_what_a_text_may_hold_and_never_inside_a_character() {
     );
 }
 
+/// The scene's name goes with its sentence when the caller says it does, in the same step;
+/// left out, it stays. What is told of the caption is what the board then shows.
+#[test]
+fn a_reworded_scene_takes_its_new_name_in_the_same_step_and_says_what_its_caption_did() {
+    let mut engine = engine_with_measure(Vec::new());
+    let script: Vec<ScriptLine> = script()
+        .into_iter()
+        .map(|line| ScriptLine {
+            name: Some(format!("{}…", &line.note[..3])),
+            ..line
+        })
+        .collect();
+    let made = engine.add_scenes(SceneShape::Landscape, &script);
+    let name = |engine: &DrawEngine, scene: &str| get(engine, scene).name;
+    let said = |engine: &DrawEngine, scene: &str| children(engine, scene)[0].original_text.clone();
+
+    let was = name(&engine, &made[3]);
+    let after = engine.reword_scene(&made[3], "On la dessine.", 3, Some("  On la dessine. "));
+    assert_eq!(
+        name(&engine, &made[3]).as_deref(),
+        Some("On la dessine."),
+        "trimmed"
+    );
+    let follows = said(&engine, &made[3]).as_deref() == Some("On la dessine.");
+    assert_eq!(after == Some(CaptionAfter::Followed), follows);
+    assert_ne!(after, Some(CaptionAfter::Own), "it said the old sentence");
+    engine.undo();
+    assert_eq!(name(&engine, &made[3]), was, "one step");
+    assert_eq!(
+        get(&engine, &made[3]).scene.unwrap().note.as_deref(),
+        Some("Ensuite, on dessine.")
+    );
+
+    // A name she typed: the caller gives none, and an empty one is none.
+    for given in [None, Some("  ")] {
+        let note = format!("Autre chose, {given:?}.");
+        assert!(engine.reword_scene(&made[0], &note, 2, given).is_some());
+        assert_eq!(name(&engine, &made[0]).as_deref(), Some("Com…"));
+    }
+    // Longer than a name is kept.
+    let long = "é".repeat(200);
+    engine.reword_scene(&made[0], "Encore.", 1, Some(&long));
+    assert_eq!(
+        name(&engine, &made[0]).unwrap().chars().count(),
+        MAX_SCENE_NAME_CHARS
+    );
+
+    // Hers: reworded by hand, or locked.
+    let own = children(&engine, &made[1])[0].id.clone();
+    engine.set_element_text(&own, "Une carte !");
+    assert_eq!(
+        engine.reword_scene(&made[1], "Autre chose.", 2, None),
+        Some(CaptionAfter::Own)
+    );
+    assert_eq!(said(&engine, &made[1]).as_deref(), Some("Une carte !"));
+    let locked = children(&engine, &made[2])[0].id.clone();
+    engine.select(vec![locked]);
+    engine.toggle_lock_selection();
+    assert_eq!(
+        engine.reword_scene(&made[2], "Autre chose.", 2, None),
+        Some(CaptionAfter::Own)
+    );
+    assert_eq!(said(&engine, &made[2]).as_deref(), Some(SCRIPT[2].0));
+
+    // Deleted: it does not come back, and there is nothing to tell. Nor is there of a
+    // sentence taken away, or of a scene's first.
+    let gone = children(&engine, &made[4])[0].id.clone();
+    engine.select(vec![gone]);
+    engine.delete_selection();
+    let untold = Some(CaptionAfter::Untold);
+    assert_eq!(
+        engine.reword_scene(&made[4], "Autre chose.", 2, None),
+        untold
+    );
+    assert!(children(&engine, &made[4]).is_empty());
+    assert_eq!(engine.reword_scene(&made[5], "", 0, None), untold);
+    assert_eq!(engine.reword_scene(&made[5], "Court.", 1, None), untold);
+    assert_eq!(engine.reword_scene(&made[5], "Court.", 1, Some("X")), None);
+}
+
 #[test]
 fn a_sentence_cut_short_right_after_a_space_still_finds_its_caption() {
     let mut engine = engine_with_measure(Vec::new());
