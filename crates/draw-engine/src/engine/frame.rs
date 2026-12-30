@@ -204,6 +204,8 @@ impl<'a> PaintView<'a> {
 
 /// The edge of its frame for each child that pokes out of it, by child id.
 type FrameClips = std::collections::HashMap<String, WorldBounds>;
+/// What peers are doing right now, by id (`peers.rs`).
+type Previews<'a> = std::collections::HashMap<&'a str, &'a DrawElement>;
 /// Each frame's name anchor, with its label and the frame it belongs to.
 type FrameNames = Vec<(crate::camera::Point, String, String)>;
 
@@ -369,15 +371,32 @@ impl DrawEngine {
     /// whole scene, a clip if it needs one
     /// (`packages/excalidraw/renderer/staticScene.ts@1118751f:330-391`,
     /// `packages/element/src/frame.ts@1118751f:790-813`).
-    fn clips_of(&self, painted: &[&DrawElement]) -> FrameClips {
+    ///
+    /// `previews` is what of it a peer is changing, as `painted` has it: a frame is where it
+    /// is **shown**, as its children are (`staticScene.ts@1118751f:361-365`). Empty for a
+    /// picture of the committed scene.
+    fn clips_of(&self, painted: &[&DrawElement], previews: &Previews<'_>) -> FrameClips {
         painted
             .iter()
             .filter_map(|child| {
-                let frame = self.live_frame(child.frame_id.as_deref()?)?;
+                let frame = self.shown_frame(child.frame_id.as_deref()?, previews)?;
                 crate::scene::needs_frame_clip(child, frame)
                     .then(|| (child.id.clone(), crate::scene::frame_clip_bounds(frame)))
             })
             .collect()
+    }
+
+    /// The frame `id` as it is on the screen: a peer's preview of it when there is one.
+    pub(super) fn shown_frame<'a>(
+        &'a self,
+        id: &str,
+        previews: &Previews<'a>,
+    ) -> Option<&'a DrawElement> {
+        previews
+            .get(id)
+            .copied()
+            .or_else(|| self.scene.get(id))
+            .filter(|frame| crate::scene::is_frame(frame) && !frame.is_deleted)
     }
 
     /// Adds to `clips` the edge of its scene for everything the show has moved from where
@@ -397,6 +416,7 @@ impl DrawEngine {
         &self,
         clips: &mut FrameClips,
         motion: &std::collections::HashMap<String, crate::scene::motion::Moved>,
+        previews: &Previews<'_>,
     ) {
         let travelling = self
             .reveal
@@ -413,8 +433,7 @@ impl DrawEngine {
                 .scene
                 .get(id)
                 .and_then(|element| element.frame_id.as_deref())
-                .and_then(|frame| self.scene.get(frame))
-                .filter(|frame| crate::scene::is_frame(frame) && !frame.is_deleted);
+                .and_then(|frame| self.shown_frame(frame, previews));
             if let Some(frame) = frame {
                 clips.insert(id.clone(), crate::scene::frame_clip_bounds(frame));
             }
@@ -526,7 +545,7 @@ impl DrawEngine {
         frame: &crate::export::ExportFrame,
     ) -> (FrameClips, FrameNames) {
         let clips = if frame.frame_clip {
-            self.clips_of(painted)
+            self.clips_of(painted, &Previews::new())
         } else {
             FrameClips::new()
         };
@@ -713,8 +732,8 @@ impl DrawEngine {
                 }
             }
         }
-        let mut frame_clips = self.clips_of(&elements);
-        self.clip_what_the_show_moves(&mut frame_clips, &motion);
+        let mut frame_clips = self.clips_of(&elements, &previews);
+        self.clip_what_the_show_moves(&mut frame_clips, &motion, &previews);
         // The flowchart cluster being previewed while Ctrl/Cmd is held: not in the scene
         // either, until the commit adds it. See `engine/flowchart.rs`.
         let flowchart_pending: Vec<&DrawElement> = self

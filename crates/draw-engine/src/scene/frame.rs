@@ -308,6 +308,12 @@ where
 /// Excalidraw's `shouldApplyFrameClip`, reduced to the part that is geometry: a child
 /// wholly inside needs no clip because nothing of it sticks out, and clipping it anyway
 /// would cost a path per element for no visible difference.
+///
+/// Not the oracle's in one case: a **grouped** child wholly outside its frame is clipped
+/// there, and so not seen at all (`frame.ts@1118751f:938-968`), and is painted whole here,
+/// as one in no group is in both. The arrow keys move a group without judging its frame
+/// again (`engine/arrange.rs` › `nudge_selection`), so by that rule a group nudged out of
+/// its frame would go out of sight with nothing to say where.
 pub fn needs_frame_clip(element: &DrawElement, frame: &DrawElement) -> bool {
     element_intersects_frame(element, frame) || element_contains_frame(element, frame)
 }

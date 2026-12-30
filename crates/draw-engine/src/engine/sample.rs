@@ -40,6 +40,10 @@ pub struct Sampled {
 /// is smoothed over the pixel it crosses, and a point beside a line is not on it.
 const INK: u8 = 128;
 
+/// How far off a stored colour, a channel, a pixel of it can be: a level or two, from the
+/// browser multiplying by alpha and dividing again, and a little for one cut to sRGB.
+const SAME: u8 = 8;
+
 /// `color` with nothing seen through it — and unchanged when it paints nothing.
 fn solid(color: &str) -> Option<String> {
     let (r, g, b, alpha) = read_css_color(color)?;
@@ -51,7 +55,9 @@ fn solid(color: &str) -> Option<String> {
 /// gives them. `None` when it has no ink within [`NEAR`] pixels of the middle.
 ///
 /// `own` is the colours it is stored with: the nearest of them is the answer, as stored.
-/// Empty for a picture, which has none and gives the mean of its pixels.
+/// With one among them that cannot be read, the nearest of the rest is the answer only when
+/// it is what is there ([`SAME`]), and else the pixel's own colour is: the unread one may be
+/// no colour at all. Empty for a picture, which has none and gives the mean of its pixels.
 pub fn sampled_colour(pixels: &[u8], own: &[&str]) -> Option<String> {
     let side = SAMPLE_SIDE as i32;
     let middle = side / 2;
@@ -76,9 +82,13 @@ pub fn sampled_colour(pixels: &[u8], own: &[&str]) -> Option<String> {
         }
     }
     let ([r, g, b, _], _) = best?;
-    let nearest = own
+    let read: Vec<_> = own
         .iter()
         .filter_map(|color| Some((*color, read_css_color(color)?)))
+        .collect();
+    let unread = read.len() < own.len();
+    let nearest = read
+        .into_iter()
         // One that paints nothing is not what is seen, however it says so.
         .filter(|(_, (.., alpha))| *alpha > 0.0)
         .min_by_key(|(_, (or, og, ob, _))| {
@@ -87,8 +97,17 @@ pub fn sampled_colour(pixels: &[u8], own: &[&str]) -> Option<String> {
                 .map(|(a, b)| (i32::from(*a) - i32::from(*b)).pow(2))
                 .sum::<i32>()
         });
-    if let Some((color, _)) = nearest {
-        return Some(color.to_owned());
+    match nearest {
+        Some((color, (or, og, ob, _)))
+            if !unread
+                || [(r, or), (g, og), (b, ob)]
+                    .iter()
+                    .all(|(a, b)| a.abs_diff(*b) <= SAME) =>
+        {
+            return Some(color.to_owned());
+        }
+        _ if unread => return Some(format!("#{r:02x}{g:02x}{b:02x}")),
+        _ => {}
     }
     // A picture: the mean of what of it is there.
     let mut sum = [0u32; 3];
@@ -130,16 +149,22 @@ impl DrawEngine {
         };
         let typed = self.editing_text_id();
         let underlays = self.paints_underlays();
+        // As it is on the screen, where a peer has it now ([`Self::paint_view`]).
+        let previews = self.previews();
         self.scene
             .iter_ordered()
             .rev()
+            .map(|el| previews.get(el.id.as_str()).copied().unwrap_or(el))
             .filter(|el| !el.is_deleted && el.opacity > 0.0 && typed != Some(el.id.as_str()))
             .filter(|el| underlays || !el.is_underlay())
             .filter(|el| crate::render::bounds::intersects_viewport(el, &under))
             // Nor what its scene cuts off here, all of the square being past its edge. What
             // the edge crosses is painted, and cut off there ([`Self::bare_view`]).
             .filter(|el| {
-                let frame = el.frame_id.as_deref().and_then(|id| self.live_frame(id));
+                let frame = el
+                    .frame_id
+                    .as_deref()
+                    .and_then(|id| self.shown_frame(id, &previews));
                 frame.is_none_or(|frame| {
                     crate::render::bounds::intersects_viewport(frame, &under)
                         || !needs_frame_clip(el, frame)

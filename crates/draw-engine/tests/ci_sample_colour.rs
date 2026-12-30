@@ -257,3 +257,34 @@ fn paper_named_by_a_word_is_that_paper() {
     engine.set_theme(theme);
     assert_eq!(engine.paper_colour(), "#fffff0");
 }
+
+/// A canvas paints more ways of writing a colour than the engine reads. One of a thing's
+/// colours unread, the other is the answer only where it is what is there.
+#[test]
+fn a_colour_that_cannot_be_read_never_gives_the_other_one_for_it() {
+    let red = square(|_, _| [255, 0, 0, 255]);
+    let white = square(|_, _| [254, 255, 255, 255]);
+    for unread in ["currentColor", "color(srgb 1 0 0)", "rgb(calc(255) 0 0)"] {
+        for own in [[unread, "#ffffff"], ["#ffffff", unread]] {
+            assert_eq!(
+                sampled_colour(&red, &own).as_deref(),
+                Some("#ff0000"),
+                "{own:?}: the colour that is seen"
+            );
+            assert_eq!(
+                sampled_colour(&white, &own).as_deref(),
+                Some("#ffffff"),
+                "{own:?}"
+            );
+        }
+        // Nothing read at all: the pixel under the point, and no mean with what is round it.
+        let edge = square(|x, _| {
+            if x <= 2 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            }
+        });
+        assert_eq!(sampled_colour(&edge, &[unread]).as_deref(), Some("#ff0000"));
+    }
+}

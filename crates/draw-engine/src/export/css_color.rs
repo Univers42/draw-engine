@@ -7,8 +7,9 @@
 //! under a point (`engine/sample.rs`).
 //!
 //! ponytail: `color()`, `color-mix()`, relative colours, `calc()` and the system's own words
-//! (`CanvasText`, `currentColor`) are not read, and are to the sampler as if they were not
-//! there. A colour outside sRGB is cut to it channel by channel, as a canvas stores it.
+//! (`CanvasText`, `currentColor`) are not read: what is painted in one is picked as the colour
+//! of its pixel and not as it is written, and paper in one is taken for white. A colour outside
+//! sRGB is cut to it channel by channel, as a canvas stores it.
 
 use super::palette::parse_css_color;
 
