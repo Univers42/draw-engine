@@ -20,6 +20,7 @@ use serde::Serialize;
 use crate::engine::DrawEngine;
 use crate::scene::draw_plan::{DrawOrder, DrawPlan, TraceLines};
 use crate::scene::playback::{scene_cues, EnterKind};
+use crate::scene::svg_shapes::SvgShapes;
 use crate::scene::{DrawElement, DrawElementType};
 
 /// Why a picture was not given a plan. An answer for the host, which tries again later
@@ -32,6 +33,9 @@ pub enum PlanRefusal {
     Busy,
     /// Not what `draw-trace` produces.
     Malformed,
+    /// An SVG whose own shapes are no way to draw it (`SvgShapes::lines`): read its lines
+    /// off its pixels, as any picture's are.
+    NotDrawnByItsShapes,
 }
 
 impl PlanRefusal {
@@ -41,6 +45,7 @@ impl PlanRefusal {
             Self::NotAPicture => "not-a-picture",
             Self::Busy => "busy",
             Self::Malformed => "malformed",
+            Self::NotDrawnByItsShapes => "not-drawn-by-its-shapes",
         }
     }
 }
@@ -138,6 +143,29 @@ impl DrawEngine {
         planned.draw_plan = Some(Arc::new(plan));
         self.put_as_no_step(planned);
         Ok(())
+    }
+
+    /// [`Self::set_draw_plan`] for an SVG picture, from its own shapes: nothing is traced,
+    /// and it is kept and drawn along as any picture's plan is.
+    /// [`PlanRefusal::NotDrawnByItsShapes`] when they are no way to draw it — or come to
+    /// more than a plan may hold — and then it is to be read as pixels are.
+    pub fn set_draw_plan_of_shapes(
+        &mut self,
+        image_id: &str,
+        shapes: &SvgShapes,
+    ) -> Result<(), PlanRefusal> {
+        // Asked first: a busy board is asked again, and the shapes need not be gone
+        // through until it can take them.
+        if self.picture_of(image_id).is_some()
+            && (self.scene.has_pending() || self.is_playing() || self.interaction.is_some())
+        {
+            return Err(PlanRefusal::Busy);
+        }
+        let lines = shapes.lines().ok_or(PlanRefusal::NotDrawnByItsShapes)?;
+        match self.set_draw_plan(image_id, Some(&lines)) {
+            Err(PlanRefusal::Malformed) => Err(PlanRefusal::NotDrawnByItsShapes),
+            taken => taken,
+        }
     }
 
     /// Sets the order the selected pictures are drawn in along their plans. One step. As

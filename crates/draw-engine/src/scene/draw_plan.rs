@@ -498,7 +498,7 @@ impl DrawPlan {
         };
         objects
             .sort_by(|a, b| key(&mut all(a).into_iter()).total_cmp(&key(&mut all(b).into_iter())));
-        objects
+        behind_what_lies_on_them(objects)
     }
 }
 
@@ -536,6 +536,51 @@ fn packed(aspect: f64, scribble: bool, objects: &[PlanObject]) -> String {
         }
     }
     format!("{PREFIX}{}", crate::export::base64::encode(&bytes))
+}
+
+/// `objects`, each colour area that others lie wholly inside of moved to after the last of
+/// them. What is uncovered is the finished picture: an SVG's sky, sorted to the front as
+/// the leftmost thing there is, would show the whole landscape in one go. The plan's own
+/// order has it so already (`scene/svg_shapes.rs` › `SvgShapes::lines`).
+fn behind_what_lies_on_them(mut objects: Vec<PlanObject>) -> Vec<PlanObject> {
+    let bounds = |points: &[[f64; 2]]| {
+        points.iter().fold(
+            (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+            |(l, t, r, b), p| (l.min(p[0]), t.min(p[1]), r.max(p[0]), b.max(p[1])),
+        )
+    };
+    let boxes: Vec<_> = objects
+        .iter()
+        .map(|object| {
+            let points: Vec<[f64; 2]> = object
+                .lines
+                .iter()
+                .flat_map(|line| line.points.iter().copied())
+                .chain(object.areas.iter().flatten().copied())
+                .collect();
+            bounds(&points)
+        })
+        .collect();
+    let mut waiting: Vec<(usize, Vec<[f64; 2]>)> = Vec::new();
+    for (index, object) in objects.iter_mut().enumerate() {
+        for ring in std::mem::take(&mut object.areas) {
+            let (l, t, r, b) = bounds(&ring);
+            let last = (index + 1..boxes.len()).rev().find(|&later| {
+                let (x0, y0, x1, y1) = boxes[later];
+                l < x0 && t < y0 && x1 < r && y1 < b
+            });
+            match last {
+                Some(last) => waiting.push((last, ring)),
+                None => object.areas.push(ring),
+            }
+        }
+    }
+    // Of two that wait for the same thing, the one that may lie on the other first.
+    waiting.sort_by(|a, b| area_way(&a.1, 1.0).total_cmp(&area_way(&b.1, 1.0)));
+    for (last, ring) in waiting {
+        objects[last].areas.push(ring);
+    }
+    objects
 }
 
 fn way_through(objects: &[PlanObject], aspect: f64) -> f64 {

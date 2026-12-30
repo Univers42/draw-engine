@@ -1,4 +1,7 @@
-import { DrawEngine as WasmDrawEngine } from "../pkg/draw_engine.js";
+import {
+  DrawEngine as WasmDrawEngine,
+  svgShapesSay as engineSvgShapesSay,
+} from "../pkg/draw_engine.js";
 import { screenToWorld } from "./cameraMath";
 import { readProbe, resetProbe, timeHitTest } from "./host/probe";
 import {
@@ -1701,6 +1704,19 @@ export class DrawEngine {
   }
 
   /**
+   * The scene `frameId` as one SVG file that plays its entrances by itself — no script, so
+   * it plays in an `<img>` — and ends as the scene stands. What loops, what a thing does
+   * once it has arrived, the camera and the voice are not in it. `null` for what is not a
+   * live frame.
+   */
+  exportSceneSvg(
+    frameId: string,
+    options: Pick<SvgExport, "transparent" | "darkMode"> = {},
+  ): string | null {
+    return this.inner.exportSceneSvg(frameId, options.transparent, options.darkMode) ?? null;
+  }
+
+  /**
    * The drawing as a PNG, of the selection when `selectionOnly` says so.
    *
    * The framing, the size and the background are the engine's — `ExportFrame` in
@@ -1824,7 +1840,8 @@ export class DrawEngine {
    * Replaces the image `imageId` with its trace, in one undoable step: the traced regions
    * as a group of editable shapes, one SVG picture in the image's box, or its drawn lines
    * — each mark a freehand stroke as wide as the mark was, over each colour area as a
-   * filled shape. Tracing itself happens off the main thread — see `TraceWorker` in
+   * filled shape — or, for an SVG, its own shapes, which nothing has to trace.
+   * Tracing itself happens off the main thread — see `TraceWorker` in
    * `./vectorize`.
    */
   vectorizeImage(
@@ -1858,6 +1875,8 @@ export class DrawEngine {
         lines.aspect,
         json,
       );
+    } else if (insert.as === "own") {
+      raw = this.inner.vectorizeToOwnShapes(imageId, JSON.stringify(insert.shapes), json);
     } else {
       raw = this.inner.vectorizeToPicture(imageId, insert.dataUrl, json);
     }
@@ -1907,6 +1926,37 @@ export class DrawEngine {
         )
       : this.inner.setDrawPlanScribbled(imageId);
     return (refused as import("./vectorize").PlanRefusal | undefined) ?? null;
+  }
+
+  /**
+   * {@link setDrawPlan} for an SVG picture, from its own shapes: it is drawn along its own
+   * paths, and nothing is traced. `"not-drawn-by-its-shapes"` when they are no way to draw
+   * it — line art written as outlines, thousands of patches: read it with the tracer then.
+   */
+  setDrawPlanOfShapes(
+    imageId: string,
+    shapes: import("./vectorize").SvgShapes,
+  ): import("./vectorize").PlanRefusal | null {
+    const refused = this.inner.setDrawPlanOfShapes(imageId, JSON.stringify(shapes));
+    return (refused as import("./vectorize").PlanRefusal | undefined) ?? null;
+  }
+
+  /**
+   * What an SVG's own shapes come to as things on the board — how many lines, how many
+   * filled shapes — and a picture of them, for whoever offers to put them there. `null`
+   * for what is not an SVG's shapes.
+   */
+  ownShapes(shapes: import("./vectorize").SvgShapes): import("./vectorize").OwnShapes | null {
+    const [stats, preview] = engineSvgShapesSay(JSON.stringify(shapes)) ?? [];
+    if (stats === undefined || preview === undefined) return null;
+    return {
+      ...parseJson<Omit<import("./vectorize").OwnShapes, "preview">>(stats, {
+        lines: 0,
+        areas: 0,
+        points: 0,
+      }),
+      preview,
+    };
   }
 
   /** Everything the properties panel shows. Ask again when `styleRevision()` moves. */

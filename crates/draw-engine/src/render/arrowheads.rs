@@ -36,7 +36,7 @@
 //! the hand-drawn wobble's exact wiggle differs from a pixel-diff of the oracle.
 
 use draw_rough::ops::{Op, OpSetKind};
-use draw_rough::Drawable;
+use draw_rough::{generator, Drawable, FillStyle, Options};
 
 use crate::scene::element::{Arrowhead, DrawElement};
 
@@ -496,6 +496,55 @@ pub fn arrowhead_shapes(
 
         // `case "bar": case "arrow": default:` (`shape.ts@1118751f:567-576`).
         Arrowhead::Bar | Arrowhead::Arrow => lines_to_tip(points(arrowhead, 0.0)),
+    }
+}
+
+/// `getDashArrayDotted(element.strokeWidth - 1)` then `[dash[0], dash[1] - 1]`
+/// (`packages/element/src/shape.ts@1118751f:332-335`): `[1.5, 6 + (strokeWidth - 1)] - 1`
+/// on the gap, i.e. `[1.5, 4 + strokeWidth]` — a denser dotted pattern than the body's
+/// own, so a dotted arrow's cap still reads as a mark rather than one more gap.
+pub fn arrowhead_dotted_dash(stroke_width: f64) -> [f64; 2] {
+    [1.5, 4.0 + stroke_width]
+}
+
+/// One rough-generated primitive's own options, `{...options, ...}` in the oracle
+/// (`shape.ts@1118751f:326-343,345-369,404-478`): the element's own rough options with
+/// roughness reclamped and, for a filled shape, `filled`/`fillStyle` turned on. Dash is
+/// deliberately not carried here — [`Options`] has no colour or dash field at
+/// all (this crate resolves both at paint time), so it is applied where each primitive is
+/// drawn (`wasm/paint.rs` › `paint_arrowheads`, `export/scene_svg.rs`).
+fn arrowhead_options(base: &Options, primitive: &ArrowheadPrimitive) -> Options {
+    let mut o = *base;
+    match primitive {
+        ArrowheadPrimitive::Line(_) => {
+            o.roughness = base.roughness.min(1.0);
+        }
+        ArrowheadPrimitive::Polygon(..) => {
+            o.roughness = base.roughness.min(1.0);
+            o.filled = true;
+            o.fill_style = FillStyle::Solid;
+        }
+        ArrowheadPrimitive::Circle { .. } => {
+            o.roughness = base.roughness.min(0.5);
+            o.filled = true;
+            o.fill_style = FillStyle::Solid;
+        }
+    }
+    o
+}
+
+/// One primitive as rough draws it, from the element's own options: what the canvas paints
+/// and what a scene that draws itself is written from.
+pub fn arrowhead_drawable(base: &Options, primitive: &ArrowheadPrimitive) -> Drawable {
+    let o = arrowhead_options(base, primitive);
+    match primitive {
+        ArrowheadPrimitive::Line([[x1, y1], [x2, y2]]) => generator::line(*x1, *y1, *x2, *y2, o),
+        ArrowheadPrimitive::Polygon(points, _) => generator::polygon(points, o),
+        ArrowheadPrimitive::Circle {
+            center: [cx, cy],
+            diameter,
+            ..
+        } => generator::ellipse(*cx, *cy, *diameter, *diameter, o),
     }
 }
 

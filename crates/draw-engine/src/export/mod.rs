@@ -7,6 +7,7 @@ pub mod png;
 pub mod png_chunk;
 pub use palette::{dark_mode_filter, ExportPalette};
 pub mod roundtrip;
+pub mod scene_svg;
 pub mod scope;
 pub mod svg;
 pub mod thumbnail;

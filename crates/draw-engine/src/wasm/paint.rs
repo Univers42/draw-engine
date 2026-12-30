@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use draw_rough::ops::{Op, OpSetKind};
-use draw_rough::{generator, Drawable, FillStyle as RoughFill, Options as RoughOptions};
+use draw_rough::{Drawable, Options as RoughOptions};
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{CanvasRenderingContext2d, Path2d};
 
@@ -9,7 +9,8 @@ use crate::engine::{PaintView, Painter};
 use crate::freehand::{Beyond, Ink, Pressed};
 use crate::interaction::Axis;
 use crate::render::arrowheads::{
-    arrowhead_shapes, curve_path_ops, ArrowheadPrimitive, FillRole, Position,
+    arrowhead_dotted_dash, arrowhead_drawable, arrowhead_shapes, curve_path_ops,
+    ArrowheadPrimitive, FillRole, Position,
 };
 use crate::render::cache::{shape_fingerprint, ShapeCache};
 use crate::render::default_arrowhead;
@@ -2619,40 +2620,6 @@ fn paint_linear(
     });
 }
 
-/// `getDashArrayDotted(element.strokeWidth - 1)` then `[dash[0], dash[1] - 1]`
-/// (`packages/element/src/shape.ts@1118751f:332-335`): `[1.5, 6 + (strokeWidth - 1)] - 1`
-/// on the gap, i.e. `[1.5, 4 + strokeWidth]` — a denser dotted pattern than the body's
-/// own, so a dotted arrow's cap still reads as a mark rather than one more gap.
-fn arrowhead_dotted_dash(stroke_width: f64) -> [f64; 2] {
-    [1.5, 4.0 + stroke_width]
-}
-
-/// One rough-generated primitive's own options, `{...options, ...}` in the oracle
-/// (`shape.ts@1118751f:326-343,345-369,404-478`): the element's own rough options with
-/// roughness reclamped and, for a filled shape, `filled`/`fillStyle` turned on. Dash is
-/// deliberately not carried here — [`draw_rough::Options`] has no colour or dash field at
-/// all (this crate resolves both at paint time), so it is applied where each primitive is
-/// drawn, in `paint_arrowheads`.
-fn arrowhead_options(base: &RoughOptions, primitive: &ArrowheadPrimitive) -> RoughOptions {
-    let mut o = *base;
-    match primitive {
-        ArrowheadPrimitive::Line(_) => {
-            o.roughness = base.roughness.min(1.0);
-        }
-        ArrowheadPrimitive::Polygon(..) => {
-            o.roughness = base.roughness.min(1.0);
-            o.filled = true;
-            o.fill_style = RoughFill::Solid;
-        }
-        ArrowheadPrimitive::Circle { .. } => {
-            o.roughness = base.roughness.min(0.5);
-            o.filled = true;
-            o.fill_style = RoughFill::Solid;
-        }
-    }
-    o
-}
-
 /// Draws one arrowhead primitive: a rough shape generated fresh (see the seeding note on
 /// [`crate::render::arrowheads`]), then painted through the same `Op` → `Path2d` step the
 /// body uses ([`build_paths`]), so a `path` set is stroked and a `fillPath` filled —
@@ -2666,16 +2633,7 @@ fn paint_arrowhead_primitive(
     primitive: &ArrowheadPrimitive,
     background: &str,
 ) {
-    let o = arrowhead_options(base, primitive);
-    let drawable = match primitive {
-        ArrowheadPrimitive::Line([[x1, y1], [x2, y2]]) => generator::line(*x1, *y1, *x2, *y2, o),
-        ArrowheadPrimitive::Polygon(points, _) => generator::polygon(points, o),
-        ArrowheadPrimitive::Circle {
-            center: [cx, cy],
-            diameter,
-            ..
-        } => generator::ellipse(*cx, *cy, *diameter, *diameter, o),
-    };
+    let drawable = arrowhead_drawable(base, primitive);
 
     for (kind, path) in build_paths(&drawable) {
         match kind {
