@@ -48,8 +48,11 @@ import type {
   Motion,
   MotionAmount,
   MotionKind,
+  NoPiece,
+  PieceBegun,
   PngExport,
   RestoreOutcome,
+  Sampled,
   ScenePlan,
   SceneShape,
   SceneVoice,
@@ -290,6 +293,12 @@ export class DrawEngine {
    */
   zoomToFit(): void {
     this.inner.zoomToFit();
+  }
+
+  /** The scene `frameId`, whole and clear of that chrome, no closer than 100%: ours, for a
+   *  picture just laid in it. Selects nothing. Whether there is such a scene. */
+  zoomToFitScene(frameId: string): boolean {
+    return this.inner.zoomToFitScene(frameId);
   }
 
   /** Shift+2: the selection — everything when nothing is — no closer than 100%. */
@@ -662,11 +671,18 @@ export class DrawEngine {
   /**
    * The colour at a screen point: of the topmost thing with ink there, word for word as it
    * is stored; of a picture, the mean of the few pixels round the point — a tracing picture
-   * at full strength; of bare paper, the paper. Writes nothing. `null` where the browser
-   * gives no canvas.
+   * at full strength; of bare paper, the paper, and it says so. Writes nothing. `null`
+   * where the browser gives no canvas.
    */
-  sampleColour(screenX: number, screenY: number): string | null {
-    return this.inner.sampleColour(screenX, screenY) ?? null;
+  sampleColour(screenX: number, screenY: number): Sampled | null {
+    const sampled = this.inner.sampleColourJson(screenX, screenY);
+    return sampled ? parseJson<Sampled | null>(sampled, null) : null;
+  }
+
+  /** The topmost tracing picture at a screen point, by id: what a menu opened there is
+   *  about. `null` where there is none she can see and do something to. */
+  underlayAt(screenX: number, screenY: number): string | null {
+    return this.inner.underlayAt(screenX, screenY) ?? null;
   }
 
   setNextStyle(style: StylePatch): void {
@@ -1406,6 +1422,33 @@ export class DrawEngine {
    */
   setSceneTiming(patch: SceneTiming): void {
     this.inner.setSceneTiming(JSON.stringify(patch));
+  }
+
+  /**
+   * What is made next in the scene she draws in begins a new piece, after a pause when
+   * `afterPause`. Writes nothing: no element, no step of undo. Asked for twice before
+   * anything is made, it is one new piece.
+   */
+  nextPiece(afterPause = false): PieceBegun | NoPiece {
+    return parseJson<PieceBegun | NoPiece>(this.inner.nextPieceJson(afterPause), {
+      none: "no-scene",
+    });
+  }
+
+  /** The pause before the selection's piece, or with nothing selected the one she is on, in
+   *  milliseconds; `null` for none of its own. One step. */
+  setPieceWait(ms: number | null): boolean {
+    return this.inner.setPieceWait(ms ?? undefined);
+  }
+
+  /** Takes a scene's pieces and their pauses away. One step; how many things changed. */
+  forgetPieces(frameId: string): number {
+    return this.inner.forgetPieces(frameId);
+  }
+
+  /** Has a scene bring its pieces in one a step, each simply there. One step. */
+  playInSteps(frameId: string): boolean {
+    return this.inner.playInSteps(frameId);
   }
 
   /**

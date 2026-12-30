@@ -27,6 +27,15 @@ use crate::scene::{is_image, is_transparent, DrawElement};
 pub const SAMPLE_SIDE: u32 = 5;
 /// How far from the point, in pixels, ink still counts as under it.
 const NEAR: i32 = 1;
+/// What a point on the board answers with ([`DrawEngine::sampled_at`]).
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Sampled {
+    pub colour: String,
+    /// Whether nothing was there and it is the paper's: a pen of that colour draws nothing
+    /// anybody sees, so the page says it.
+    pub paper: bool,
+}
+
 /// How much ink a pixel needs to be a pixel of the thing, of 255: more than half. An edge
 /// is smoothed over the pixel it crosses, and a point beside a line is not on it.
 const INK: u8 = 128;

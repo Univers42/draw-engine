@@ -694,6 +694,28 @@ fn the_svg_that_draws_itself_does_not_have_it() {
 }
 
 #[test]
+fn handed_to_the_writer_of_that_svg_directly_it_is_left_out_too() {
+    let (engine, _) = traced();
+    let all = engine.get_scene();
+    let options = ExportOptions::default();
+    let elements: Vec<&DrawElement> = all.iter().filter(|el| el.id != "one").collect();
+    assert_eq!(elements.len(), 2, "the line and the picture");
+    let svg = draw_engine::export::scene_svg::scene_that_draws_itself(
+        &draw_engine::export::scene_svg::PlayedScene {
+            id: "one",
+            elements,
+            cues: scene_cues(all.iter(), "one"),
+            step: None,
+            frame: ExportFrame::for_elements(all.iter(), &options),
+        },
+        all.iter(),
+        &options,
+        engine.theme(),
+    );
+    assert!(!svg.contains("<image"));
+}
+
+#[test]
 fn handed_to_a_writer_directly_it_is_still_left_out() {
     // Every door is shut, not only the one the app comes through.
     let (engine, id) = traced();
@@ -1052,4 +1074,92 @@ fn a_peer_gets_it_and_it_is_out_of_their_reach_too() {
     peer.select_all();
     assert!(!peer.get_selection().contains(&id));
     assert_eq!(peer.drawing_scene(), Some("one"));
+}
+
+// ── Found by two reviews, 2026-12-30 ────────────────────────────────────────────────
+
+fn held(engine: &mut DrawEngine, id: &str) {
+    let peer = serde_json::json!({ "id": "p", "name": "P", "color": "#f00", "holds": [id] });
+    engine.set_peers(vec![serde_json::from_value(peer).expect("a peer")]);
+}
+
+#[test]
+fn a_new_picture_does_not_delete_one_someone_else_holds() {
+    let (mut engine, id) = traced();
+    held(&mut engine, &id);
+    let next = engine
+        .insert_underlay(CARD, 400.0, 300.0, Some("one"))
+        .expect("a measured picture")
+        .id;
+    assert!(is_live(&engine, &id), "it is in their hand");
+    assert!(is_live(&engine, &next));
+    // Over the other, under the drawing, and the one the rows are about.
+    let order: Vec<String> = engine.get_scene().iter().map(|el| el.id.clone()).collect();
+    assert_eq!(order, vec![id, next.clone(), "line".into(), "one".into()]);
+    assert_eq!(engine.tracing_facts().picture.map(|one| one.id), Some(next));
+}
+
+#[test]
+fn the_strength_of_one_someone_else_holds_is_not_changed() {
+    let (mut engine, id) = traced();
+    held(&mut engine, &id);
+    engine.set_underlay_strength(&id, 80.0);
+    assert_close(get(&engine, &id).opacity, UNDERLAY_STRENGTH);
+}
+
+#[test]
+fn an_arrow_lets_go_of_a_picture_that_becomes_one() {
+    let mut card = create_element_default(
+        DrawElementType::Image,
+        Geometry {
+            x: 100.0,
+            y: 100.0,
+            width: 300.0,
+            height: 200.0,
+        },
+    );
+    card.id = "card".into();
+    card.data_url = Some(CARD.into());
+    let mut engine = engine_with_scene(vec![card, scene_at("one", 0.0, 0.0)]);
+    look_at(&mut engine, 0.0, 0.0);
+    engine.set_tool(DrawTool::Arrow);
+    drag(&mut engine, (650.0, 200.0), (405.0, 200.0));
+    let arrow = engine.get_selection()[0].clone();
+    assert!(get(&engine, &arrow).end_binding.is_some());
+    assert!(engine.set_underlay("card", true));
+    assert!(get(&engine, &arrow).end_binding.is_none());
+}
+
+#[test]
+fn the_picture_under_a_point_is_the_one_a_menu_there_is_about() {
+    let (mut engine, picture) = traced();
+    let (x, y) = on_screen(&engine, 400.0, 225.0);
+    assert_eq!(engine.underlay_at(x, y), Some(picture.as_str()));
+    let (far_x, far_y) = on_screen(&engine, -900.0, -900.0);
+    assert_eq!(engine.underlay_at(far_x, far_y), None);
+    // Not one somebody else has in hand, nor one she cannot see.
+    held(&mut engine, &picture);
+    assert_eq!(engine.underlay_at(x, y), None);
+    engine.set_peers(Vec::new());
+    engine.set_underlays_shown(false);
+    assert_eq!(engine.underlay_at(x, y), None);
+}
+
+#[test]
+fn the_scene_a_picture_was_laid_in_is_shown_clear_of_the_panels() {
+    let (mut engine, _) = traced();
+    engine.select(Vec::new());
+    engine.set_reduced_motion(true);
+    engine.set_viewport_offsets(Offsets {
+        left: 260.0,
+        top: 60.0,
+        ..Offsets::default()
+    });
+    assert!(engine.zoom_to_fit_scene("one"));
+    let (left, top) = on_screen(&engine, 0.0, 0.0);
+    let (right, bottom) = on_screen(&engine, 800.0, 450.0);
+    assert!(left >= 260.0 && top >= 60.0, "{left} {top}");
+    assert!(right <= 1000.0 && bottom <= 600.0, "{right} {bottom}");
+    assert!(engine.get_selection().is_empty());
+    assert!(!engine.zoom_to_fit_scene("gone"));
 }

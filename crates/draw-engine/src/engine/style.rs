@@ -858,6 +858,25 @@ impl DrawEngine {
         self.fit_to_view(true, crate::ViewportFit::Contain);
     }
 
+    /// The scene `frame`, whole and clear of the host's chrome, no closer than 100%: where a
+    /// picture to trace over has just been laid. Whether there is such a scene. Ours; the
+    /// selection is left alone, so this is not [`Self::zoom_to_fit_selection_in_viewport`].
+    pub fn zoom_to_fit_scene(&mut self, frame: &str) -> bool {
+        let Some(frame) = self.live_frame(frame) else {
+            return false;
+        };
+        let target = crate::zoom_to_fit_bounds_at(
+            crate::scene::element_bounds(frame),
+            self.width,
+            self.height,
+            self.room_offsets(),
+            crate::ViewportFit::ScaleDown,
+            frame.unit().recip(),
+        );
+        self.animate_camera_to(target, CAMERA_ZOOM_MS);
+        true
+    }
+
     /// The three fits' shared body: `getCommonBounds` of the selection when asked and
     /// there is one, else of every element — `[0, 0, 0, 0]` on an empty board, as the
     /// oracle's is — through `zoomToFitBounds` into the room. Eased where the oracle

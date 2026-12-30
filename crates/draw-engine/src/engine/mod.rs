@@ -37,6 +37,7 @@ mod pan_session;
 mod paste_text;
 mod peers;
 mod picture_plan;
+mod pieces;
 mod playback;
 mod point_edit;
 mod pointer;
@@ -68,12 +69,13 @@ pub use flowchart::LinkDirection;
 pub use frame::{NoopPainter, PaintView, Painter, PeerMark};
 pub use hover::HoverCursor;
 pub use picture_plan::{PictureDraws, PlanRefusal};
+pub use pieces::{NoPiece, PieceBegun, PieceFacts, PIECE_PAUSE_MS};
 pub use playback::{EnterFacts, SceneFacts, ScenePlan};
 pub use rig::{
     ActPatch, JointFacts, JointMark, JointPlaced, PosedSelection, RigFacts, Shared, ACT_GAP_MS,
     JOINT_SNAP_PX, PIN_NEAR_SNAPS,
 };
-pub use sample::{sampled_colour, SAMPLE_SIDE};
+pub use sample::{sampled_colour, Sampled, SAMPLE_SIDE};
 pub use selection_style::{ArrowType, ColorDomain, Edges, SelectionStyle};
 pub use text_session::{TextEditLayout, TextEditSession};
 pub(crate) use types::{default_measure, Interaction, PointSelection};
@@ -365,6 +367,17 @@ pub struct DrawEngine {
     /// The scene the last element made here landed in, `None` for one that landed in none.
     /// Told of nothing a peer made. See [`Self::drawing_scene`].
     last_made_in: Option<String>,
+    /// The last element made here, when it landed in no scene, and the scene she was drawing
+    /// in before it. See `PieceFacts::outside`.
+    last_made_loose: Option<(String, Option<String>)>,
+    /// Which piece each thing dragged out of its scene was in, by its id: that scene, and the
+    /// key. Session state, so that dragged back it is where it was (`pieces.rs`).
+    left_piece: HashMap<String, (String, Option<f64>)>,
+    /// The pieces asked for in each scene, by its frame (`pieces.rs`): what the next thing
+    /// made there begins. Session state: nothing of it is stored but what is then made.
+    piece_notes: HashMap<String, Vec<pieces::PieceNote>>,
+    /// What the things made in the commit under way were made from. Empty between commits.
+    made_from: HashMap<String, pieces::MadeFrom>,
     /// Alt, as of the last pointer move. See `set_alt_held`.
     alt_held: bool,
     /// How hard the pointer is pressing, as of the event about to be reported: the
@@ -524,6 +537,10 @@ impl DrawEngine {
             underlays_hushed: false,
             adjusting_underlay: None,
             last_made_in: None,
+            last_made_loose: None,
+            left_piece: HashMap::new(),
+            piece_notes: HashMap::new(),
+            made_from: HashMap::new(),
             alt_held: false,
             pointer_pressure: pointer::NO_PRESSURE,
             ctrl_held: false,
@@ -589,6 +606,7 @@ impl DrawEngine {
         self.scene = scene;
         self.act_preview = None;
         self.last_made_in = None;
+        self.last_made_loose = None;
         self.adjusting_underlay = None;
         // Whatever the painter holds is a picture of the scene this replaced.
         self.scene.start_journal();

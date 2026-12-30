@@ -201,9 +201,17 @@ impl DrawEngine {
                     && !is_frame(el)
                     && !el.is_underlay()
             })?;
-            Some(made.frame_id.clone())
+            Some((id, made.frame_id.clone()))
         });
-        if let Some(frame) = landed {
+        if let Some((id, frame)) = landed {
+            self.last_made_loose = frame.is_none().then(|| {
+                let before = self.last_made_loose.take().and_then(|(_, scene)| scene);
+                let scene = self.last_made_in.take().or(before);
+                (
+                    id,
+                    scene.or_else(|| self.drawing_scene().map(str::to_owned)),
+                )
+            });
             self.last_made_in = frame;
         }
     }
@@ -261,7 +269,8 @@ impl DrawEngine {
     ///
     /// Whole inside the scene and centred, over its ground and under everything drawn in it.
     /// It takes the place of the scene's own tracing picture when it has one: choosing again
-    /// is choosing another. Nothing is selected: what comes next is drawing.
+    /// is choosing another. One that somebody else holds is theirs, and stays under it.
+    /// Nothing is selected: what comes next is drawing.
     ///
     /// `None` for a picture that could not be measured.
     pub fn insert_underlay(
@@ -306,6 +315,7 @@ impl DrawEngine {
         let before: Vec<String> = self
             .underlays_of(Some(&frame_id))
             .iter()
+            .filter(|el| !self.is_held(&el.id))
             .map(|el| el.id.clone())
             .collect();
         for old in before {
@@ -318,6 +328,7 @@ impl DrawEngine {
         self.push_history_keeping_frames(std::slice::from_ref(&id));
         // It is where she is about to draw, before there is a stroke to say so.
         self.last_made_in = Some(frame_id.clone());
+        self.last_made_loose = None;
         self.request_draw();
         Some(UnderlayPlaced {
             id,
@@ -370,7 +381,9 @@ impl DrawEngine {
             .filter(|el| !el.is_deleted && el.id != id)
             .find(|el| {
                 el.id == frame.id
-                    || (el.frame_id.as_deref() == Some(&frame.id) && !is_ground(el, bounds))
+                    || (el.frame_id.as_deref() == Some(&frame.id)
+                        && !el.is_underlay()
+                        && !is_ground(el, bounds))
             })
             .map(|el| el.id.clone());
         if let Some(under) = under {
@@ -430,6 +443,7 @@ impl DrawEngine {
         self.clear_selection();
         self.push_history();
         self.last_made_in = frame.map(|frame| frame.id);
+        self.last_made_loose = None;
         self.request_draw();
         true
     }
@@ -539,6 +553,22 @@ impl DrawEngine {
                 self.set_selection(Vec::new());
             }
         }
+    }
+
+    /// The topmost tracing picture a screen point lies on that she can do something to: what
+    /// the canvas menu's rows are about. Not a hit — nothing is selected by it, and what is
+    /// drawn over it is what a press finds.
+    pub fn underlay_at(&self, sx: f64, sy: f64) -> Option<&str> {
+        if !self.paints_underlays() {
+            return None;
+        }
+        let at = self.screen_to_world(sx, sy);
+        self.scene
+            .iter_ordered()
+            .rev()
+            .filter(|el| el.is_underlay() && !el.is_deleted && !self.is_held(&el.id))
+            .find(|el| crate::hit_test_element(el, at.x, at.y, 0.0))
+            .map(|el| el.id.as_str())
     }
 
     /// Shows the tracing pictures, or hides them to look at the drawing alone. A way of

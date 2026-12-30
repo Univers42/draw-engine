@@ -742,6 +742,14 @@ impl WasmEngine {
         self.flush();
     }
 
+    /// Fits a scene in the room the chrome leaves. See `DrawEngine::zoom_to_fit_scene`.
+    #[wasm_bindgen(js_name = zoomToFitScene)]
+    pub fn zoom_to_fit_scene(&self, frame_id: &str) -> bool {
+        let fitted = self.cell.borrow_mut().engine.zoom_to_fit_scene(frame_id);
+        self.flush();
+        fitted
+    }
+
     #[wasm_bindgen(js_name = zoomToFitSelection)]
     pub fn zoom_to_fit_selection(&self) {
         self.cell.borrow_mut().engine.zoom_to_fit_selection();

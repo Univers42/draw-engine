@@ -12,7 +12,7 @@
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
-use crate::engine::DrawEngine;
+use crate::engine::{DrawEngine, Sampled};
 
 /// Paints the whole scene into a canvas of the frame's own size, and hands back the PNG.
 ///
@@ -246,7 +246,7 @@ thread_local! {
 /// The colour at a screen point: of the topmost thing with ink there, and of the paper where
 /// nothing has (`engine/sample.rs`, which says how it is chosen). `None` where the browser
 /// gives no canvas.
-pub fn sample_colour(engine: &DrawEngine, sx: f64, sy: f64) -> Option<String> {
+pub fn sample_colour(engine: &DrawEngine, sx: f64, sy: f64) -> Option<Sampled> {
     let side = crate::engine::SAMPLE_SIDE;
     let (_, ctx) = SAMPLE.with(|kept| {
         let mut kept = kept.borrow_mut();
@@ -267,8 +267,14 @@ pub fn sample_colour(engine: &DrawEngine, sx: f64, sy: f64) -> Option<String> {
             .data();
         let own: Vec<&str> = own.iter().map(String::as_str).collect();
         if let Some(colour) = crate::engine::sampled_colour(&pixels, &own) {
-            return Some(colour);
+            return Some(Sampled {
+                colour,
+                paper: false,
+            });
         }
     }
-    Some(engine.paper_colour())
+    Some(Sampled {
+        colour: engine.paper_colour(),
+        paper: true,
+    })
 }

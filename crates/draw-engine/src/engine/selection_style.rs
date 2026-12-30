@@ -202,6 +202,8 @@ pub struct SelectionStyle {
     pub scene: Option<super::SceneFacts>,
     /// The tracing pictures (`underlay.rs`): what their rows show, whatever is selected.
     pub tracing: super::TracingFacts,
+    /// The pieces of the scene the selection is in, or that she draws in (`pieces.rs`).
+    pub pieces: super::PieceFacts,
     /// Whose colours a stroke pick sets: the notes', the other shapes', or both — which
     /// palette the panel offers and what it calls the row (`resolveColorTarget`,
     /// `actions/colorTargets.ts@1118751f:89-176`).
@@ -549,6 +551,7 @@ impl DrawEngine {
             enter: self.enter_facts(),
             scene: self.scene_facts(),
             tracing: self.tracing_facts(),
+            pieces: self.piece_facts(),
             stroke_domain: self.color_domain(false),
             background_domain: self.color_domain(true),
         }
@@ -617,6 +620,7 @@ impl DrawEngine {
             enter: None,
             scene: None,
             tracing: self.tracing_facts(),
+            pieces: self.piece_facts(),
             stroke_domain: domain,
             background_domain: domain,
         }

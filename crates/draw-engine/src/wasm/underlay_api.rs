@@ -117,10 +117,18 @@ impl WasmEngine {
             .unwrap_or_else(|_| "null".into())
     }
 
-    /// The colour at a screen point, as it is stored: `#rrggbb`, or an element's own colour
-    /// word for word. Writes nothing.
-    #[wasm_bindgen(js_name = sampleColour)]
-    pub fn sample_colour(&self, sx: f64, sy: f64) -> Option<String> {
-        super::export::sample_colour(&self.cell.borrow().engine, sx, sy)
+    /// The topmost tracing picture at a screen point, by id. See `DrawEngine::underlay_at`.
+    #[wasm_bindgen(js_name = underlayAt)]
+    pub fn underlay_at(&self, sx: f64, sy: f64) -> Option<String> {
+        let cell = self.cell.borrow();
+        cell.engine.underlay_at(sx, sy).map(str::to_owned)
+    }
+
+    /// The colour at a screen point, as it is stored — `#rrggbb`, or an element's own colour
+    /// word for word — and whether it is the paper's, as JSON (`Sampled`). Writes nothing.
+    #[wasm_bindgen(js_name = sampleColourJson)]
+    pub fn sample_colour_json(&self, sx: f64, sy: f64) -> Option<String> {
+        let sampled = super::export::sample_colour(&self.cell.borrow().engine, sx, sy)?;
+        serde_json::to_string(&sampled).ok()
     }
 }

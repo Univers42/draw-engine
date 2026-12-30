@@ -1,4 +1,4 @@
-//! Cut in, in pieces, uncovered; a scene's rhythm and what everything in it enters as; and
+//! Cut in, bit by bit, uncovered; a scene's rhythm and what everything in it enters as; and
 //! things that leave (`scene/playback.rs`, `render/reveal.rs`).
 //!
 //! No oracle — Excalidraw has no animation — and beyond the pace the first entrances were

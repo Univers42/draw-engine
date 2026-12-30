@@ -730,6 +730,10 @@ impl DrawEngine {
             self.scene.remove(image_id, self.now_ms);
         }
         self.set_selection(ids.to_vec());
+        // It arrives when the picture did, whatever she has drawn since (`pieces.rs`).
+        for id in ids {
+            self.made_from(id, super::pieces::MadeFrom::With(image_id.to_owned()));
+        }
         self.push_history();
         self.request_draw();
     }
