@@ -246,6 +246,48 @@ where
     Ok(value.as_f64().filter(|value| LINE_HEIGHTS.contains(value)))
 }
 
+/// A `fontWeight` as it comes in, kept only when the contract would store it: a hundred,
+/// from 100 to 900. See [`contract_font_family`].
+fn contract_font_weight<'de, D>(deserializer: D) -> Result<Option<u16>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let (lightest, heaviest) = (
+        f64::from(*crate::text::font::FONT_WEIGHTS.start()),
+        f64::from(*crate::text::font::FONT_WEIGHTS.end()),
+    );
+    Ok(value
+        .as_f64()
+        .filter(|weight| weight % 100.0 == 0.0 && (lightest..=heaviest).contains(weight))
+        // A whole number in 100..=900, so exact.
+        .map(|weight| weight as u16))
+}
+
+/// The space between letters a text may carry, in em, the contract's (`letterSpacing`).
+pub(crate) const LETTER_SPACINGS: std::ops::RangeInclusive<f64> = -0.1..=1.0;
+
+/// How wide a text's letters may be drawn, the contract's (`squeeze`).
+pub(crate) const SQUEEZES: std::ops::RangeInclusive<f64> = 0.4..=2.0;
+
+/// A `letterSpacing` as it comes in; see [`contract_font_family`].
+fn contract_letter_spacing<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_f64().filter(|em| LETTER_SPACINGS.contains(em)))
+}
+
+/// A `squeeze` as it comes in; see [`contract_font_family`].
+fn contract_squeeze<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_f64().filter(|scale| SQUEEZES.contains(scale)))
+}
+
 /// A stroke's `pressures` as they come in: each from 0 to 1, one that is no number read
 /// as the middle — the oracle's `isFiniteNumber(pressure) ? pressure : 0.5`
 /// (`packages/excalidraw/data/restore.ts@1118751f:209-212`) — and an empty list, which
@@ -319,6 +361,40 @@ pub fn resolved_line_height(element: &DrawElement) -> f64 {
                 .and_then(crate::text::font::family)
                 .map_or(crate::render::TEXT_LINE_HEIGHT, |family| family.line_height)
         })
+}
+
+/// The weight `element` is drawn at, by the hundred: its own field, no lighter than its
+/// face goes, or the face's own ([`crate::text::font::own_and_lightest`]). A weight kept
+/// from a face that had it stays in the field: back in that face, the text has it again.
+pub fn resolved_font_weight(element: &DrawElement) -> u16 {
+    let (own, lightest) = crate::text::font::own_and_lightest(resolved_font_family(element));
+    element.font_weight.unwrap_or(own).max(lightest)
+}
+
+/// The space after each letter, in em: 0 with none said, and for one out of range, which
+/// only code can set (see [`resolved_line_height`]).
+pub fn resolved_letter_spacing(element: &DrawElement) -> f64 {
+    element
+        .letter_spacing
+        .filter(|em| LETTER_SPACINGS.contains(em))
+        .unwrap_or(0.0)
+}
+
+/// How wide the letters are drawn: 1, as the face has them, with none said.
+pub fn resolved_squeeze(element: &DrawElement) -> f64 {
+    element
+        .squeeze
+        .filter(|scale| SQUEEZES.contains(scale))
+        .unwrap_or(1.0)
+}
+
+/// Writes a weight into a text: not at all when it is the face's own, so a text nobody
+/// made bold is the text it always was. One the face cannot be drawn at is the lightest it
+/// can.
+pub(crate) fn set_font_weight(text: &mut DrawElement, weight: u16) {
+    let (own, lightest) = crate::text::font::own_and_lightest(resolved_font_family(text));
+    let weight = weight.max(lightest);
+    text.font_weight = (weight != own).then_some(weight);
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -504,6 +580,32 @@ pub struct DrawElement {
         skip_serializing_if = "Option::is_none"
     )]
     pub line_height: Option<f64>,
+    /// How heavy the letters are, by the hundred from 100 to 900. Read it through
+    /// [`resolved_font_weight`]: `None` is the face's own. Ours, as the next two are
+    /// (2026-12-29): the oracle has none of the three. What the face has not got is drawn
+    /// as a stroke round its letters (`text/font.rs` › `weight_plan`).
+    #[serde(
+        default,
+        deserialize_with = "contract_font_weight",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub font_weight: Option<u16>,
+    /// The space after each letter, in em, so it grows with the size. Read it through
+    /// [`resolved_letter_spacing`]: `None` is none.
+    #[serde(
+        default,
+        deserialize_with = "contract_letter_spacing",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub letter_spacing: Option<f64>,
+    /// How wide the letters are drawn, 1 as the face has them. Read it through
+    /// [`resolved_squeeze`]: `None` is 1.
+    #[serde(
+        default,
+        deserialize_with = "contract_squeeze",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub squeeze: Option<f64>,
     /// Read it through [`resolved_text_align`], never directly: `None` is "nobody has
     /// said", which is not the same as any of the three values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -852,6 +954,9 @@ pub fn create_element(
         font_size: None,
         font_family: None,
         line_height: None,
+        font_weight: None,
+        letter_spacing: None,
+        squeeze: None,
         text_align: None,
         vertical_align: None,
         auto_resize: None,
@@ -958,6 +1063,15 @@ pub struct DrawElementStylePatch {
     pub font_size: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_align: Option<TextAlign>,
+    /// How a text's letters are drawn: how heavy, how far apart (in em) and how wide. Any
+    /// number, held to what the contract stores ([`Self::lettering`]); reaches what the
+    /// font above does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_weight: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter_spacing: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub squeeze: Option<f64>,
     /// The inspector's Shape row: unlike [`figure_sides`](Self::figure_sides) and
     /// [`figure_ratio`](Self::figure_ratio), also picked with a figure selected and
     /// nothing changes it — this is what makes that visible
@@ -974,6 +1088,59 @@ pub struct DrawElementStylePatch {
     pub figure_sides: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub figure_ratio: Option<f64>,
+}
+
+/// The lettering of a style patch, each held to what the contract stores; `None` for what
+/// it does not say.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Lettering {
+    weight: Option<u16>,
+    spacing: Option<f64>,
+    squeeze: Option<f64>,
+}
+
+impl DrawElementStylePatch {
+    /// What this says of a text's letters, or `None` when it says nothing of them.
+    pub(crate) fn lettering(&self) -> Option<Lettering> {
+        let number = |value: Option<f64>| value.filter(|value| value.is_finite());
+        let within = |range: &std::ops::RangeInclusive<f64>, value: f64| {
+            crate::math::clamp(value, *range.start(), *range.end())
+        };
+        let weights = f64::from(*crate::text::font::FONT_WEIGHTS.start())
+            ..=f64::from(*crate::text::font::FONT_WEIGHTS.end());
+        let lettering = Lettering {
+            weight: number(self.font_weight)
+                .map(|weight| within(&weights, (weight / 100.0).round() * 100.0) as u16),
+            spacing: number(self.letter_spacing).map(|em| within(&LETTER_SPACINGS, em)),
+            squeeze: number(self.squeeze).map(|scale| within(&SQUEEZES, scale)),
+        };
+        (lettering != Lettering::default()).then_some(lettering)
+    }
+}
+
+impl Lettering {
+    /// Everything `next` says, and what this said of the rest.
+    pub(crate) fn then(self, next: Lettering) -> Self {
+        Self {
+            weight: next.weight.or(self.weight),
+            spacing: next.spacing.or(self.spacing),
+            squeeze: next.squeeze.or(self.squeeze),
+        }
+    }
+
+    /// Writes this into `text`. A value that says nothing — the face's own weight, no
+    /// spacing, the letters as they are — takes the field away.
+    pub(crate) fn write(self, text: &mut DrawElement) {
+        if let Some(weight) = self.weight {
+            set_font_weight(text, weight);
+        }
+        if let Some(em) = self.spacing {
+            text.letter_spacing = (em != 0.0).then_some(em);
+        }
+        if let Some(scale) = self.squeeze {
+            text.squeeze = (scale != 1.0).then_some(scale);
+        }
+    }
 }
 
 /// Lets an explicit `null` mean "set this to nothing" rather than "say nothing about it".

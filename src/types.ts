@@ -214,6 +214,14 @@ export interface StylePatch extends Partial<DrawElementStyle> {
   fontFamily?: number;
   fontSize?: number;
   textAlign?: TextAlign;
+  /**
+   * How a text's letters are drawn: how heavy (100 to 900), the space after each in em
+   * (-0.1 to 1), and how wide (0.4 to 2, 1 as the face has them). Each is held to its
+   * range, and one that says nothing — the face's own weight, 0, 1 — is not written.
+   */
+  fontWeight?: number;
+  letterSpacing?: number;
+  squeeze?: number;
   /** The inspector's Shape row: unlike `figureSides`/`figureRatio` below, also picked
    *  with a figure selected, and restyles it — see `scene::figure::change_kind`. */
   figureKind?: FigureKind;
@@ -319,6 +327,16 @@ export interface DrawElement extends DrawElementStyle {
   fontFamily?: number;
   /** Unitless, a multiple of the font size. Absent is the family's own. */
   lineHeight?: number;
+  /**
+   * How heavy the letters are, by the hundred from 100 to 900. Absent is the face's own.
+   * One the face has not got is drawn as a stroke round its letters. Ours, as the next two
+   * are: Excalidraw has none of the three.
+   */
+  fontWeight?: number;
+  /** The space after each letter, in em (-0.1 to 1). Absent is none. */
+  letterSpacing?: number;
+  /** How wide the letters are drawn (0.4 to 2). Absent is 1, as the face has them. */
+  squeeze?: number;
   /**
    * Absent means "nobody has chosen", which is not the same as any of the three values:
    * a text with no alignment falls back to left, a label with none falls back to centre.
@@ -771,6 +789,14 @@ export interface TextEditLayout {
   lineHeight: number;
   /** An Excalidraw family id, `0` for the system stack of a text with none. */
   fontFamily: number;
+  /** The weight to ask of the face, for one that has several and is not at its own. */
+  fontWeight?: number;
+  /** The stroke round the letters for a weight the face has not got, in `fontSize`'s units. */
+  thickening: number;
+  /** The space after each letter, in em. */
+  letterSpacing: number;
+  /** How wide the letters are drawn: `width` is the box on the board, this many times the letters' own. */
+  squeeze: number;
   textAlign: TextAlign;
   verticalAlign: VerticalAlign;
   /** Radians. */
@@ -1050,8 +1076,20 @@ export interface SelectionStyle {
   fontSize: number | null;
   /** The family the texts share — 0 for the system stack a text with none is drawn in. */
   fontFamily: number | null;
+  /** How heavy the texts are drawn: their own weight, or their face's. */
+  fontWeight: number | null;
+  /** The lightest any of their faces can be drawn at: a face with one weight has no lighter. */
+  fontWeightMin: number;
+  /** Whether a weight is drawn as a stroke round the letters, its face having none so heavy. */
+  fontWeightThickened: boolean;
+  /** The space after each letter, in em. */
+  letterSpacing: number | null;
+  /** How wide the letters are drawn: 1 as the face has them. */
+  squeeze: number | null;
   textAlign: TextAlign | null;
   verticalAlign: VerticalAlign | null;
+  /** How far the one element selected is turned, in degrees; `null` for more, and for what does not turn. */
+  angle: number | null;
   /** A free text is selected: auto-resize means something, and "Wrap text in a container" is offered. */
   hasFreeText: boolean;
   /** Whether the free texts size themselves to their text. */
@@ -1122,8 +1160,14 @@ export const EMPTY_SELECTION_STYLE: SelectionStyle = {
   isPolygon: null,
   fontSize: 20,
   fontFamily: 5,
+  fontWeight: 400,
+  fontWeightMin: 400,
+  fontWeightThickened: false,
+  letterSpacing: 0,
+  squeeze: 1,
   textAlign: "left",
   verticalAlign: "middle",
+  angle: null,
   hasFreeText: false,
   autoResize: null,
   hasLabel: false,

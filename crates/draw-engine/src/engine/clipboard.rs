@@ -841,12 +841,15 @@ impl DrawEngine {
         if scope.elements.is_empty() {
             return None;
         }
-        Some(crate::scene_to_svg(
-            &scope.elements,
-            &scope.frame,
-            options,
-            &self.theme,
-        ))
+        Some(self.with_measure(|measure| {
+            crate::export::scene_to_svg_measured(
+                &scope.elements,
+                &scope.frame,
+                options,
+                &self.theme,
+                measure,
+            )
+        }))
     }
 
     /// What an export is **of**: the box and the elements, for the current selection.

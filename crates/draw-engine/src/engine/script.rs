@@ -111,12 +111,12 @@ impl DrawEngine {
         );
         // A caption is sized by its scene, not by the size the last text was typed at.
         text.font_size = Some(CAPTION_FONT_SIZE);
-        let font = layout::font_of(&text);
+        let set = layout::setting_of(&text);
         let line_height = crate::scene::resolved_line_height(&text);
         let width = frame.width * CAPTION_WIDTH;
         let (drawn, height) = self.with_measure(|measure| {
-            let drawn = measure.wrap(note, width, font);
-            let (_, height) = measure.size(&drawn, font, line_height);
+            let drawn = measure.wrap(note, width, set);
+            let (_, height) = measure.size(&drawn, set, line_height);
             (drawn, height)
         });
         text.text = Some(drawn);

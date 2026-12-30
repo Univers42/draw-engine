@@ -421,6 +421,78 @@ impl DrawEngine {
         gave_back
     }
 
+    /// Shows how the selected texts' letters would be drawn, uncommitted — a slider of the
+    /// weight, spacing and width rows in motion. As [`Self::preview_font_family`]: each
+    /// value gives the last one back first, so none is laid out from another, and too many
+    /// texts are not previewed. Says whether anything changed on the board.
+    pub(super) fn preview_lettering(&mut self, lettering: crate::scene::Lettering) -> bool {
+        let gave_back = self.give_back_style_preview();
+        let texts = self.selected_texts();
+        let chars: usize = texts
+            .iter()
+            .map(|text| crate::scene::source_text(text).chars().count())
+            .sum();
+        if texts.len() > PREVIEW_MAX_TEXTS || chars > PREVIEW_MAX_CHARS {
+            return gave_back;
+        }
+        for prev in texts {
+            let mut next = prev.clone();
+            lettering.write(&mut next);
+            let mut laid = self.laid_out(&next);
+            if let Some(at) = crate::text::layout::font_resize_anchor(&prev, &laid.text) {
+                laid.text.x = at.x;
+                laid.text.y = at.y;
+            }
+            if let Some(container) = laid.container {
+                self.put_previewed(container);
+            }
+            if laid.text != prev {
+                self.put_previewed(laid.text);
+            }
+        }
+        gave_back || !self.style_preview.is_empty()
+    }
+
+    /// The one element selected, when it is one that turns: not a frame, which the oracle
+    /// never turns (`transformHandles.ts@1118751f:306-311`), not an elbow arrow, which is
+    /// routed (`:282-288`), not a label, which is as its shape is, and nothing a style may
+    /// not change ([`Self::restylable`]).
+    pub(super) fn turnable(&self) -> Option<&DrawElement> {
+        let selection = self.panel_selection();
+        let [element] = selection.as_slice() else {
+            return None;
+        };
+        let turns = element.kind != DrawElementType::Frame
+            && !crate::scene::elbow::is_elbow(element)
+            && element.container_id.is_none()
+            && self.restylable(element, &OnceCell::new());
+        turns.then_some(*element)
+    }
+
+    /// Turns the one element selected to `degrees`, clockwise from upright, about its
+    /// middle: the handle above its box, by number ([`Self::turn_to`]). Its label turns
+    /// with it, the arrows bound to it follow, and it is one step — the oracle's typed
+    /// angle (`handleDegreeChange`, `Stats/Angle.tsx@1118751f:31-57`). An angle that is not
+    /// a number, or the one it has, changes nothing.
+    pub fn set_selection_angle(&mut self, degrees: f64) {
+        if !degrees.is_finite() {
+            return;
+        }
+        let angle = (degrees % 360.0).to_radians();
+        let Some(id) = self
+            .turnable()
+            .filter(|element| element.angle != angle)
+            .map(|element| element.id.clone())
+        else {
+            return;
+        };
+        self.turn_to(&id, angle);
+        // What a hand's turn settles on its release: which frame holds it now.
+        self.refresh_frame_membership();
+        self.commit_style();
+        self.touch_style();
+    }
+
     /// Puts what a font preview changed, remembering what it found when that was already
     /// a change of ours — the text being typed and its shape — to give it back as found.
     fn put_previewed(&mut self, element: DrawElement) {

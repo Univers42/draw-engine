@@ -50,6 +50,16 @@ pub fn render_bounds(element: &DrawElement) -> WorldBounds {
         pad += MAX_ARROWHEAD_REACH * unit;
     }
 
+    // A thickened letter's stroke is half outside it, and letters set closer than their
+    // own widths end past the box their advances add up to.
+    if element.kind == DrawElementType::Text {
+        let em = crate::text::layout::thickening_of(element) / 2.0
+            + (-crate::scene::resolved_letter_spacing(element)).max(0.0);
+        pad += em
+            * crate::text::layout::font_size_of(element)
+            * crate::scene::resolved_squeeze(element).max(1.0);
+    }
+
     let (min_x, min_y, max_x, max_y) = if element.angle == 0.0 {
         (rect.x, rect.y, rect.x + rect.width, rect.y + rect.height)
     } else {

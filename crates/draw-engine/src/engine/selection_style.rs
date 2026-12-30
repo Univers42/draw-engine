@@ -19,9 +19,10 @@ use super::DrawEngine;
 use crate::render::default_arrowhead;
 use crate::scene::figure::{self, FigureKind};
 use crate::scene::{
-    apply_style_patch, is_auto_resize, is_transparent, resolved_font_family, resolved_text_align,
-    resolved_vertical_align, Arrowhead, DrawElement, DrawElementStyle, DrawElementStylePatch,
-    DrawElementType, FillStyle, StrokeStyle, TextAlign, VerticalAlign,
+    apply_style_patch, is_auto_resize, is_transparent, resolved_font_family, resolved_font_weight,
+    resolved_letter_spacing, resolved_squeeze, resolved_text_align, resolved_vertical_align,
+    Arrowhead, DrawElement, DrawElementStyle, DrawElementStylePatch, DrawElementType, FillStyle,
+    StrokeStyle, TextAlign, VerticalAlign,
 };
 
 /// Excalidraw's `reduceToCommonValue`: the one value everything shares, or nothing.
@@ -167,8 +168,23 @@ pub struct SelectionStyle {
     pub font_size: Option<f64>,
     /// The family the texts share — 0 for the system stack a text with none is drawn in.
     pub font_family: Option<u8>,
+    /// How heavy the texts are drawn, by the hundred: their own weight, or their face's.
+    pub font_weight: Option<u16>,
+    /// The lightest any of their faces can be drawn at: where the weight row's slider
+    /// starts. A face with one weight cannot be drawn lighter than it.
+    pub font_weight_min: u16,
+    /// Whether a weight is drawn as a stroke round the letters, its face having none so
+    /// heavy.
+    pub font_weight_thickened: bool,
+    /// The space after each letter, in em.
+    pub letter_spacing: Option<f64>,
+    /// How wide the letters are drawn: 1 as the face has them.
+    pub squeeze: Option<f64>,
     pub text_align: Option<TextAlign>,
     pub vertical_align: Option<VerticalAlign>,
+    /// How far the one element selected is turned, in degrees to a hundredth. `None` for
+    /// more than one, and for one that cannot be turned ([`DrawEngine::set_selection_angle`]).
+    pub angle: Option<f64>,
     /// A free text is selected: the auto-resize row means something, and "Wrap text in
     /// a container" is offered (`actionWrapTextInContainer`'s predicate,
     /// `actions/actionBoundText.tsx@1118751f:262-268`).
@@ -395,6 +411,11 @@ impl DrawEngine {
         let mut is_polygon = Common::Empty;
         let mut font_size = Common::Empty;
         let mut font_family = Common::Empty;
+        let mut font_weight = Common::Empty;
+        let mut font_weight_min = None::<u16>;
+        let mut font_weight_thickened = false;
+        let mut letter_spacing = Common::Empty;
+        let mut squeeze = Common::Empty;
         let mut text_align = Common::Empty;
         let mut vertical_align = Common::Empty;
         let mut has_free_text = false;
@@ -480,7 +501,15 @@ impl DrawEngine {
                 } else {
                     super::DEFAULT_FONT_SIZE / text_size_scale
                 });
-                font_family.add(resolved_font_family(text).unwrap_or(crate::text::FontKey::LEGACY));
+                let family = resolved_font_family(text);
+                font_family.add(family.unwrap_or(crate::text::FontKey::LEGACY));
+                font_weight.add(resolved_font_weight(text));
+                let lightest = crate::text::font::own_and_lightest(family).1;
+                font_weight_min =
+                    Some(font_weight_min.map_or(lightest, |least| least.min(lightest)));
+                font_weight_thickened |= crate::text::layout::thickening_of(text) > 0.0;
+                letter_spacing.add(resolved_letter_spacing(text));
+                squeeze.add(resolved_squeeze(text));
                 if text.container_id.is_some() {
                     has_label = true;
                     label_wrap.add(text.wrap != Some(false));
@@ -529,8 +558,14 @@ impl DrawEngine {
             is_polygon: is_polygon.get(),
             font_size: font_size.get(),
             font_family: font_family.get(),
+            font_weight: font_weight.get(),
+            font_weight_min: font_weight_min.unwrap_or(*crate::text::font::FONT_WEIGHTS.start()),
+            font_weight_thickened,
+            letter_spacing: letter_spacing.get(),
+            squeeze: squeeze.get(),
             text_align: text_align.get(),
             vertical_align: vertical_align.get().flatten(),
+            angle: self.turnable().map(|element| degrees_shown(element.angle)),
             has_free_text,
             auto_resize: auto_resize.get(),
             has_label,
@@ -563,6 +598,13 @@ impl DrawEngine {
         } else {
             ColorDomain::Regular
         };
+        // As the next text will have them: its face decides what a weight comes to.
+        let mut text = crate::scene::create_element_default(
+            DrawElementType::Text,
+            crate::scene::Geometry::default(),
+        );
+        text.font_family = Some(self.next_font_family);
+        self.next_lettering.write(&mut text);
         SelectionStyle {
             count: 0,
             kinds: Vec::new(),
@@ -590,8 +632,14 @@ impl DrawEngine {
             is_polygon: None,
             font_size: Some(self.next_font_size),
             font_family: Some(self.next_font_family),
+            font_weight: Some(resolved_font_weight(&text)),
+            font_weight_min: crate::text::font::own_and_lightest(text.font_family).1,
+            font_weight_thickened: crate::text::layout::thickening_of(&text) > 0.0,
+            letter_spacing: Some(resolved_letter_spacing(&text)),
+            squeeze: Some(resolved_squeeze(&text)),
             text_align: Some(self.next_text_align.unwrap_or(TextAlign::Left)),
             vertical_align: Some(self.next_vertical_align.unwrap_or(VerticalAlign::Middle)),
+            angle: None,
             has_free_text: false,
             auto_resize: None,
             has_label: false,
@@ -864,6 +912,12 @@ impl DrawEngine {
         if let Some(align) = patch.text_align {
             self.next_text_align = Some(align);
         }
+        if let Some(lettering) = patch.lettering() {
+            self.next_lettering = self.next_lettering.then(lettering);
+            // Laid out from what was there before the slider was first moved: a shape grown
+            // to hold a value passed through does not stay grown.
+            self.give_back_style_preview();
+        }
         // The Shapes tool's own queued kind follows the pick too, exactly as
         // `set_arrow_type` moves `next_arrow_type` — see `set_next_figure`.
         if let Some(kind) = patch.figure_kind {
@@ -874,8 +928,10 @@ impl DrawEngine {
         // Resolved against the state the pick lands on, before it changes anything.
         let (stroke, background) = (self.color_domain(false), self.color_domain(true));
         let targets = self.style_targets(&patch);
-        let has_font =
-            patch.font_size.is_some() || patch.font_family.is_some() || patch.text_align.is_some();
+        let has_font = patch.font_size.is_some()
+            || patch.font_family.is_some()
+            || patch.text_align.is_some()
+            || patch.lettering().is_some();
         if targets.is_empty() && !has_font {
             let rest = self.write_next_colors(patch, stroke, background);
             self.set_next_style(rest);
@@ -922,7 +978,7 @@ impl DrawEngine {
     }
 
     /// The font half of [`Self::apply_style`]: writes whichever of `patch`'s
-    /// `font_family`/`font_size`/`text_align` are present into the selected texts and the
+    /// `font_family`/`font_size`/`text_align` and lettering are present into the selected texts and the
     /// labels of selected shapes, laid out again the way `set_font_size`, `set_font_family`
     /// and `set_text_align` do (`style.rs`) — reusing that same relayout write rather than
     /// a second one. No-op, and no relayout at all, when the patch carries none of them.
@@ -932,11 +988,18 @@ impl DrawEngine {
             crate::text::font::family(family).map(|font| (family, font.line_height))
         });
         let text_align = patch.text_align;
-        if clamped_size.is_none() && resolved_family.is_none() && text_align.is_none() {
+        let lettering = patch.lettering();
+        if clamped_size.is_none()
+            && resolved_family.is_none()
+            && text_align.is_none()
+            && lettering.is_none()
+        {
             return;
         }
         let sticky = self.sticky_labels();
-        let anchor_font_resize = clamped_size.is_some();
+        // A width that changes with the letters keeps the edge the text is aligned to, as
+        // one that changes with their size does.
+        let anchor_font_resize = clamped_size.is_some() || lettering.is_some();
         self.write_relayout_selected_texts(
             |text| {
                 if let Some(size) = clamped_size {
@@ -951,6 +1014,10 @@ impl DrawEngine {
                 if let Some((family, line_height)) = resolved_family {
                     text.font_family = Some(family);
                     text.line_height = Some(line_height);
+                }
+                // After the family: what a weight comes to is its face's to say.
+                if let Some(lettering) = lettering {
+                    lettering.write(text);
                 }
                 if let Some(align) = text_align {
                     text.text_align = Some(align);
@@ -970,7 +1037,9 @@ impl DrawEngine {
         let touches_figure_geometry = patch.figure_kind.is_some()
             || patch.figure_sides.is_some()
             || patch.figure_ratio.is_some();
-        let mut changed = false;
+        let mut changed = patch
+            .lettering()
+            .is_some_and(|lettering| self.preview_lettering(lettering));
         let mut figure_ids: Vec<String> = Vec::new();
         for (element, mut patch) in self.style_targets(&patch) {
             // Scale stroke_width and font_size by the element's sizeScale.
@@ -1189,6 +1258,11 @@ impl DrawEngine {
                     crate::text::font::family(crate::text::font::DEFAULT_FONT_FAMILY)
                         .map(|family| family.line_height)
                 };
+                // Ours: the oracle has none of the three. A shape has none to give, and
+                // the text is then as its face has it.
+                element.font_weight = from.font_weight.filter(|_| from_text);
+                element.letter_spacing = from.letter_spacing.filter(|_| from_text);
+                element.squeeze = from.squeeze.filter(|_| from_text);
             } else {
                 element.roundness = from.roundness.filter(|_| takes_roundness(element.kind));
             }
@@ -1243,6 +1317,19 @@ impl DrawEngine {
             }
         }
         counts
+    }
+}
+
+/// An angle as the panel shows it: degrees, to a hundredth — the oracle's
+/// `Math.round((radiansToDegrees(element.angle) % 360) * 100) / 100`
+/// (`Stats/Angle.tsx@1118751f:92`).
+fn degrees_shown(angle: f64) -> f64 {
+    let degrees = crate::text::layout::js_round(angle.to_degrees() % 360.0 * 100.0) / 100.0;
+    // A hair under nothing rounds to `-0`, which a field writes as it is.
+    if degrees == 0.0 {
+        0.0
+    } else {
+        degrees
     }
 }
 

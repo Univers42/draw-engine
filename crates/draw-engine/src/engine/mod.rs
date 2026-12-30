@@ -151,6 +151,9 @@ pub struct DrawEngine {
     /// The family the next text is written in — Excalifont unless another was chosen
     /// with nothing selected.
     next_font_family: u8,
+    /// The weight, the letter spacing and the letter width of the next text, as they were
+    /// last picked; each unsaid until one is.
+    next_lettering: crate::scene::Lettering,
     /// The alignments the next text will be created with, when one was chosen with
     /// nothing selected. `None` means nothing was chosen, so the new element is left
     /// unset too and keeps resolving through its role — picking an alignment must not be
@@ -456,6 +459,7 @@ impl DrawEngine {
             next_sticky_background: crate::scene::sticky::DEFAULT_STICKY_NOTE_BG.to_owned(),
             next_font_size: DEFAULT_FONT_SIZE,
             next_font_family: crate::text::font::DEFAULT_FONT_FAMILY,
+            next_lettering: crate::scene::Lettering::default(),
             next_text_align: None,
             next_vertical_align: None,
             next_start_arrowhead: None,

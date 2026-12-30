@@ -328,6 +328,14 @@ impl WasmEngine {
             .unwrap_or_else(|_| "null".into())
     }
 
+    /// Turns the one element selected to `degrees`, clockwise from upright
+    /// (`DrawEngine::set_selection_angle`).
+    #[wasm_bindgen(js_name = setSelectionAngle)]
+    pub fn set_selection_angle(&self, degrees: f64) {
+        self.cell.borrow_mut().engine.set_selection_angle(degrees);
+        self.flush();
+    }
+
     /// Moves whenever `selectionStyleJson` may have.
     #[wasm_bindgen(js_name = styleRevision)]
     pub fn style_revision(&self) -> u32 {

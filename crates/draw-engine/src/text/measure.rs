@@ -11,6 +11,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use super::wrap::{self, WrappedLine};
 
@@ -27,14 +28,26 @@ pub trait TextMetrics {
     }
 }
 
-/// Which font a width belongs to: a family id and a size.
+/// Which font a width belongs to: a family id, a size, the weight the face is asked for
+/// and the space between its letters.
 ///
 /// Family ids are Excalidraw's (`FONT_FAMILY`, 1 Virgil … 9 Liberation Sans), with
 /// [`FontKey::LEGACY`] for the system stack text has been drawn with until now.
+///
+/// A text's is made in one place, [`super::layout::font_of`], and taken to another size
+/// with [`FontKey::at_size`]: built again from a family and a size, it would lose the
+/// weight and the spacing, and the box would be measured in another font than the one
+/// drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FontKey {
     family: u8,
+    /// The weight asked of a face that has several; 0 is the face's own, asked for by
+    /// saying nothing. What a face has not got is not here: it is drawn as a stroke and
+    /// changes no width ([`super::font::weight_plan`]).
+    weight: u16,
     size_bits: u64,
+    /// The space after each letter, in em.
+    spacing_bits: u64,
 }
 
 impl FontKey {
@@ -44,7 +57,35 @@ impl FontKey {
     pub fn new(family: u8, size: f64) -> Self {
         Self {
             family,
+            weight: 0,
             size_bits: size.to_bits(),
+            spacing_bits: 0.0_f64.to_bits(),
+        }
+    }
+
+    /// The same font at another size: its weight and its spacing with it.
+    pub fn at_size(self, size: f64) -> Self {
+        Self {
+            size_bits: size.to_bits(),
+            ..self
+        }
+    }
+
+    /// The same font asked for at `weight`; `None` is the face's own.
+    pub fn at_weight(self, weight: Option<u16>) -> Self {
+        Self {
+            weight: weight.unwrap_or(0),
+            ..self
+        }
+    }
+
+    /// The same font with `em` of its size after each letter.
+    pub fn spaced(self, em: f64) -> Self {
+        // `-0.0` is no spacing too, and has bits of its own.
+        let em = if em == 0.0 { 0.0 } else { em };
+        Self {
+            spacing_bits: em.to_bits(),
+            ..self
         }
     }
 
@@ -59,6 +100,79 @@ impl FontKey {
 
     pub fn size(self) -> f64 {
         f64::from_bits(self.size_bits)
+    }
+
+    /// The weight asked of the face, `None` for its own.
+    pub fn weight(self) -> Option<u16> {
+        (self.weight != 0).then_some(self.weight)
+    }
+
+    /// The space after each letter, in em.
+    pub fn spacing(self) -> f64 {
+        f64::from_bits(self.spacing_bits)
+    }
+}
+
+/// The advance of `line` in `font`, from the one its face gives it: `raw`, and one gap
+/// after each letter ([`wrap::letters`]). `raw` itself, untouched, with no spacing.
+///
+/// Every width a layout reads goes through here, so the wrap, the box and where each
+/// letter is painted are one number.
+pub fn styled_width(raw: f64, line: &str, font: FontKey) -> f64 {
+    let gap = font.spacing() * font.size();
+    if gap == 0.0 {
+        return raw;
+    }
+    let letters = wrap::letters(line).map_or(0, |letters| letters.len());
+    raw + letters as f64 * gap
+}
+
+/// A line with space between its letters, as it is painted: each letter by itself, where
+/// it stands.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpacedLine {
+    /// Each letter's bytes in the line, and where it starts from the line's own start.
+    pub letters: Vec<(usize, usize, f64)>,
+    /// How wide the whole line is, the gap after its last letter with it.
+    pub width: f64,
+}
+
+impl SpacedLine {
+    /// Each letter stands after what comes before it, **measured whole**, so a pair the
+    /// face kerns is still kerned, and after that many gaps. A line in a joined script is
+    /// one piece and takes no gap, as CSS has it.
+    ///
+    /// ponytail: a ligature is measured as one and drawn as its letters, so the letter
+    /// after it may stand a hair off; no face this engine ships has one in Latin that
+    /// changes the width by more.
+    fn measured(line: &str, font: FontKey, line_width: &dyn Fn(&str) -> f64) -> Self {
+        let width = styled_width(line_width(line), line, font);
+        let gap = font.spacing() * font.size();
+        let letters = match wrap::letters(line) {
+            Some(spans) => spans
+                .into_iter()
+                .enumerate()
+                .map(|(index, (start, end))| {
+                    let before = if start == 0 {
+                        0.0
+                    } else {
+                        line_width(&line[..start])
+                    };
+                    (start, end, before + index as f64 * gap)
+                })
+                .collect(),
+            None => vec![(0, line.len(), 0.0)],
+        };
+        Self { letters, width }
+    }
+
+    /// The width of the first letters of the line, up to byte `end`: where the next one
+    /// stands.
+    pub fn width_to(&self, end: usize) -> f64 {
+        self.letters
+            .iter()
+            .find(|(start, _, _)| *start >= end)
+            .map_or(self.width, |(_, _, x)| *x)
     }
 }
 
@@ -78,6 +192,9 @@ pub const MEMO_BYTES: usize = 1 << 20;
 
 type Memo = HashMap<(FontKey, u64), HashMap<String, Vec<WrappedLine>>>;
 
+/// The spaced lines worked out so far, by font and then by what they say.
+type Spaced = HashMap<FontKey, HashMap<Box<str>, Rc<SpacedLine>>>;
+
 /// Char widths, wrapped hard lines and the widths of laid-out lines, for ONE measurer: a
 /// cache outlives no change of the function it caches — [`clear`](Self::clear) it when
 /// that changes, or when a font finishes loading and the same string starts measuring
@@ -95,6 +212,11 @@ pub struct MeasureCache {
     widths: RefCell<HashMap<FontKey, HashMap<Box<str>, f64>>>,
     widths_len: Cell<usize>,
     widths_bytes: Cell<usize>,
+    /// Where the letters of a spaced line stand ([`SpacedLine`]), for the painter: worked
+    /// out the first time the line is drawn, so a frame measures nothing. Bounded by
+    /// [`MEMO_BYTES`] of letters, and cleared wholesale when full.
+    spaced: RefCell<Spaced>,
+    spaced_bytes: Cell<usize>,
 }
 
 impl MeasureCache {
@@ -110,6 +232,39 @@ impl MeasureCache {
         self.widths.borrow_mut().clear();
         self.widths_len.set(0);
         self.widths_bytes.set(0);
+        self.spaced.borrow_mut().clear();
+        self.spaced_bytes.set(0);
+    }
+
+    /// Where the letters of `line` stand in `font`, once and then remembered.
+    /// `line_width` is the face's own width of a run, with no spacing in it.
+    pub fn spaced_line(
+        &self,
+        font: FontKey,
+        line: &str,
+        line_width: &dyn Fn(&str) -> f64,
+    ) -> Rc<SpacedLine> {
+        let hit = self
+            .spaced
+            .borrow()
+            .get(&font)
+            .and_then(|lines| lines.get(line).cloned());
+        if let Some(found) = hit {
+            return found;
+        }
+        let made = Rc::new(SpacedLine::measured(line, font, line_width));
+        let bytes = line.len() + made.letters.len() * std::mem::size_of::<(usize, usize, f64)>();
+        let mut spaced = self.spaced.borrow_mut();
+        if self.spaced_bytes.get() + bytes > MEMO_BYTES {
+            spaced.clear();
+            self.spaced_bytes.set(0);
+        }
+        spaced
+            .entry(font)
+            .or_default()
+            .insert(Box::from(line), made.clone());
+        self.spaced_bytes.set(self.spaced_bytes.get() + bytes);
+        made
     }
 
     /// The width of one laid-out line (never holding `\n`) in `font`, measured whole —

@@ -872,6 +872,15 @@ export class DrawEngine {
     this.inner.setTextBoxWidth(id, width);
   }
 
+  /**
+   * Turns the one element selected to `degrees`, clockwise from upright, about its middle:
+   * the handle above its box, by number. Its label turns with it and the arrows bound to
+   * it follow, as one step. Nothing for a selection `selectionStyle().angle` is `null` for.
+   */
+  setSelectionAngle(degrees: number): void {
+    this.inner.setSelectionAngle(degrees);
+  }
+
   setTextAlign(align: TextAlign): void {
     this.inner.setTextAlign(align);
   }

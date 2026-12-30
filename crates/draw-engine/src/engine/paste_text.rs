@@ -101,15 +101,15 @@ impl DrawEngine {
             },
             size_scale,
         );
-        let font = layout::font_of(&element);
+        let set = layout::setting_of(&element);
         let line_height = crate::scene::resolved_line_height(&element);
         let (drawn, width, height, unwrapped) = self.with_measure(|measure| {
-            let (width, height) = measure.size(source, font, line_height);
+            let (width, height) = measure.size(source, set, line_height);
             if width <= max_width {
                 return (source.to_owned(), width, height, true);
             }
-            let drawn = measure.wrap(source, max_width, font);
-            let (width, height) = measure.size(&drawn, font, line_height);
+            let drawn = measure.wrap(source, max_width, set);
+            let (width, height) = measure.size(&drawn, set, line_height);
             (drawn, width, height, false)
         });
         element.text = Some(drawn);
