@@ -231,11 +231,11 @@ impl DrawEngine {
         if texts.is_empty() {
             return;
         }
-        let style = self.get_next_style();
         let mut containers = Vec::with_capacity(texts.len());
         for text in texts {
             // A text made at depth gets the box it would get at 100%, at its own scale.
             let scale = layout::unit_of(&text);
+            let counted = self.counted(&text);
             let pad = layout::BOUND_TEXT_PADDING * scale;
             let mut container = create_element(
                 DrawElementType::Rectangle,
@@ -257,13 +257,13 @@ impl DrawEngine {
                         scale,
                     ),
                 },
-                style.clone(),
+                self.next_style_made(counted),
                 self.now_ms,
             );
             container.opacity = 100.0;
             container.angle = text.angle;
             container.size_scale = text.size_scale;
-            container.stroke_width *= scale;
+            container.stroke_width *= counted.scale;
             container.group_ids.clone_from(&text.group_ids);
             container.frame_id.clone_from(&text.frame_id);
             container.bound_text_id = Some(text.id.clone());

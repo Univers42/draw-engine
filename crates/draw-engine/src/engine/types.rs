@@ -78,6 +78,32 @@ pub enum Notice {
     /// The click would have recoloured a shape, or paint, that someone else in the room
     /// holds. Nothing was painted. A fresh design, 2026-12-30.
     FillHeld,
+    /// A real pen drew for the first time, and the Pressure row, which she had not set,
+    /// went from Constant to Variable by itself. Said because the lines now look different.
+    /// The oracle does the same and says nothing (`App.tsx@1118751f:8668-8676`).
+    PenFollowsPressure,
+}
+
+/// What is touching the board: the platform's `PointerEvent.pointerType`. A freehand
+/// stroke is smoothed by it, and the first real pen sets the Pressure row
+/// (`pointer.rs` › `begin_freedraw`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PointerKind {
+    /// And anything the platform does not name.
+    #[default]
+    Mouse,
+    Pen,
+    Touch,
+}
+
+impl PointerKind {
+    pub fn parse(kind: &str) -> Self {
+        match kind {
+            "pen" => PointerKind::Pen,
+            "touch" => PointerKind::Touch,
+            _ => PointerKind::Mouse,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -394,16 +420,21 @@ pub fn merge_style_patch(
             .clone()
             .or_else(|| base.background_color.clone()),
         fill_style: patch.fill_style.or(base.fill_style),
+        // The next width's number and whether it was picked are the engine's own
+        // (`take_next_width`); what is merged is the number.
         stroke_width: patch.stroke_width.or(base.stroke_width),
+        stroke_width_key: None,
         stroke_style: patch.stroke_style.or(base.stroke_style),
         roughness: patch.roughness.or(base.roughness),
         opacity: patch.opacity.or(base.opacity),
+        variability: patch.variability.or(base.variability),
         roundness: patch.roundness.or(base.roundness),
         // Never carried in `next_style`: the next text's font lives in the engine's own
         // `next_font_size`/`next_font_family`/`next_text_align`/`next_lettering`, which
         // `apply_style` writes directly — see `engine/selection_style.rs`.
         font_family: None,
         font_size: None,
+        font_size_key: None,
         text_align: None,
         font_weight: None,
         letter_spacing: None,

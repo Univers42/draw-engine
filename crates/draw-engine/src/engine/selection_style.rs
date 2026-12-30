@@ -16,6 +16,8 @@ use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 
 use super::DrawEngine;
+use crate::camera::Point;
+use crate::freehand::Variability;
 use crate::render::default_arrowhead;
 use crate::scene::figure::{self, FigureKind};
 use crate::scene::{
@@ -152,7 +154,21 @@ pub struct SelectionStyle {
     pub stroke_color: Option<String>,
     pub background_color: Option<String>,
     pub fill_style: Option<FillStyle>,
+    /// The number she typed or picked, never the stored width: that is this many times the
+    /// element's own scale (`size_scale`).
     pub stroke_width: Option<f64>,
+    /// What that number counts. `None` when the selection disagrees.
+    pub width_unit: Option<WidthUnit>,
+    /// The number on the board of the name this width goes by, whichever place it is in:
+    /// what S, M and L are compared with. 6 in a scene and 2 on the board are both M.
+    pub stroke_width_key: Option<f64>,
+    /// The Pressure row: whether the selected freehand strokes are one width or vary with
+    /// the hand, or whether the next one will be. `None` when they disagree, and with no
+    /// stroke among them.
+    pub variability: Option<Variability>,
+    /// How much the next stroke is smoothed, 0 to 1 ([`DrawEngine::pen_smoothing`]). Says
+    /// nothing of a stroke already drawn.
+    pub smoothing: f64,
     pub stroke_style: Option<StrokeStyle>,
     pub roughness: Option<f64>,
     pub opacity: Option<f64>,
@@ -166,6 +182,10 @@ pub struct SelectionStyle {
     /// alone, the same way `arrow_type` reads off arrows alone.
     pub is_polygon: Option<bool>,
     pub font_size: Option<f64>,
+    /// What that number counts, as `width_unit` says of a width.
+    pub font_size_unit: Option<WidthUnit>,
+    /// And its name's number on the board, as `stroke_width_key` is a width's.
+    pub font_size_key: Option<f64>,
     /// The family the texts share — 0 for the system stack a text with none is drawn in.
     pub font_family: Option<u8>,
     /// How heavy the texts are drawn, by the hundred: their own weight, or their face's.
@@ -222,6 +242,100 @@ pub struct SelectionStyle {
     pub stroke_domain: ColorDomain,
     /// As `stroke_domain`, for a background pick.
     pub background_domain: ColorDomain,
+}
+
+/// What the number of the Width row counts, and the Font size row's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WidthUnit {
+    /// Pixels of the video: the thing is in a scene.
+    Video,
+    /// Pixels of the screen, at the zoom it was made at: dynamic size.
+    Screen,
+    /// Units of the board, whatever the zoom: dynamic size off.
+    Board,
+}
+
+impl WidthUnit {
+    /// How many times its number on the board a name stands for here.
+    pub(crate) fn key(self) -> f64 {
+        match self {
+            WidthUnit::Video => crate::scene::SCENE_KEY,
+            WidthUnit::Screen | WidthUnit::Board => 1.0,
+        }
+    }
+}
+
+/// How the numbers of an element's width and text size are counted: in what, and how many
+/// world units one of them is. For an element being made, with the scale it is stored with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Counted {
+    pub unit: WidthUnit,
+    pub scale: f64,
+    pub size_scale: Option<f64>,
+}
+
+impl Counted {
+    /// In a scene made as large as its picture: a unit a pixel.
+    pub const PICTURE: Counted = Counted {
+        unit: WidthUnit::Video,
+        scale: 1.0,
+        size_scale: None,
+    };
+
+    /// The number a stored length is.
+    fn number(self, stored: f64) -> f64 {
+        typed_width(stored, self.scale)
+    }
+
+    /// The number on the board of the name a number goes by here.
+    fn key_of(self, number: f64) -> f64 {
+        typed_width(number, self.unit.key())
+    }
+
+    /// How many world units a name's number on the board comes to here.
+    fn key_scale(self) -> f64 {
+        self.scale * self.unit.key()
+    }
+}
+
+/// The widths the Width row takes. They are of the number she types, before it is
+/// multiplied by a scale: nothing holds the stored width, which at 1% is a hundred times
+/// what was typed (`packages/contract/src/element.ts` › `length`).
+const STROKE_WIDTHS: std::ops::RangeInclusive<f64> = 0.1..=100.0;
+
+fn within_widths(width: f64) -> Option<f64> {
+    width
+        .is_finite()
+        .then(|| width.clamp(*STROKE_WIDTHS.start(), *STROKE_WIDTHS.end()))
+}
+
+/// The width `patch` asks for where things are counted in `unit`: its number, or what the
+/// name it picked is there. Brought into [`STROKE_WIDTHS`]; `None` for one that is no number.
+fn width_in(patch: &DrawElementStylePatch, unit: WidthUnit) -> Option<f64> {
+    let picked = patch.stroke_width_key.map(|key| key * unit.key());
+    picked.or(patch.stroke_width).and_then(within_widths)
+}
+
+/// The same for the text size it asks for, brought into what a text may store.
+fn font_size_in(patch: &DrawElementStylePatch, unit: WidthUnit) -> Option<f64> {
+    let picked = patch.font_size_key.map(|key| key * unit.key());
+    picked
+        .or(patch.font_size)
+        .and_then(super::style::storable_font_size)
+}
+
+/// The number typed for an element whose stored width is `stored`, made at `scale`. To a
+/// millionth: multiplied and divided again, 2.4 is 2.4000000000000004, and two strokes of
+/// one typed width would read as different.
+fn typed_width(stored: f64, scale: f64) -> f64 {
+    let typed = stored / scale;
+    let rounded = (typed * 1e6).round() / 1e6;
+    if rounded == 0.0 {
+        typed
+    } else {
+        rounded
+    }
 }
 
 /// A colour pick's domain (`ColorTargetKind`, `actions/colorTargets.ts@1118751f:33-37`):
@@ -342,8 +456,118 @@ impl DrawEngine {
     }
 
     /// Changes whenever [`Self::selection_style`] may have. See the module comment.
+    ///
+    /// The counter, and with nothing made yet whether the middle of the view is in a scene:
+    /// that is what the Width row's words then go by ([`Self::drawing_scene`]), and a pan
+    /// changes it without writing anything.
     pub fn style_revision(&self) -> u32 {
-        self.style_revision
+        const IN_A_SCENE: u32 = 1 << 31;
+        let in_view = self.selected_ids.is_empty()
+            && self.drawing_where_she_looks()
+            && self.drawing_scene().is_some();
+        if in_view {
+            self.style_revision ^ IN_A_SCENE
+        } else {
+            self.style_revision
+        }
+    }
+
+    /// What the width and the text size of the next thing made count.
+    pub(super) fn next_unit(&self) -> WidthUnit {
+        if self.drawing_scene().is_some() {
+            WidthUnit::Video
+        } else {
+            self.board_unit(1.0)
+        }
+    }
+
+    /// What a number counts for a thing in no scene, made at `scale`.
+    fn board_unit(&self, scale: f64) -> WidthUnit {
+        if scale != 1.0 || self.dynamic_size {
+            WidthUnit::Screen
+        } else {
+            WidthUnit::Board
+        }
+    }
+
+    /// How the numbers of `element` are counted: in pixels of the video for whatever is in a
+    /// scene, by the scene's own scale and not the one it was made at. So a stroke drawn
+    /// there before scenes had one, or dragged in from the board, says how wide it is in the
+    /// film, and typing that number on a new one matches it. A label is counted as its shape.
+    pub(crate) fn counted(&self, element: &DrawElement) -> Counted {
+        let holder = self.container_of(element).unwrap_or(element);
+        let scene = match &holder.frame_id {
+            Some(id) => self.scene.get(id).filter(|frame| !frame.is_deleted),
+            // A text still being typed is judged into its scene when it is done.
+            None if self.editing_text_id() == Some(holder.id.as_str()) => self.scene_at(Point {
+                x: holder.x,
+                y: holder.y,
+            }),
+            None => None,
+        };
+        let size_scale = element.size_scale;
+        match scene.and_then(crate::scene::scene_pixel) {
+            Some(scale) => Counted {
+                unit: WidthUnit::Video,
+                scale,
+                size_scale,
+            },
+            None => Counted {
+                unit: self.board_unit(element.unit()),
+                scale: element.unit(),
+                size_scale,
+            },
+        }
+    }
+
+    /// The width of the next thing made, where it is counted in `unit`.
+    fn next_width_in(&self, unit: WidthUnit) -> f64 {
+        let width = self.get_next_style().stroke_width;
+        if self.next_width_is_key {
+            within_widths(width * unit.key()).unwrap_or(width)
+        } else {
+            width
+        }
+    }
+
+    /// The size of the next text, where it is counted in `unit`.
+    pub(super) fn next_font_size_in(&self, unit: WidthUnit) -> f64 {
+        if self.next_font_is_key {
+            self.next_font_size * unit.key()
+        } else {
+            self.next_font_size
+        }
+    }
+
+    /// The style of something made where `counted` says, its width the number it is there:
+    /// not yet multiplied by the scale.
+    pub(super) fn next_style_made(&self, counted: Counted) -> DrawElementStyle {
+        let mut style = self.get_next_style();
+        style.stroke_width = self.next_width_in(counted.unit);
+        style
+    }
+
+    /// Makes `patch` the next element's style, a width picked by name kept by its name.
+    pub(super) fn take_next_style(&mut self, patch: &DrawElementStylePatch) {
+        let mut patch = patch.clone();
+        // On the board a name is its own number, and that is how it is held.
+        patch.stroke_width = width_in(&patch, WidthUnit::Board);
+        if patch.stroke_width.is_some() {
+            self.next_width_is_key = patch.stroke_width_key.is_some();
+        }
+        self.next_style = super::merge_style_patch(&self.next_style, &patch);
+    }
+
+    /// `patch` with the width it asks for as it is stored in `element`.
+    fn stored_in(
+        &self,
+        element: &DrawElement,
+        patch: &DrawElementStylePatch,
+    ) -> DrawElementStylePatch {
+        let mut patch = patch.clone();
+        let counted = self.counted(element);
+        patch.stroke_width = width_in(&patch, counted.unit).map(|width| width * counted.scale);
+        patch
     }
 
     /// The label a shape carries, if it is live.
@@ -401,6 +625,9 @@ impl DrawEngine {
         let mut background_color = Common::Empty;
         let mut fill_style = Common::Empty;
         let mut stroke_width = Common::Empty;
+        let mut width_unit = Common::Empty;
+        let mut stroke_width_key = Common::Empty;
+        let mut variability = Common::Empty;
         let mut stroke_style = Common::Empty;
         let mut roughness = Common::Empty;
         let mut opacity = Common::Empty;
@@ -410,6 +637,8 @@ impl DrawEngine {
         let mut arrow_type = Common::Empty;
         let mut is_polygon = Common::Empty;
         let mut font_size = Common::Empty;
+        let mut font_size_unit = Common::Empty;
+        let mut font_size_key = Common::Empty;
         let mut font_family = Common::Empty;
         let mut font_weight = Common::Empty;
         let mut font_weight_min = None::<u16>;
@@ -468,8 +697,19 @@ impl DrawEngine {
                 figure_sides.add(figure::resolved_sides(params.kind, params.sides));
                 figure_ratio.add(figure::resolved_ratio(params.kind, params.ratio));
             }
-            let size_scale = element.size_scale.unwrap_or(1.0);
-            stroke_width.add(element.stroke_width / size_scale);
+            // Not a frame's: its line is always the same and no row sets it, and everything
+            // in a scene selected takes the scene with it.
+            if !crate::scene::is_frame(element) {
+                let counted = self.counted(element);
+                let width = counted.number(element.stroke_width);
+                stroke_width.add(width);
+                stroke_width_key.add(counted.key_of(width));
+                width_unit.add(counted.unit);
+            }
+            if element.kind == DrawElementType::Freedraw {
+                // One that does not say is one that varies: it is drawn by the hand's speed.
+                variability.add(element.variability().unwrap_or(Variability::Variable));
+            }
             stroke_style.add(element.stroke_style);
             roughness.add(element.roughness);
             opacity.add(element.opacity);
@@ -495,12 +735,15 @@ impl DrawEngine {
             if let Some(text) = text {
                 // A note's label shows its ceiling, the size picked, never the size its
                 // fit shrank it to (`getBaseFontSize`, `actionProperties.tsx@1118751f:1057`).
-                let text_size_scale = text.size_scale.unwrap_or(1.0);
-                font_size.add(if text.font_size.is_some() {
-                    self.user_font_size(text) / text_size_scale
+                let counted = self.counted(text);
+                let size = counted.number(if text.font_size.is_some() {
+                    self.user_font_size(text)
                 } else {
-                    super::DEFAULT_FONT_SIZE / text_size_scale
+                    super::DEFAULT_FONT_SIZE
                 });
+                font_size.add(size);
+                font_size_key.add(counted.key_of(size));
+                font_size_unit.add(counted.unit);
                 let family = resolved_font_family(text);
                 font_family.add(family.unwrap_or(crate::text::FontKey::LEGACY));
                 font_weight.add(resolved_font_weight(text));
@@ -548,6 +791,10 @@ impl DrawEngine {
             background_color: background_color.get().map(str::to_owned),
             fill_style: fill_style.get(),
             stroke_width: stroke_width.get(),
+            width_unit: width_unit.get(),
+            stroke_width_key: stroke_width_key.get(),
+            variability: variability.get(),
+            smoothing: self.pen_smoothing(),
             stroke_style: stroke_style.get(),
             roughness: roughness.get(),
             opacity: opacity.get(),
@@ -557,6 +804,8 @@ impl DrawEngine {
             arrow_type: arrow_type.get(),
             is_polygon: is_polygon.get(),
             font_size: font_size.get(),
+            font_size_unit: font_size_unit.get(),
+            font_size_key: font_size_key.get(),
             font_family: font_family.get(),
             font_weight: font_weight.get(),
             font_weight_min: font_weight_min.unwrap_or(*crate::text::font::FONT_WEIGHTS.start()),
@@ -605,6 +854,15 @@ impl DrawEngine {
         );
         text.font_family = Some(self.next_font_family);
         self.next_lettering.write(&mut text);
+        let counted = Counted {
+            unit: self.next_unit(),
+            scale: 1.0,
+            size_scale: None,
+        };
+        let (width, font_size) = (
+            self.next_width_in(counted.unit),
+            self.next_font_size_in(counted.unit),
+        );
         SelectionStyle {
             count: 0,
             kinds: Vec::new(),
@@ -620,7 +878,11 @@ impl DrawEngine {
             stroke_color: Some(next.stroke_color),
             background_color: Some(next.background_color),
             fill_style: Some(next.fill_style),
-            stroke_width: Some(next.stroke_width),
+            stroke_width: Some(width),
+            width_unit: Some(counted.unit),
+            stroke_width_key: Some(counted.key_of(width)),
+            variability: Some(self.next_variability()),
+            smoothing: self.pen_smoothing(),
             stroke_style: Some(next.stroke_style),
             roughness: Some(next.roughness),
             opacity: Some(next.opacity),
@@ -630,7 +892,9 @@ impl DrawEngine {
             end_arrowhead: Some(self.next_end_arrowhead.unwrap_or(Arrowhead::Arrow)),
             arrow_type: Some(self.next_arrow_type),
             is_polygon: None,
-            font_size: Some(self.next_font_size),
+            font_size: Some(font_size),
+            font_size_unit: Some(counted.unit),
+            font_size_key: Some(counted.key_of(font_size)),
             font_family: Some(self.next_font_family),
             font_weight: Some(resolved_font_weight(&text)),
             font_weight_min: crate::text::font::own_and_lightest(text.font_family).1,
@@ -900,9 +1164,7 @@ impl DrawEngine {
         // `set_font_size`/`set_font_family`/`set_text_align` (`style.rs`) do the same
         // unconditionally, and a preset is nothing more than several of those rows chosen
         // together.
-        if let Some(size) = patch.font_size.and_then(super::style::storable_font_size) {
-            self.next_font_size = size;
-        }
+        self.take_next_font_size(&patch);
         if let Some(family) = patch
             .font_family
             .filter(|id| crate::text::font::family(*id).is_some())
@@ -929,6 +1191,7 @@ impl DrawEngine {
         let (stroke, background) = (self.color_domain(false), self.color_domain(true));
         let targets = self.style_targets(&patch);
         let has_font = patch.font_size.is_some()
+            || patch.font_size_key.is_some()
             || patch.font_family.is_some()
             || patch.text_align.is_some()
             || patch.lettering().is_some();
@@ -946,16 +1209,9 @@ impl DrawEngine {
         // and an arrow bound to the outline needs it re-resolved (`relayout_figure_labels`,
         // `apply_bindings` below).
         let figure_ids = figure_target_ids(&targets, &patch);
-        for (element, mut patch) in targets {
-            // Scale stroke_width and font_size by the element's sizeScale so the panel
-            // works in "key" units (thin/bold/extra bold, S/M/L/XL) relative to sizeScale.
-            let size_scale = element.size_scale.unwrap_or(1.0);
-            if let Some(sw) = patch.stroke_width {
-                patch.stroke_width = Some(sw * size_scale);
-            }
-            if let Some(fs) = patch.font_size {
-                patch.font_size = Some(fs * size_scale);
-            }
+        for (element, patch) in targets {
+            // The panel's numbers are the element's own, or its scene's: `counted`.
+            let patch = self.stored_in(&element, &patch);
             self.put_styled(element, &patch);
         }
         if patch.stroke_color.is_some() {
@@ -972,7 +1228,7 @@ impl DrawEngine {
         // The next element takes the style too, as the oracle's `currentItem*` do
         // (`actionProperties.tsx@1118751f:622`, `:971`; `colorTargets.ts@1118751f:178-192`).
         let rest = self.write_next_colors(patch, stroke, background);
-        self.next_style = super::merge_style_patch(&self.next_style, &rest);
+        self.take_next_style(&rest);
         self.commit_style();
         self.request_draw();
     }
@@ -983,33 +1239,26 @@ impl DrawEngine {
     /// and `set_text_align` do (`style.rs`) — reusing that same relayout write rather than
     /// a second one. No-op, and no relayout at all, when the patch carries none of them.
     fn apply_style_font(&mut self, patch: &DrawElementStylePatch) {
-        let clamped_size = patch.font_size.and_then(super::style::storable_font_size);
+        let sized = font_size_in(patch, WidthUnit::Board).is_some();
         let resolved_family = patch.font_family.and_then(|family| {
             crate::text::font::family(family).map(|font| (family, font.line_height))
         });
         let text_align = patch.text_align;
         let lettering = patch.lettering();
-        if clamped_size.is_none()
-            && resolved_family.is_none()
-            && text_align.is_none()
-            && lettering.is_none()
-        {
+        if !sized && resolved_family.is_none() && text_align.is_none() && lettering.is_none() {
             return;
         }
         let sticky = self.sticky_labels();
         // A width that changes with the letters keeps the edge the text is aligned to, as
         // one that changes with their size does.
-        let anchor_font_resize = clamped_size.is_some() || lettering.is_some();
+        let anchor_font_resize = sized || lettering.is_some();
+        // As it is stored in each, in its own units or its scene's (`Self::counted`), as a
+        // width in this same patch is.
+        let sizes = self.stored_font_sizes(patch);
         self.write_relayout_selected_texts(
             |text| {
-                if let Some(size) = clamped_size {
-                    // A key in the text's own units, as `set_font_size` writes it and as
-                    // a width in this same patch is written (`DrawElement::unit`).
-                    super::style::set_user_font_size(
-                        text,
-                        size * text.unit(),
-                        sticky.contains(&text.id),
-                    );
+                if let Some(&size) = sizes.get(&text.id) {
+                    super::style::set_user_font_size(text, size, sticky.contains(&text.id));
                 }
                 if let Some((family, line_height)) = resolved_family {
                     text.font_family = Some(family);
@@ -1028,6 +1277,28 @@ impl DrawEngine {
         self.refloor_text_session();
     }
 
+    /// Keeps the text size `patch` asks for, if any, for the next text.
+    pub(super) fn take_next_font_size(&mut self, patch: &DrawElementStylePatch) {
+        if let Some(size) = font_size_in(patch, WidthUnit::Board) {
+            self.next_font_size = size;
+            self.next_font_is_key = patch.font_size_key.is_some();
+        }
+    }
+
+    /// The text size `patch` asks for as it is stored in each selected text, by id.
+    pub(super) fn stored_font_sizes(&self, patch: &DrawElementStylePatch) -> HashMap<String, f64> {
+        if patch.font_size.is_none() && patch.font_size_key.is_none() {
+            return HashMap::new();
+        }
+        self.selected_texts()
+            .into_iter()
+            .filter_map(|text| {
+                let counted = self.counted(&text);
+                font_size_in(patch, counted.unit).map(|size| (text.id, size * counted.scale))
+            })
+            .collect()
+    }
+
     /// Shows a style on the canvas without committing it: nothing stamped, nothing sent,
     /// no step of undo. The opacity slider previews on every move and commits once with
     /// [`Self::apply_style`] on release; the commit compares against what was there
@@ -1041,15 +1312,8 @@ impl DrawEngine {
             .lettering()
             .is_some_and(|lettering| self.preview_lettering(lettering));
         let mut figure_ids: Vec<String> = Vec::new();
-        for (element, mut patch) in self.style_targets(&patch) {
-            // Scale stroke_width and font_size by the element's sizeScale.
-            let size_scale = element.size_scale.unwrap_or(1.0);
-            if let Some(sw) = patch.stroke_width {
-                patch.stroke_width = Some(sw * size_scale);
-            }
-            if let Some(fs) = patch.font_size {
-                patch.font_size = Some(fs * size_scale);
-            }
+        for (element, patch) in self.style_targets(&patch) {
+            let patch = self.stored_in(&element, &patch);
             let id = element.id.clone();
             let is_figure = touches_figure_geometry && element.kind == DrawElementType::Figure;
             if self.put_styled(element, &patch) {
@@ -1174,11 +1438,11 @@ impl DrawEngine {
             };
             let before = element.clone();
             element.background_color.clone_from(&from.background_color);
-            // Styles travel as keys (`size_scale`): the copy's width at 100%, at the
-            // target's own scale.
+            // Styles travel by name: the copy's width as it would be at 100% on the board, as
+            // it is where the target is ([`Self::counted`]).
             let (from_scale, to_scale) = (
-                from.size_scale.unwrap_or(1.0),
-                element.size_scale.unwrap_or(1.0),
+                self.counted(from).key_scale(),
+                self.counted(&element).key_scale(),
             );
             element.stroke_width = from.stroke_width / from_scale * to_scale;
             element.stroke_color.clone_from(&from.stroke_color);

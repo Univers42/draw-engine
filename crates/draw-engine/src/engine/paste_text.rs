@@ -11,7 +11,7 @@
 //! about a pasted text is computed in the front.
 
 use crate::camera::Point;
-use crate::engine::DrawEngine;
+use crate::engine::{Counted, DrawEngine};
 use crate::interaction::DrawTool;
 use crate::scene::{DrawElement, Geometry};
 use crate::text::layout;
@@ -43,11 +43,11 @@ impl DrawEngine {
     /// A blank line is a paragraph, not an element: it moves the line after it down by one
     /// line and one gap, and only when the line before *it* was not blank, so three blank
     /// lines are one paragraph (`App.tsx@1118751f:5053-5062`).
-    fn pasted_text_elements(&self, text: &str, at: Point) -> Vec<DrawElement> {
-        let max_width = self.pasted_text_width();
+    fn pasted_text_elements(&self, text: &str, at: Point, counted: Counted) -> Vec<DrawElement> {
+        let max_width = self.pasted_text_width(counted);
         // The gap is the oracle's for a text at 100%, and these are texts at the scale
-        // every new one takes (`compute_size_scale`): ten units of theirs.
-        let gap = LINE_GAP * self.compute_size_scale().unwrap_or(1.0);
+        // a new one there takes (`size_scale_at`): ten units of theirs.
+        let gap = LINE_GAP * counted.scale;
         let mut made: Vec<DrawElement> = Vec::new();
         let mut current_y = at.y;
         // A line's own height, for a blank line to be worth one of. Every pasted line is
@@ -64,7 +64,7 @@ impl DrawEngine {
                 previous_blank = true;
                 continue;
             }
-            let element = self.pasted_text_element(source, at.x, current_y, max_width);
+            let element = self.pasted_text_element(source, at.x, current_y, max_width, counted);
             line_px = element.height;
             current_y += line_px + gap;
             made.push(element);
@@ -76,10 +76,10 @@ impl DrawEngine {
     /// Half the visible width in scene units, capped and floored as the oracle's is
     /// (`App.tsx@1118751f:5011-5013`): the viewport is in screen pixels, the text is in
     /// scene units, and at 2× zoom a viewport twice as wide holds twice as much text.
-    fn pasted_text_width(&self) -> f64 {
+    fn pasted_text_width(&self, counted: Counted) -> f64 {
         let visible = self.width / self.camera.scale;
         // Capped and floored in the units of the text being made, as the gap is.
-        let unit = self.compute_size_scale().unwrap_or(1.0);
+        let unit = counted.scale;
         (visible * 0.5).clamp(MIN_PASTE_TEXT_WIDTH * unit, MAX_PASTE_TEXT_WIDTH * unit)
     }
 
@@ -90,8 +90,14 @@ impl DrawEngine {
     /// the way a fixed-width text does (`textElement.ts@1118751f:90-97`); one that fits
     /// sizes itself to its glyphs, as `autoResize: !isTextUnwrapped` asks
     /// (`App.tsx@1118751f:5048`).
-    fn pasted_text_element(&self, source: &str, x: f64, y: f64, max_width: f64) -> DrawElement {
-        let size_scale = self.compute_size_scale();
+    fn pasted_text_element(
+        &self,
+        source: &str,
+        x: f64,
+        y: f64,
+        max_width: f64,
+        counted: Counted,
+    ) -> DrawElement {
         let mut element = self.new_text_element(
             Geometry {
                 x,
@@ -99,7 +105,7 @@ impl DrawEngine {
                 width: 0.0,
                 height: 0.0,
             },
-            size_scale,
+            counted,
         );
         let set = layout::setting_of(&element);
         let line_height = crate::scene::resolved_line_height(&element);
@@ -146,7 +152,8 @@ impl DrawEngine {
             || crate::screen_to_world(self.camera, 0.0, 0.0),
             |(x, y)| Point { x, y },
         );
-        let elements = self.pasted_text_elements(text, at);
+        let counted = self.made_at(at);
+        let elements = self.pasted_text_elements(text, at, counted);
         if elements.is_empty() {
             return false;
         }

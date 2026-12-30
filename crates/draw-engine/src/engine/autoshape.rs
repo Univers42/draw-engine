@@ -32,6 +32,7 @@ impl DrawEngine {
         // no such points, and a line's two are not the stroke's.
         next.pressures = None;
         next.simulate_pressure = None;
+        next.stroke_options = None;
         // The stroke's own style carries over: someone who set a colour before drawing
         // meant it for whatever the stroke became.
         match shape {

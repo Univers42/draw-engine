@@ -446,6 +446,21 @@ pub fn smooth_closed_steps_cornered(outline: &[Pt], corners: &[bool]) -> Vec<Ste
     steps
 }
 
+/// What a round pen leaves (`render/sweep.rs`) as steps for [`flatten`].
+pub fn sweep_steps(sweep: &crate::render::sweep::Sweep) -> Vec<Step> {
+    use crate::render::sweep::SweepStep;
+    let mut pen = sweep.from;
+    let mut steps = vec![Step::Move(pen)];
+    steps.extend(sweep.steps.iter().map(|step| match *step {
+        SweepStep::Line(to) => {
+            pen = to;
+            Step::Line(to)
+        }
+        SweepStep::Curve(control, to) => quadratic(std::mem::replace(&mut pen, to), control, to),
+    }));
+    steps
+}
+
 /// The quadratic from `pen` through `control` to `end`, as the cubic that is the same
 /// curve: each inner control two thirds of the way from its end to the one it had.
 pub fn quadratic(pen: Pt, control: Pt, end: Pt) -> Step {

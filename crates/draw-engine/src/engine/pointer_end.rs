@@ -57,7 +57,7 @@ impl DrawEngine {
             // being let go of.
             Interaction::MultiLinearPress => self.commit_multi_point(),
             Interaction::CornerRadius { id, .. } => self.end_corner_radius(&id),
-            Interaction::Freedraw { id, .. } => self.end_freedraw(&id),
+            Interaction::Freedraw { id, start } => self.end_freedraw(&id, start),
             Interaction::Erase {
                 mode: super::EraserMode::Object,
                 ..
@@ -425,15 +425,18 @@ impl DrawEngine {
         // A frame needs more than a click's worth of drag to be worth keeping: below
         // this it captures nothing and is almost impossible to grab again.
         //
-        // Both floors are the 100% element's (`size_scale`): two drawing units are two
-        // hundred pixels of drag at 10,000%, where a plainly meant box was thrown away.
+        // Both floors are judged at the camera's scale, as the gesture was made: two drawing
+        // units are two hundred pixels of drag at 10,000%, where a plainly meant box was
+        // thrown away. Not at the element's own (`size_scale`), which inside a scene is a
+        // pixel of the video and says nothing of how far the hand went.
+        let hand = self.compute_size_scale().unwrap_or(1.0);
         let too_small = match self.scene.get(id) {
             Some(element) if is_frame => {
-                let floor = crate::scene::FRAME_MIN_SIZE * crate::text::layout::unit_of(element);
+                let floor = crate::scene::FRAME_MIN_SIZE * hand;
                 element.width.abs() < floor && element.height.abs() < floor
             }
             Some(element) => {
-                let floor = 2.0 * crate::text::layout::unit_of(element);
+                let floor = 2.0 * hand;
                 element.width < floor && element.height < floor
             }
             None => false,
@@ -450,6 +453,8 @@ impl DrawEngine {
             // a frame that swept in everything it merely touched would take the
             // neighbouring diagram with it.
             self.refresh_frame_membership();
+            // And it is where she is now: a scene is made to be drawn in.
+            self.now_drawing_in(Some(id.to_string()));
         }
         self.settle_tool();
         self.set_selection(vec![id.to_string()]);
@@ -489,7 +494,8 @@ impl DrawEngine {
         } else {
             let line_height = crate::text::font::family(self.next_font_family)
                 .map_or(crate::render::TEXT_LINE_HEIGHT, |family| family.line_height);
-            let (min_width, min_height) = sticky_min_size(self.next_font_size, line_height);
+            let (min_width, min_height) =
+                sticky_min_size(self.next_font_size_in(self.next_unit()), line_height);
             let mut width = note.width.max(min_width * scale);
             let mut height = note.height.max(min_height * scale);
             if !shift {
@@ -537,9 +543,9 @@ impl DrawEngine {
         let Some(mut element) = self.scene.get(id).cloned() else {
             return;
         };
-        // The 100% text's threshold, at this text's scale (`size_scale`).
-        let dragged =
-            element.width.abs() >= TEXT_BOX_MIN_DRAG * crate::text::layout::unit_of(&element);
+        // At the camera's scale, as the hand made it: see `end_draft`.
+        let hand = self.compute_size_scale().unwrap_or(1.0);
+        let dragged = element.width.abs() >= TEXT_BOX_MIN_DRAG * hand;
         if dragged {
             element.auto_resize = Some(false);
             element.width = element.width.abs();
@@ -606,9 +612,43 @@ impl DrawEngine {
         self.push_history();
     }
 
-    fn end_freedraw(&mut self, id: &str) {
+    fn end_freedraw(&mut self, id: &str, start: Point) {
+        // The press that shut a menu, released where it was made, or one the platform took
+        // away before it moved: she tapped the board to be rid of the menu, or rested her
+        // palm on it, and a dot there would be one she never drew.
+        if std::mem::take(&mut self.closing_press) {
+            let press = crate::camera::world_to_screen(self.camera, start.x, start.y);
+            let travelled = self
+                .pointer_at
+                .map_or(0.0, |at| (at.x - press.x).hypot(at.y - press.y));
+            if travelled < super::DRAGGING_THRESHOLD_PX {
+                self.scene.discard(id);
+                self.request_draw();
+                return;
+            }
+        }
         if let Some(mut element) = self.scene.get(id).cloned() {
             if let Some(mut points) = element.points.clone() {
+                if points.len() > 1 {
+                    // The stroke ends where the pen was lifted, not a part of a step short
+                    // of it: the oracle's last point is the release itself
+                    // (`App.tsx@1118751f:11690-11692`, drawn with `last: true`), so a loop
+                    // drawn back onto its start closes on it. The last point is moved there
+                    // and none is added, so the pressures stay one for each.
+                    if let Some(at) = self.pointer_at {
+                        let lifted = self.screen_to_world(at.x, at.y);
+                        let end = points.len() - 1;
+                        points[end] = [lifted.x - start.x, lifted.y - start.y];
+                    }
+                } else if self.get_tool() == DrawTool::Freedraw {
+                    // A press that never moved is a dot, and a dot is kept: two points as
+                    // good as in one place, as the oracle writes one (`:11681-11685`). How hard
+                    // it was pressed is not kept: one reading varies with nothing
+                    // (`settle_pressures`). The pen's only: a tap with the shape recogniser
+                    // has drawn no shape.
+                    let [x, y] = points[0];
+                    points.push([x + crate::freehand::TAP_STEP * element.unit(), y]);
+                }
                 if points.len() > 1 {
                     // Back where it began, the stroke is shut exactly, as a line is
                     // (`multi_linear.rs`): its colour is painted while its ends are 8
@@ -617,6 +657,7 @@ impl DrawEngine {
                     // Not the stroke auto-shape is about to read: it judges the drawing.
                     if self.get_tool() == DrawTool::Freedraw
                         && is_path_a_loop_within(&points, self.confirm_tolerance())
+                        && comes_back(&points)
                     {
                         let first = points[0];
                         *points.last_mut().expect("checked non-empty") = first;
@@ -751,4 +792,18 @@ impl DrawEngine {
         self.clear_selection();
         self.request_draw();
     }
+}
+
+/// Whether a stroke came back towards where it began: its end is nearer its start than half
+/// of the furthest it went. A dash shorter than the tolerance a loop is closed within ends
+/// at its furthest, and shut like one it was folded back on itself, half as long.
+///
+/// `ponytail:` a loop under 16 pixels whose ends are as far apart as it is wide is left open.
+/// The oracle shuts the dash too (`actionFinalize.tsx@1118751f:310-334`).
+fn comes_back(points: &[[f64; 2]]) -> bool {
+    let from_start = |at: &[f64; 2]| (at[0] - points[0][0]).hypot(at[1] - points[0][1]);
+    let furthest = points.iter().map(from_start).fold(0.0, f64::max);
+    points
+        .last()
+        .is_some_and(|end| from_start(end) * 2.0 < furthest)
 }

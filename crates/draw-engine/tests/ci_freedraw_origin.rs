@@ -23,17 +23,18 @@
 //! ## The numbers are hand-computed, and they pin each half separately
 //!
 //! One move, press (503, 300) to (563, 340), grid on at 20. The stroke's origin is the
-//! press, and its one new point is `streamline([0, 0], raw − press, 0.5)`, which with a
-//! strength of 0.5 is half of the raw offset — the oracle streamlines the same way.
+//! press, and it ends where the pointer was released, as the oracle's does (`last: true`).
 //!
-//! | what | origin | the new point |
+//! | what | origin | the last point |
 //! | --- | --- | --- |
-//! | **both raw, which is the oracle** | 503 | (30, 20) |
-//! | press rounded, move raw | 500 | (31.5, 20) |
-//! | press raw, move rounded | 503 | (28.5, 20) |
+//! | **both raw, which is the oracle** | 503 | (60, 40) |
+//! | press rounded, move raw | 500 | (63, 40) |
+//! | press raw, move rounded | 503 | (57, 40) |
 //!
-//! So `x == 503` and `last == (30, 20)` are two independent statements: the first can only
-//! hold if the press is raw, the second can only hold if the pointer is.
+//! So `x == 503` and `last == (60, 40)` are two independent statements: the first can only
+//! hold if the press is raw, the second can only hold if the pointer is. A point that is
+//! **not** the last goes part of the way to the pointer (`freehand::pull_for`, 0.575 for a
+//! mouse): (34.5, 23) of the raw (60, 40), where a rounded pointer gives 32.775.
 
 mod common;
 use common::*;
@@ -90,12 +91,13 @@ fn the_press_origin_is_the_raw_pointer() {
 
     assert_close(stroke.x, 503.0);
     assert_close(stroke.y, 300.0);
-    assert_close_msg(stroke.width, 30.0, "half of the raw 60-unit drag");
-    assert_close_msg(stroke.height, 20.0, "half of the raw 40-unit drag");
+    assert_close_msg(stroke.width, 60.0, "the raw 60-unit drag");
+    assert_close_msg(stroke.height, 40.0, "the raw 40-unit drag");
 }
 
-/// **The other half, pinned separately.** The new point is measured from the raw pointer,
-/// so a pointer that had been rounded to 560 would have given 28.5 where the raw gives 30.
+/// **The other half, pinned separately.** The points are measured from the raw pointer, so
+/// one that had been rounded to 560 would have ended at 57 where the raw ends at 60 — and
+/// on the way there have stopped at 32.775 where the raw stops at 34.5.
 #[test]
 fn the_point_is_measured_from_the_raw_pointer_too() {
     let mut engine = engine_with_scene(vec![]);
@@ -103,7 +105,15 @@ fn the_point_is_measured_from_the_raw_pointer_too() {
 
     let stroke = stroke_to(&mut engine, (503.0, 300.0), (563.0, 340.0));
 
-    assert_eq!(last_of(&stroke), [30.0, 20.0]);
+    assert_eq!(last_of(&stroke), [60.0, 40.0]);
+
+    engine.begin_pointer(503.0, 300.0, false, false);
+    engine.move_pointer(563.0, 340.0, false, false);
+    engine.move_pointer(623.0, 380.0, false, false);
+    engine.end_pointer();
+    let on_the_way = points_of(&engine.get_scene().pop().unwrap())[1];
+    assert_close(on_the_way[0], 34.5);
+    assert_close(on_the_way[1], 23.0);
 }
 
 /// **A shape's press is not a stroke's press.** The same press, the same grid, the same
@@ -209,7 +219,7 @@ fn ctrl_releases_nothing_of_a_stroke() {
     let stroke = stroke_to(&mut engine, (503.0, 300.0), (563.0, 340.0));
 
     assert_close(stroke.x, 503.0);
-    assert_eq!(last_of(&stroke), [30.0, 20.0]);
+    assert_eq!(last_of(&stroke), [60.0, 40.0]);
 }
 
 /// A figure — a shape drawn freehand and recognised — is a freedraw with figure data, and
@@ -227,5 +237,5 @@ fn a_figure_is_a_stroke_and_keeps_the_stroke_rule() {
 
     let figure = engine.get_scene().pop().expect("no figure was drawn");
     assert_close(figure.x, 503.0);
-    assert_eq!(last_of(&figure), [30.0, 20.0]);
+    assert_eq!(last_of(&figure), [60.0, 40.0]);
 }

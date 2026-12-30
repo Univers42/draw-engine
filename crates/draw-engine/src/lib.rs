@@ -40,8 +40,8 @@ pub use engine::{
 pub use engine::{
     ConvertTo, DrawEngine, EmbedFrame, EngineEvents, EraserMode, FrameRenameRequest, HoverCursor,
     LinearType, LinkDirection, NoopPainter, Notice, PaintView, Painter, Peer, PeerMark,
-    TextEditLayout, TextEditRequest, TextEditSession, ERASER_SIZE_DEFAULT, ERASER_SIZE_MAX,
-    ERASER_SIZE_MIN,
+    PointerKind, TextEditLayout, TextEditRequest, TextEditSession, WidthUnit, ERASER_SIZE_DEFAULT,
+    ERASER_SIZE_MAX, ERASER_SIZE_MIN,
 };
 pub use export::{
     dark_mode_filter, elements_from_json, fit_thumbnail, font_face_files, insert_text_chunk,
@@ -51,7 +51,7 @@ pub use export::{
     ThumbnailOf, DEFAULT_EXPORT_PADDING, SCENE_FORMAT, SCENE_PAYLOAD_VERSION, SHIPPED_FONT_FACES,
     THUMBNAIL_MAX_SIDE,
 };
-pub use freehand::points_bounds;
+pub use freehand::{points_bounds, Variability};
 pub use history::SnapshotHistory;
 pub use interaction::{
     constrain_to_angle, ease_out, is_degenerate_linear, is_degenerate_rect, is_linear_tool,

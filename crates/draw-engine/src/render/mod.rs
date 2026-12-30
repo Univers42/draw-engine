@@ -12,6 +12,7 @@ pub mod path_data;
 pub mod reveal;
 pub mod scroll;
 pub mod shape;
+pub mod sweep;
 
 pub use arrowheads::*;
 pub use paint::*;

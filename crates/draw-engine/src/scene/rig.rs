@@ -314,12 +314,13 @@ pub fn pressed_of(element: &DrawElement) -> Pressed<'_> {
 }
 
 /// Everything the ink of `element` is made from ([`Ink`]): its points, what was past its
-/// cut ends, and how hard the pen pressed.
+/// cut ends, how hard the pen pressed, and whether it is one width whatever that says.
 pub fn ink_of(element: &DrawElement) -> Ink<'_> {
     Ink {
         points: element.points.as_deref().unwrap_or(&[]),
         beyond: beyond_of(element),
         pressed: pressed_of(element),
+        variability: element.variability(),
     }
 }
 

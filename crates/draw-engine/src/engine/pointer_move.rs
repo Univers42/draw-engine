@@ -217,7 +217,7 @@ impl DrawEngine {
                             Some(&previous) => crate::freehand::streamline(
                                 previous,
                                 raw,
-                                crate::freehand::STREAMLINE,
+                                1.0 - crate::freehand::pull_for(self.pen_smoothing()),
                             ),
                             None => raw,
                         };

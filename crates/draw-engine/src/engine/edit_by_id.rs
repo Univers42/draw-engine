@@ -141,6 +141,7 @@ impl DrawEngine {
         let held: Vec<String> = self.selected_ids.iter().cloned().collect();
         let group = self.editing_group_id.clone();
         let next_style = self.next_style.clone();
+        let next_width_is_key = self.next_width_is_key;
 
         self.history_held = true;
         let mut outcome = EditOutcome::default();
@@ -154,6 +155,7 @@ impl DrawEngine {
         self.history_held = false;
 
         self.next_style = next_style;
+        self.next_width_is_key = next_width_is_key;
         // The selection each edit borrowed goes back as it was, less what is gone — and
         // before the step is taken, so the step remembers the person's selection and not
         // the last element edited.

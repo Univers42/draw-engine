@@ -86,6 +86,13 @@ fn a_shapes_label_turns_with_it_and_the_arrow_on_it_follows() {
     engine.set_selection_angle(90.0);
     assert_close(degrees(&engine, "b"), 90.0);
     assert_close(degrees(&engine, &label), 90.0);
+    // The words are the shape's: selected by themselves they have no angle to type.
+    engine.select(vec![label.clone()]);
+    if engine.get_selection() == [label.clone()] {
+        assert_eq!(engine.selection_style().angle, None);
+    }
+    engine.set_selection_angle(10.0);
+    assert_close(degrees(&engine, &label), 90.0);
     // On its end the box is 200 tall: its lower edge has gone from 60 to 130.
     assert!(
         end(&engine)[1] > before[1] + 40.0,
@@ -122,4 +129,36 @@ fn what_does_not_turn_has_no_angle() {
     assert_eq!(engine.selection_style().angle, None);
     engine.set_selection_angle(30.0);
     assert_eq!(element(&engine, "locked").angle, 0.0);
+}
+
+/// What a hand's turn settles on its release: a bar standing half out of a scene is not in
+/// it, laid down inside it is, and stood up again is not.
+#[test]
+fn a_turn_that_brings_it_into_a_scene_puts_it_there() {
+    let frame = named(frame_at_origin(200.0), "scene");
+    let bar = named(box_at(90.0, -60.0, 20.0, 160.0), "bar");
+    let mut engine = holding(vec![frame, bar], &["bar"]);
+    let held = |engine: &DrawEngine| element(engine, "bar").frame_id;
+    assert_eq!(held(&engine), None);
+    engine.set_selection_angle(90.0);
+    assert_eq!(held(&engine).as_deref(), Some("scene"));
+    engine.set_selection_angle(0.0);
+    assert_eq!(held(&engine), None);
+}
+
+/// Turning an arrow lets go of what it is tied to (`turn_to`). Leaving the field with the
+/// number it had is no turn.
+#[test]
+fn the_angle_it_already_has_leaves_an_arrow_tied() {
+    let mut arrow = named(
+        connector(100.0, 300.0, 100.0, 60.0, DrawElementType::Arrow),
+        "a",
+    );
+    arrow.end_binding = Some("b".into());
+    let shape = named(box_at(0.0, 0.0, 200.0, 60.0), "b");
+    let mut engine = holding(vec![shape, arrow], &["a"]);
+    engine.set_selection_angle(0.0);
+    assert_eq!(element(&engine, "a").end_binding.as_deref(), Some("b"));
+    engine.set_selection_angle(20.0);
+    assert_eq!(element(&engine, "a").end_binding, None);
 }

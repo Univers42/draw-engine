@@ -21,11 +21,27 @@
 
 use std::f64::consts::PI;
 
-/// How hard each sample is pulled toward the previous one, 0 to 1.
-///
-/// `perfect-freehand`'s own default is 0.5, which Excalidraw keeps for freedraw. Higher
-/// smooths more and lags more: at 1.0 the line never reaches the pointer at all.
+/// How much a stroke drawn with a **mouse** is smoothed, 0 to 1, until she says otherwise:
+/// Excalidraw's `DEFAULT_STROKE_STREAMLINE` (`packages/common/src/constants.ts@1118751f:618`).
+/// Higher steadies the hand more and lags more. What it comes to is [`pull_for`].
 pub const STREAMLINE: f64 = 0.5;
+
+/// The same for a **pen or a finger**, which shake less than a mouse jumps:
+/// `DEFAULT_STROKE_STREAMLINE_PRECISE` (`constants.ts@1118751f:619`), chosen by the
+/// pointer's kind at the press (`App.tsx@1118751f:9929-9932`).
+pub const STREAMLINE_PRECISE: f64 = 0.2;
+
+/// How far each new point goes toward the pointer from the point before it, for a
+/// smoothing from 0 to 1: `t = 0.15 + (1 - streamline) * 0.85`, as perfect-freehand 1.2.0
+/// (`getStrokePoints`) reads the same setting. The whole way at 0, where the stored
+/// points are the pointer's; 0.575 for a mouse and 0.83 for a pen.
+///
+/// The setting used to be taken as the share itself, half way at 0.5, which kept a ring
+/// of eight samples at 0.68 of its size where the oracle's line keeps it at 0.76
+/// (`ci_freehand_small_loop.rs`).
+pub fn pull_for(smoothing: f64) -> f64 {
+    0.15 + (1.0 - smoothing.clamp(0.0, 1.0)) * 0.85
+}
 
 /// How much speed is allowed to take off the width, 0 to 1.
 ///
@@ -139,13 +155,39 @@ impl Pressed<'_> {
     }
 }
 
+/// Whether a stroke is one width from end to end, or as wide as the hand made it:
+/// Excalidraw's `StrokeVariability` (`packages/element/src/types.ts@1118751f:423`), and its
+/// two words in a document (`DrawElement::stroke_options`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Variability {
+    /// Exactly the stroke's width everywhere, with round ends, whatever pressures it holds.
+    Constant,
+    /// As wide as the pen pressed, or with no pressures as the hand was slow.
+    Variable,
+}
+
+/// What a stroke's width is read from, sample by sample ([`Ink::law`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Law<'a> {
+    /// The speed of the hand ([`radius_at`]), drawn to a point at its ends.
+    Speed,
+    /// How hard the pen pressed, one pressure for each sample ([`radius_for_pressure`]).
+    Pressed(&'a [f64]),
+    /// Nothing: one width, as if every sample were pressed as hard as it goes.
+    Even,
+}
+
 /// What a stroke's ink is made from: its samples, the samples it had past its cut ends,
-/// and how hard the pen pressed at each.
+/// how hard the pen pressed at each, and whether any of that is read at all.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Ink<'a> {
     pub points: &'a [[f64; 2]],
     pub beyond: Beyond<'a>,
     pub pressed: Pressed<'a>,
+    /// `None` for a stroke that does not say: every one drawn before 2026-12-30, which is
+    /// drawn exactly as it was.
+    pub variability: Option<Variability>,
 }
 
 impl<'a> Ink<'a> {
@@ -155,6 +197,7 @@ impl<'a> Ink<'a> {
             points,
             beyond: Beyond::NONE,
             pressed: Pressed::NONE,
+            variability: None,
         }
     }
 
@@ -164,11 +207,52 @@ impl<'a> Ink<'a> {
         (self.points.len() >= 2 && self.pressed.own.len() == self.points.len())
             .then_some(self.pressed.own)
     }
+
+    /// What its width is read from.
+    pub fn law(&self) -> Law<'a> {
+        if self.variability == Some(Variability::Constant) {
+            Law::Even
+        } else {
+            self.pressures().map_or(Law::Speed, Law::Pressed)
+        }
+    }
+
+    /// Whether it is painted as **what a round pen leaves** (`render/sweep.rs`): a stroke
+    /// that says how it is drawn, and whose width is not worked out from the hand's speed.
+    /// Every other one is painted from the outline below, as it always was.
+    pub fn is_swept(&self) -> bool {
+        self.variability.is_some() && self.law() != Law::Speed
+    }
+
+    /// The middle of the **dot** this is, for a line `size` wide: a stroke that never went
+    /// further than a tenth of its own width ([`DOT_TRAVEL`]) is the mark of a pen put down
+    /// and lifted, round and as wide as the pen, whatever its width is read from. The
+    /// oracle's is what its two round ends leave of a stroke with no length.
+    ///
+    /// Not for a stroke that does not say how it is drawn, which paints what it always has
+    /// (a press that never moved was thrown away, so such a stroke is a click that shook,
+    /// and showed as nothing); nor for a piece cut from a longer one, whose ends are the
+    /// cut's.
+    pub fn dot(&self, size: f64) -> Option<[f64; 2]> {
+        if self.variability.is_none() || !self.beyond.is_none() || self.points.is_empty() {
+            return None;
+        }
+        let [min_x, min_y, max_x, max_y] = points_bounds(self.points);
+        ((max_x - min_x).hypot(max_y - min_y) < size * DOT_TRAVEL)
+            .then_some([(min_x + max_x) / 2.0, (min_y + max_y) / 2.0])
+    }
 }
 
 /// The furthest from its sample a corner's outline goes, in half-widths of the line: a
 /// spike sharper than sixty degrees is cut short.
 pub const FURTHEST_CORNER: f64 = 2.0;
+
+/// How far a stroke may go, as a share of its width, and still be a dot ([`Ink::dot`]).
+pub const DOT_TRAVEL: f64 = 0.1;
+
+/// How far apart a tap's two points are, in the units of the stroke at 100%: the oracle's
+/// ("Allows dots to avoid being flagged as infinitely small", `App.tsx@1118751f:11681-11685`).
+pub const TAP_STEP: f64 = 0.0001;
 
 /// The two sides of a stroke: for each sample that has a direction, a point a radius to
 /// its left and one a radius to its right, and which sample that was.
@@ -527,6 +611,17 @@ pub fn stroke_outline_cut(
     outline_cut(points, size, thinning, beyond, None)
 }
 
+/// The whole stroke's samples about a cut piece: the piece's own, less the points a cut
+/// made, with the ones from beyond in their places.
+pub(crate) fn whole_samples(points: &[[f64; 2]], beyond: Beyond<'_>) -> Vec<[f64; 2]> {
+    let own = usize::from(!beyond.before.is_empty())
+        ..points.len() - usize::from(!beyond.after.is_empty());
+    let mut whole = beyond.before.to_vec();
+    whole.extend(&points[own]);
+    whole.extend(beyond.after);
+    whole
+}
+
 /// The pressures of the whole stroke's samples about a cut piece: the piece's own, less
 /// the ones of the points a cut made, with the ones from beyond in their places — as the
 /// samples themselves are put together. A sample from beyond that came with no pressure
@@ -564,6 +659,7 @@ fn outline_cut(
                     points,
                     beyond: Beyond::NONE,
                     pressed,
+                    variability: None,
                 },
                 size,
                 thinning,
@@ -574,13 +670,7 @@ fn outline_cut(
     let (lead, trail) = (!beyond.before.is_empty(), !beyond.after.is_empty());
     // The whole stroke's samples about here: the cut made the piece's end, not the pen.
     let own = &points[usize::from(lead)..points.len() - usize::from(trail)];
-    let samples: Vec<[f64; 2]> = beyond
-        .before
-        .iter()
-        .chain(own)
-        .chain(beyond.after)
-        .copied()
-        .collect();
+    let samples = whole_samples(points, beyond);
     let pressures = pressed.map(|pressed| whole_pressures(pressed, beyond, lead, trail));
     let turns = corners(&samples);
     let (left, right, of) = sides(
@@ -705,7 +795,7 @@ pub const CORNER_STRAIGHT_DEG: f64 = 5.0;
 
 /// How far the line turns at `at`, from the step into it to the step out of it, in
 /// degrees from 0 to 180. Nothing where either step has no length.
-fn turn_between(before: [f64; 2], at: [f64; 2], after: [f64; 2]) -> f64 {
+pub(crate) fn turn_between(before: [f64; 2], at: [f64; 2], after: [f64; 2]) -> f64 {
     let into = [at[0] - before[0], at[1] - before[1]];
     let out = [after[0] - at[0], after[1] - at[1]];
     let lengths = into[0].hypot(into[1]) * out[0].hypot(out[1]);

@@ -155,3 +155,77 @@ fn while_a_fit_eases_the_camera_target_is_where_it_lands() {
     let landed = landed(&mut engine);
     assert_eq!(engine.camera_target(), landed);
 }
+
+/// Rows opened over what they are about to change: it is moved out from under them, by no
+/// more than it takes and at the same zoom.
+mod beside {
+    use super::*;
+
+    /// A 400 × 800 board with a 60 wide bar down its left side, and one 100 × 40 box on it.
+    fn held(x: f64, y: f64) -> DrawEngine {
+        let mut engine = engine_with_scene(vec![box_at(x, y, 100.0, 40.0)]);
+        engine.set_viewport(400.0, 800.0, 1.0);
+        engine.set_reduced_motion(true);
+        engine.set_viewport_offsets(Offsets {
+            left: 60.0,
+            ..Default::default()
+        });
+        engine.select_all();
+        engine
+    }
+
+    fn covered(min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> WorldBounds {
+        WorldBounds {
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+        }
+    }
+
+    fn moved(engine: &DrawEngine) -> (f64, f64) {
+        assert_eq!(engine.camera.scale, 1.0, "the zoom stays");
+        (engine.camera.x, engine.camera.y)
+    }
+
+    #[test]
+    fn a_sheet_across_the_foot_sends_it_up() {
+        let sheet = covered(10.0, 350.0, 390.0, 730.0);
+        let mut engine = held(100.0, 400.0);
+        engine.show_selection_beside(sheet);
+        // Its foot is 24 above the sheet.
+        assert_eq!(moved(&engine), (0.0, 350.0 - 24.0 - 440.0));
+        // Again, and for one that was never under it, nothing moves.
+        engine.show_selection_beside(sheet);
+        assert_eq!(moved(&engine), (0.0, -114.0));
+        let mut engine = held(100.0, 300.0);
+        engine.show_selection_beside(sheet);
+        assert_eq!(moved(&engine), (0.0, 0.0));
+        engine.clear_selection();
+        engine.show_selection_beside(covered(0.0, 0.0, 400.0, 800.0));
+        assert_eq!(moved(&engine), (0.0, 0.0), "nothing selected");
+    }
+
+    #[test]
+    fn a_popover_by_the_side_sends_it_the_short_way() {
+        // Under its right edge: across, and not up.
+        let mut engine = held(200.0, 400.0);
+        engine.show_selection_beside(covered(70.0, 300.0, 220.0, 700.0));
+        assert_eq!(moved(&engine), (44.0, 0.0));
+        // No room for it there: up.
+        engine.set_viewport(330.0, 800.0, 1.0);
+        engine.pan_by(-44.0, 0.0);
+        engine.show_selection_beside(covered(70.0, 300.0, 220.0, 700.0));
+        assert_eq!(moved(&engine), (0.0, 300.0 - 24.0 - 440.0));
+    }
+
+    #[test]
+    fn one_too_big_for_any_side_shows_its_top() {
+        let mut engine = engine_with_scene(vec![box_at(80.0, 200.0, 300.0, 500.0)]);
+        engine.set_viewport(400.0, 800.0, 1.0);
+        engine.set_reduced_motion(true);
+        engine.select_all();
+        engine.show_selection_beside(covered(10.0, 350.0, 390.0, 730.0));
+        assert_eq!(moved(&engine), (0.0, 24.0 - 200.0));
+    }
+}

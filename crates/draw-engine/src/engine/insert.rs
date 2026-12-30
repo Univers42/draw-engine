@@ -40,7 +40,8 @@ impl DrawEngine {
         let (width, height) = DEFAULT_SHAPE_SIZE;
         // Centred as the size it will have: the scale is applied to the box below, about
         // its corner, so a box centred at the default size landed off the point given.
-        let scale = self.compute_size_scale().unwrap_or(1.0);
+        let made = self.made_at(centre);
+        let scale = made.scale;
         let mut element = self.create_element_with_dynamic_size(
             kind,
             Geometry {
@@ -49,8 +50,9 @@ impl DrawEngine {
                 width,
                 height,
             },
-            self.get_next_style(),
+            self.next_style_made(made),
             self.now_ms,
+            made.size_scale,
         );
         if kind == DrawElementType::Figure {
             element.figure = Some(self.next_figure.clone());

@@ -226,7 +226,8 @@ export function attachPointerInput(session: HostSession): () => void {
     }
     intercepted = false;
     engine.setCtrlHeld(event.ctrlKey || event.metaKey);
-    // Before the press, as Ctrl is: a stroke begins with how hard the pen came down.
+    // What came down, then how hard: both before the press, as Ctrl is.
+    engine.setPointerKind(event.pointerType);
     engine.setPointerPressure(event.pressure);
     engine.beginPointer(x, y, event.shiftKey, event.altKey);
   };
@@ -316,9 +317,14 @@ export function attachPointerInput(session: HostSession): () => void {
    * own, a drag it starts for itself. Forgets it, so the count it belongs to cannot stay
    * raised and decline every right press after it, and ends what it had open: no
    * pointerup follows a cancel.
+   *
+   * What it had drawn is kept, as it always was, but a press it never moved is no tap: a
+   * palm that rested on the glass with the pen in hand left a dot. Not the engine's
+   * `cancelPointer`, which is Escape and puts the pen away with the press.
    */
   const onPointerCancel = (event: PointerEvent) => {
     pointersDown.delete(event.pointerId);
+    if (session.down && event.pointerId === gesturePointer) engine.pressOnlyCloses();
     settleMissedRelease(event);
   };
 
@@ -395,6 +401,10 @@ export function attachPointerInput(session: HostSession): () => void {
   const onTouchMove = (event: TouchEvent) => {
     if (event.cancelable) event.preventDefault();
   };
+
+  // Until something has pressed, what the page is most likely drawn on with: the Smoothing
+  // row shows what the next stroke gets, and on a tablet that is a finger's.
+  if (view.matchMedia?.("(pointer: coarse)").matches) engine.setPointerKind("touch");
 
   canvas.addEventListener("wheel", onWheel, { passive: false });
   canvas.addEventListener("touchmove", onTouchMove, { passive: false });
