@@ -37,7 +37,7 @@ use std::collections::{HashMap, HashSet};
 use crate::camera::{Point, WorldBounds};
 use crate::scene::element::{DrawElement, DrawElementType, FillStyle};
 use crate::scene::geometry::{
-    distance_to_segment, element_bounds, element_outline, is_transparent, outline_edges,
+    distance_to_segment, element_outline, element_outline_bounds, is_transparent, outline_edges,
     outline_is_closed, polygon_area, polygon_includes_point, polygon_includes_point_non_zero,
     polygon_signed_area, segment_intersection_point,
 };
@@ -156,6 +156,10 @@ pub enum BucketFillFailure {
     TooSmall,
     /// The ring collapsed under simplification.
     InvalidPolygon,
+    /// The region is a shape, or paint already there, that someone else in the room holds:
+    /// colouring it would write on what is theirs (`engine/peers.rs`). The search itself
+    /// never says so — it reads the board, not the room.
+    Held,
 }
 
 /// Where the fill goes in the scene order, relative to an existing element.
@@ -2311,9 +2315,14 @@ enum Take {
     NearSegments,
 }
 
-/// What the collection of boundary segments needs to know about every element, read once
-/// a click: its box, whether its line can hold paint in, whether its colour hides what is
-/// under it.
+/// What a click needs to know about every element, read once: its box, whether its line can
+/// hold paint in, whether its colour hides what is under it.
+///
+/// The box is of the element **as it stands, turned** (`element_outline_bounds`), as
+/// Excalidraw's is (`getElementBounds`, at each of its uses in
+/// `packages/element/src/bucketFill.ts@1118751f`). `element_bounds` is the box before the
+/// turn: a long line turned upright was left out of a search it ran right through, and the
+/// paint went across it.
 struct Board<'a> {
     elements: &'a [&'a DrawElement],
     options: &'a BucketFillOptions,
@@ -2328,7 +2337,7 @@ impl<'a> Board<'a> {
         Self {
             elements,
             options,
-            bounds: elements.iter().map(|e| element_bounds(e)).collect(),
+            bounds: elements.iter().map(|e| element_outline_bounds(e)).collect(),
             eligible: elements.iter().map(|e| is_eligible_boundary(e)).collect(),
             covers: elements.iter().map(|e| renders_opaque_fill(e)).collect(),
             shapes: std::cell::RefCell::new(HashMap::new()),
@@ -2703,9 +2712,9 @@ pub fn compute_bucket_fill(
         .map(|o| o.id.as_str());
 
     // 4. Resolve the face under the click.
-    let searched: Searched = if let Some(owner) = owner {
+    let searched: Searched = if let Some((index, owner)) = owner_index.zip(owner) {
         let pad = options.gap_tolerance + 2.0 + owner.stroke_width.max(1.0);
-        let search_bounds = expand_bounds(element_bounds(owner), pad);
+        let search_bounds = expand_bounds(board.bounds[index], pad);
         let built = board
             .collect(search_bounds, owner_index, Take::WholeElements)
             .and_then(|raw| Arrangement::build(&raw, options));
@@ -2836,11 +2845,10 @@ pub fn compute_bucket_fill(
         b
     };
 
-    let mark_inside_region = |element: &DrawElement| -> bool {
-        if !bounds_intersect(region_bounds, element_bounds(element)) {
+    let mark_inside_region = |element: &DrawElement, b: WorldBounds| -> bool {
+        if !bounds_intersect(region_bounds, b) {
             return false;
         }
-        let b = element_bounds(element);
         let mut samples = vec![Point {
             x: (b.min_x + b.max_x) / 2.0,
             y: (b.min_y + b.max_y) / 2.0,
@@ -2861,8 +2869,8 @@ pub fn compute_bucket_fill(
     // Whether the element's paint overlaps the region anywhere. Sampled both ways —
     // outline inside the region, region ring inside the element — so partial overlap and
     // containment either way are caught. Exactness does not matter for a z-order call.
-    let paint_overlaps_region = |element: &DrawElement| -> bool {
-        if !bounds_intersect(region_bounds, element_bounds(element)) {
+    let paint_overlaps_region = |element: &DrawElement, b: WorldBounds| -> bool {
+        if !bounds_intersect(region_bounds, b) {
             return false;
         }
         if is_point_in_element(point, element) {
@@ -2886,17 +2894,17 @@ pub fn compute_bucket_fill(
 
     let mut lowest_above: Option<&DrawElement> = None;
     let mut covering: Option<&DrawElement> = None;
-    for element in elements {
+    for (element, &bounds) in elements.iter().zip(&board.bounds) {
         // The coverer constraint is evaluated for every element, not just the ones that
         // must stay above: an opaque element overlapping the region away from the click —
         // or straddling its edge, centre outside — is neither a participant nor a sampled
         // in-region mark, and missing it would put the fill underneath it and let its
         // paint show through.
-        if renders_opaque_fill(element) && paint_overlaps_region(element) {
+        if renders_opaque_fill(element) && paint_overlaps_region(element, bounds) {
             covering = Some(element);
         }
         let must_stay_above = participant_ids.contains(&element.id)
-            || (renders_any_mark(element) && mark_inside_region(element));
+            || (renders_any_mark(element) && mark_inside_region(element, bounds));
         if must_stay_above && lowest_above.is_none() {
             lowest_above = Some(element);
         }

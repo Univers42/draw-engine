@@ -18,7 +18,7 @@
 //! says what every moving thing is doing at it, and nothing is written anywhere. At rest
 //! nothing moves.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -454,6 +454,9 @@ impl DrawEngine {
     /// `scene_cues`, `scene/rig.rs`), so a word written on the label was shown in the panel
     /// and never played.
     pub(super) fn entering_selection(&self) -> Vec<&DrawElement> {
+        // Told by a set: looked for in the list, a whole board selected cost its square —
+        // 2.5 s a read of 24,000 shapes in a test build — at every change of selection.
+        let mut seen: HashSet<&str> = HashSet::new();
         let mut entering: Vec<&DrawElement> = Vec::new();
         for element in self.panel_selection() {
             let element = element
@@ -462,7 +465,7 @@ impl DrawEngine {
                 .and_then(|shape| self.scene.get(shape))
                 .filter(|shape| !shape.is_deleted)
                 .unwrap_or(element);
-            if !is_frame(element) && !entering.iter().any(|one| one.id == element.id) {
+            if !is_frame(element) && seen.insert(&element.id) {
                 entering.push(element);
             }
         }

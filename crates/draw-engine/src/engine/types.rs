@@ -75,6 +75,9 @@ pub enum Notice {
     /// The click is inside a shape with a gap too wide to close for her. Nothing was
     /// painted. A fresh design, 2026-12-29.
     FillRegionOpen,
+    /// The click would have recoloured a shape, or paint, that someone else in the room
+    /// holds. Nothing was painted. A fresh design, 2026-12-30.
+    FillHeld,
 }
 
 #[derive(Clone, Debug, Default)]

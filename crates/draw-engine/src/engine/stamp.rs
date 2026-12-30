@@ -293,6 +293,55 @@ impl DrawEngine {
         self.scene.retain_baseline(|pending| pending != id);
     }
 
+    /// Gives the step the history is on, which is about to be replayed, what its elements
+    /// were only waiting for when it was recorded and have since: a picture, its plan, a
+    /// scene's sound ([`super::clipboard::inherit_picture`]).
+    ///
+    /// Only a step that takes an element off the board, or brings it back, needs it. A
+    /// replay that leaves the element on the board reads these off the live element. But a
+    /// tombstone keeps no bytes, so once a delete is done again the step's own copy is all
+    /// there is to come back from, and one recorded before the sound arrived brought the
+    /// scene back silent — on every screen, the tombstone having taken the sound from
+    /// theirs. The bytes are held once: here, instead of by the element about to go.
+    pub(super) fn fill_in_step(&mut self) {
+        let scene = &self.scene;
+        let lacks = |id: &String, side: &Option<Rc<DrawElement>>| {
+            side.as_ref()
+                .zip(scene.get(id))
+                .is_some_and(|(was, now)| super::clipboard::lacks_what_came(was, now))
+        };
+        let late: Vec<String> = self
+            .history
+            .current()
+            .changes
+            .iter()
+            .filter(|(id, change)| {
+                gone(&change.before) != gone(&change.after)
+                    && (lacks(id, &change.before) || lacks(id, &change.after))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        if late.is_empty() {
+            return;
+        }
+        self.history.amend_current(|step| {
+            let changes = Rc::make_mut(&mut step.changes);
+            for id in &late {
+                let (Some(change), Some(now)) = (changes.get_mut(id), scene.get(id)) else {
+                    continue;
+                };
+                for side in [&mut change.before, &mut change.after]
+                    .into_iter()
+                    .flatten()
+                {
+                    if super::clipboard::lacks_what_came(side, now) {
+                        super::clipboard::inherit_picture(Rc::make_mut(side), now);
+                    }
+                }
+            }
+        });
+    }
+
     /// Replays one step backwards (`forward == false`) or forwards, as a new edit.
     ///
     /// Every element the step changed is made what it was before it (or after), and

@@ -28,7 +28,8 @@ use crate::scene::{DrawElement, DrawElementType};
 pub enum PlanRefusal {
     /// No live picture by that id.
     NotAPicture,
-    /// Something is being changed or played right now: ask again once it is still.
+    /// The picture is held by someone else, or something is being changed or played right
+    /// now: ask again once it is still.
     Busy,
     /// Not what `draw-trace` produces.
     Malformed,
@@ -114,7 +115,10 @@ impl DrawEngine {
     /// then scribbled in and not asked about again.
     ///
     /// No step of undo; stamped, saved and sent. Refused while a gesture is under way or
-    /// a scene is being played, because either would see the picture change under it.
+    /// a scene is being played, because either would see the picture change under it — and
+    /// while someone else holds the picture, who may have taken it since
+    /// [`Self::pictures_wanting_plan`] named it: stamped then, the picture as it stands
+    /// here could win over what they are doing to it. It is named again once they let go.
     pub fn set_draw_plan(
         &mut self,
         image_id: &str,
@@ -127,7 +131,7 @@ impl DrawEngine {
         else {
             return Err(PlanRefusal::NotAPicture);
         };
-        if self.is_mid_change() || self.is_playing() {
+        if self.is_mid_change() || self.is_playing() || self.is_held(image_id) {
             return Err(PlanRefusal::Busy);
         }
         let plan = match lines {

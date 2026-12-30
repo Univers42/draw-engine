@@ -37,15 +37,6 @@ pub(super) fn inherit_sound(copy: &mut DrawElement, existing: &DrawElement) {
     }
 }
 
-/// Whether the only thing to take from `incoming` is its sound: a copy the merge would
-/// not take — the same edit as the scene's, or an older one — that has the sound of the
-/// very take the scene's names and lacks. A sound too big for the live link always
-/// arrives this way: after the edit that named it, from the stored copy, by when the
-/// scene here may have been renamed or moved again.
-pub(super) fn brings_sound(incoming: &DrawElement, existing: &DrawElement) -> bool {
-    lacks_sound(existing, incoming) && !super::clipboard::remote_wins(incoming, existing)
-}
-
 impl DrawEngine {
     fn live_frame(&self, frame_id: &str) -> Option<&DrawElement> {
         self.scene

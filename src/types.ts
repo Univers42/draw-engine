@@ -798,7 +798,9 @@ export type DrawNotice =
   /** The region was filled, and a gap wider than the bucket's own tolerance was closed. */
   | "fill-closed-a-gap"
   /** The click is inside a shape with a gap too wide to close. Nothing was painted. */
-  | "fill-region-open";
+  | "fill-region-open"
+  /** The click would have recoloured something another person holds. Nothing was painted. */
+  | "fill-held";
 
 export interface DrawEngineOptions {
   canvas: HTMLCanvasElement;

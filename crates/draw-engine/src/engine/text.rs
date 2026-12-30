@@ -490,7 +490,8 @@ impl DrawEngine {
     /// and the box is the only thing the person moved.
     ///
     /// Does nothing to auto-sizing text, which has no width of its own to impose. A
-    /// resize handle must not silently change what an element *is*.
+    /// resize handle must not silently change what an element *is*. Nor to one someone else
+    /// holds.
     pub fn set_text_box_width(&mut self, id: &str, width: f64) {
         let Some(element) = self.scene.get(id).cloned() else {
             return;
@@ -498,6 +499,7 @@ impl DrawEngine {
         if element.kind != DrawElementType::Text
             || element.container_id.is_some()
             || crate::scene::is_auto_resize(&element)
+            || self.is_held(id)
         {
             return;
         }
@@ -513,7 +515,8 @@ impl DrawEngine {
 
     /// Writes `text` into the text `id` and commits it, in one call — the edit before
     /// the typing session (`text_session.rs`), kept for hosts that write text whole. It
-    /// ends a session open on the same text, with no layout of its own.
+    /// ends a session open on the same text, with no layout of its own. Nothing is written
+    /// on a text someone else holds, or on the label of a shape they hold.
     pub fn set_element_text(&mut self, id: &str, text: &str) {
         self.drop_text_session(Some(id));
         self.set_element_text_step(id, text);
@@ -523,6 +526,9 @@ impl DrawEngine {
     /// The one-shot write: what the session's commit does, with no floor for the shape to
     /// shrink to and the selection let go of when the text goes.
     fn set_element_text_step(&mut self, id: &str, text: &str) {
+        if self.is_held(id) {
+            return;
+        }
         let Some(element) = self.scene.get(id).cloned() else {
             return;
         };

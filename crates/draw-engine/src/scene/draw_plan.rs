@@ -391,9 +391,13 @@ impl DrawPlan {
     }
 
     /// Reads a stored plan. `None` for anything that is not one — a text of some other
-    /// generation, or one cut short: a plan that cannot be read is no plan, and its
-    /// picture is scribbled in.
+    /// generation, one cut short, or one longer than [`MAX_DRAW_PLAN_LENGTH`], which this
+    /// engine never writes and every save of the board would be refused for: a plan that
+    /// cannot be read is no plan, and its picture is scribbled in.
     pub fn decode(text: &str) -> Option<Self> {
+        if text.len() > MAX_DRAW_PLAN_LENGTH {
+            return None;
+        }
         let bytes = base64_decode(text.strip_prefix(PREFIX)?)?;
         let mut at = 0usize;
         let mut word = |bytes: &[u8]| -> Option<f64> {

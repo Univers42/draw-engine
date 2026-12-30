@@ -14,6 +14,10 @@ impl DrawEngine {
     /// an existing one recoloured in place when the same region is clicked twice. The
     /// geometry is entirely `scene::bucket_fill`'s; this is only the part that turns a
     /// polygon into an element and puts it in the right place in the stack.
+    ///
+    /// `Held`, and nothing painted, where that element is there already and someone else
+    /// in the room holds it. New paint is not laid over it instead: it would hide what they
+    /// are working on, and stay behind when they move it.
     pub fn bucket_fill_at(&mut self, sx: f64, sy: f64) -> Result<String, BucketFillFailure> {
         let point = self.screen_to_world(sx, sy);
         let options = BucketFillOptions {
@@ -33,6 +37,9 @@ impl DrawEngine {
         // The region is exactly some shape's own inside: colour that shape rather than
         // laying a separate polygon over it. See `colour_the_shape_itself`.
         if let Some(id) = self.shape_to_colour(&fill, &live) {
+            if self.is_held(&id) {
+                return Err(BucketFillFailure::Held);
+            }
             return Ok(self.colour_the_shape_itself(&id));
         }
 
@@ -44,6 +51,9 @@ impl DrawEngine {
             .rev()
             .find(|e| is_restylable_fill(e, &fill.scene_points))
         {
+            if self.is_held(&existing.id) {
+                return Err(BucketFillFailure::Held);
+            }
             let mut next = existing.clone();
             let style = self.get_next_style();
             next.background_color = fill_color(&style.background_color);
@@ -285,6 +295,8 @@ impl DrawEngine {
             // She aimed at a shape and its gap is one she can see. Told what to do about
             // it, which "no enclosed region" does not.
             BucketFillFailure::Leaking => Some(Notice::FillRegionOpen),
+            // Whose it is, and that it can be coloured once they let go.
+            BucketFillFailure::Held => Some(Notice::FillHeld),
             // All three mean the same thing to the person clicking: there is no region
             // here to paint. Which stage refused is a fact about the algorithm.
             BucketFillFailure::OpenRegion

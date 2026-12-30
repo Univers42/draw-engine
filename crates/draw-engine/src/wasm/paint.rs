@@ -65,6 +65,21 @@ struct Picture {
     /// that could not be read as well, and such a one paints nothing. Nor is it read off
     /// `naturalWidth`, which a browser may leave at 0 for a sound SVG that says no size.
     broken: std::rc::Rc<std::cell::Cell<bool>>,
+    /// What the browser calls when the picture is there, and when it is given up. Owned
+    /// here, and not handed to JavaScript as `Closure::once_into_js` does: such a closure
+    /// holds itself until it is called, and of these two only ever one is — so every
+    /// picture decoded left the other behind for the life of the page, its function and
+    /// its place in the reference table with it.
+    _heard: [wasm_bindgen::closure::Closure<dyn FnMut()>; 2],
+}
+
+impl Drop for Picture {
+    /// Its handlers go with it, so the image must not call them: one let go of while it was
+    /// still decoding has nobody waiting for it.
+    fn drop(&mut self) {
+        self.image.set_onload(None);
+        self.image.set_onerror(None);
+    }
 }
 
 impl Picture {
@@ -116,28 +131,29 @@ fn decoded_image(element: &DrawElement) -> Option<web_sys::HtmlImageElement> {
         // Only a picture whose faint box somebody has seen changes what is on screen by
         // arriving: one got ready ahead of its scene (`pictures.rs`) repaints nothing.
         let id = element.id.clone();
-        let on_load = wasm_bindgen::closure::Closure::once_into_js(move || {
+        let on_load = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
             if super::pictures::arrived(&id) {
                 invalidate_layer();
                 super::request_repaint();
             }
         });
-        image.set_onload(Some(on_load.unchecked_ref()));
+        image.set_onload(Some(on_load.as_ref().unchecked_ref()));
         let broken = std::rc::Rc::new(std::cell::Cell::new(false));
         let gives_up = broken.clone();
-        let on_error = wasm_bindgen::closure::Closure::once_into_js(move || {
+        let on_error = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
             gives_up.set(true);
             // It may have been painted between being done with and being given up, as
             // nothing: its faint box is still to come.
             invalidate_layer();
             super::request_repaint();
         });
-        image.set_onerror(Some(on_error.unchecked_ref()));
+        image.set_onerror(Some(on_error.as_ref().unchecked_ref()));
         image.set_src(data_url);
         let picture = Picture {
             len: data_url.len(),
             image,
             broken,
+            _heard: [on_load, on_error],
         };
         let ready = picture.ready();
         cache.insert(element.id.clone(), picture);

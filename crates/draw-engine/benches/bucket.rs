@@ -70,9 +70,34 @@ fn scene(count: usize, gap: f64) -> Vec<DrawElement> {
     out
 }
 
+/// [`scene`] with every blade turned: its box is then read off its points, turned one by
+/// one, and not off the box it is stored with.
+fn turned_scene(count: usize) -> Vec<DrawElement> {
+    let mut out = scene(count, 0.0);
+    for (k, blade) in out.iter_mut().skip(1).take(count).enumerate() {
+        blade.angle = 0.1 + (k % 60) as f64 / 10.0;
+    }
+    out
+}
+
 fn bucket(c: &mut Criterion) {
     let mut group = c.benchmark_group("bucket");
     for count in [200usize, 1000, 3300] {
+        let board = turned_scene(count);
+        let refs: Vec<&DrawElement> = board.iter().collect();
+        let options = BucketFillOptions::default();
+        group.bench_function(format!("turned_of_{count}"), |b| {
+            b.iter(|| {
+                black_box(compute_bucket_fill(
+                    Point {
+                        x: MIDDLE.0,
+                        y: MIDDLE.1,
+                    },
+                    &refs,
+                    &options,
+                ))
+            });
+        });
         for (name, gap, at) in [
             ("closed", 0.0, MIDDLE),
             ("gap", 12.0, MIDDLE),

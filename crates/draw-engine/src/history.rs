@@ -72,6 +72,13 @@ impl<T: Clone> SnapshotHistory<T> {
         &self.stack[self.index]
     }
 
+    /// Changes the entry the history is on now, without its being a step: nothing is
+    /// pushed, and what was undone is still there to be done again.
+    pub fn amend_current(&mut self, change: impl FnOnce(&mut T)) {
+        change(&mut self.stack[self.index]);
+        self.current = (self.signature)(&self.stack[self.index]);
+    }
+
     pub fn reset(&mut self, value: T) {
         self.current = (self.signature)(&value);
         self.stack = vec![value];

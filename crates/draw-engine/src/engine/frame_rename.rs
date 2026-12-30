@@ -46,9 +46,10 @@ impl DrawEngine {
     }
 
     /// Opens the host's input over `frame_id`'s name — pushes one [`FrameRenameRequest`],
-    /// the way [`super::text::DrawEngine::request_text_edit`] opens a text.
+    /// the way [`super::text::DrawEngine::request_text_edit`] opens a text. Not for a frame
+    /// someone else holds, whose name would not be written.
     pub(crate) fn request_frame_rename(&mut self, frame_id: &str) {
-        let Some(frame) = self.scene.get(frame_id).filter(|el| !el.is_deleted) else {
+        let Some(frame) = self.writable_frame(frame_id) else {
             return;
         };
         let (x, y, width, height) = self.frame_name_box(frame);
@@ -68,14 +69,10 @@ impl DrawEngine {
     /// the stamp moving with it (`apply_patches`, `engine/arrange.rs`). Emptied, the name
     /// falls back to the generic default the way the oracle's `resetEditingFrame` does
     /// (`frame.name?.trim() || null`) — never blank, only ever unnamed. A no-op, with no
-    /// step taken, when nothing actually changes, or when `id` is not a live frame.
+    /// step taken, when nothing actually changes, when `id` is not a live frame, or when
+    /// someone else holds it — taken, perhaps, while the name was being typed.
     pub fn rename_frame(&mut self, id: &str, name: &str) {
-        let Some(mut next) = self
-            .scene
-            .get(id)
-            .filter(|el| !el.is_deleted && is_frame(el))
-            .cloned()
-        else {
+        let Some(mut next) = self.writable_frame(id).cloned() else {
             return;
         };
         let trimmed = name.trim();

@@ -51,6 +51,29 @@ fn lacks_picture(copy: &DrawElement, existing: &DrawElement) -> bool {
         && existing.data_url.is_some()
 }
 
+/// Whether `copy` is a live image missing the line plan `existing` has, and the plan is
+/// its own picture's.
+///
+/// A copy with no picture said is one it was left off, or a tombstone it was taken from:
+/// an image's picture never changes, so it is the same one. Two that are both there and
+/// differ are not, and a plan is never put on bytes it was not read off.
+fn lacks_plan(copy: &DrawElement, existing: &DrawElement) -> bool {
+    copy.kind == DrawElementType::Image
+        && !copy.is_deleted
+        && copy.draw_plan.is_none()
+        && existing.draw_plan.is_some()
+        && (copy.data_url.is_none()
+            || existing.data_url.is_none()
+            || copy.data_url == existing.data_url)
+}
+
+/// Whether `copy` misses anything [`inherit_picture`] would give it from `existing`.
+pub(super) fn lacks_what_came(copy: &DrawElement, existing: &DrawElement) -> bool {
+    lacks_picture(copy, existing)
+        || lacks_plan(copy, existing)
+        || super::voice::lacks_sound(copy, existing)
+}
+
 /// Gives `copy` the picture this scene already has for it.
 ///
 /// An image's picture never changes once it has one, so peers send it once and leave it
@@ -64,26 +87,22 @@ pub(super) fn inherit_picture(copy: &mut DrawElement, existing: &DrawElement) {
     if lacks_picture(copy, existing) {
         copy.data_url = existing.data_url.clone();
     }
-    if copy.kind == DrawElementType::Image
-        && !copy.is_deleted
-        && copy.draw_plan.is_none()
-        && existing.draw_plan.is_some()
-        && (copy.data_url.is_none() || copy.data_url == existing.data_url)
-    {
+    if lacks_plan(copy, existing) {
         copy.draw_plan.clone_from(&existing.draw_plan);
     }
     // A scene's voice is carried the same way (`voice.rs`).
     super::voice::inherit_sound(copy, existing);
 }
 
-/// Whether the only thing to take from `incoming` is its picture, and the plan read off
-/// it: a copy the merge would not take — the same edit as the scene's, or an older one —
-/// that has the picture the scene's lacks. An edit overtook the picture's first arrival; or
-/// the picture was too big for the live link and comes later, from the stored copy, by when
-/// the image here may have been moved again. A picture never changes once an image has one,
-/// so an older copy's picture is the picture.
-fn brings_picture(incoming: &DrawElement, existing: &DrawElement) -> bool {
-    lacks_picture(existing, incoming) && !remote_wins(incoming, existing)
+/// Whether the only thing to take from `incoming` is what the scene's copy was waiting
+/// for: a copy the merge would not take — the same edit as the scene's, or an older one —
+/// that has the picture, the plan or the sound the scene's lacks. An edit overtook the
+/// picture's first arrival; or the picture was too big for the live link and comes later,
+/// from the stored copy, by when the image here may have been moved again. A picture never
+/// changes once an image has one, so an older copy's picture is the picture, and its plan
+/// the plan; a sound is judged by its take (`voice.rs`).
+fn brings_what_came(incoming: &DrawElement, existing: &DrawElement) -> bool {
+    lacks_what_came(existing, incoming) && !remote_wins(incoming, existing)
 }
 
 impl DrawEngine {
@@ -174,6 +193,7 @@ impl DrawEngine {
         if self.text_session.is_some() || !self.history.can_undo() {
             return;
         }
+        self.fill_in_step();
         let step = self.history.current().clone();
         self.history.undo();
         self.replay_step(&step, false);
@@ -184,9 +204,11 @@ impl DrawEngine {
         if self.text_session.is_some() {
             return;
         }
-        let Some(step) = self.history.redo().cloned() else {
+        if self.history.redo().is_none() {
             return;
-        };
+        }
+        self.fill_in_step();
+        let step = self.history.current().clone();
         self.replay_step(&step, true);
         self.after_history_step(&step.selection.1);
     }
@@ -262,25 +284,29 @@ impl DrawEngine {
 
         let mut changed = false;
         for mut element in incoming {
-            // Only the bytes ours lacks: a picture, with the plan read off it, or a scene's
-            // sound, which arrives after the edit that named it whenever it is too big for
-            // the live link and comes by the stored copy. Taken while ours is being dragged
+            // Only what ours lacks: a picture, the plan read off it, or a scene's sound,
+            // which arrives after the edit that named it whenever it is too big for the
+            // live link and comes by the stored copy. Taken while ours is being dragged
             // too, and kept if the drag is not (`Scene::fill_in`).
-            if self.scene.get(&element.id).is_some_and(|existing| {
-                brings_picture(&element, existing) || super::voice::brings_sound(&element, existing)
-            }) {
+            if self
+                .scene
+                .get(&element.id)
+                .is_some_and(|existing| brings_what_came(&element, existing))
+            {
                 self.scene
                     .fill_in(&element.id, |ours| inherit_picture(ours, &element));
                 changed = true;
                 continue;
             }
             if pending.contains(&element.id) {
-                // The bytes it brings are the picture's and the take's own, whoever's edit
-                // wins: refused with the rest, they were gone from here once ours did.
-                if self.scene.get(&element.id).is_some_and(|existing| {
-                    lacks_picture(existing, &element)
-                        || super::voice::lacks_sound(existing, &element)
-                }) {
+                // The bytes it brings, and the plan, are the picture's and the take's own,
+                // whoever's edit wins: refused with the rest, they were gone from here once
+                // ours did.
+                if self
+                    .scene
+                    .get(&element.id)
+                    .is_some_and(|existing| lacks_what_came(existing, &element))
+                {
                     self.scene
                         .fill_in(&element.id, |ours| inherit_picture(ours, &element));
                     changed = true;
