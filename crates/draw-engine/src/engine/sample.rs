@@ -21,7 +21,7 @@
 use crate::camera::Camera;
 use crate::engine::{DrawEngine, PaintView};
 use crate::export::palette::parse_css_color;
-use crate::scene::{is_image, is_transparent, DrawElement};
+use crate::scene::{is_image, needs_frame_clip, DrawElement};
 
 /// The side of the square of pixels a sample is read off.
 pub const SAMPLE_SIDE: u32 = 5;
@@ -78,8 +78,9 @@ pub fn sampled_colour(pixels: &[u8], own: &[&str]) -> Option<String> {
     let ([r, g, b, _], _) = best?;
     let nearest = own
         .iter()
-        .filter(|color| !is_transparent(color))
         .filter_map(|color| Some((*color, parse_css_color(color)?)))
+        // One that paints nothing is not what is seen, however it says so.
+        .filter(|(_, (.., alpha))| *alpha > 0.0)
         .min_by_key(|(_, (or, og, ob, _))| {
             [(r, *or), (g, *og), (b, *ob)]
                 .iter()
@@ -135,6 +136,15 @@ impl DrawEngine {
             .filter(|el| !el.is_deleted && el.opacity > 0.0 && typed != Some(el.id.as_str()))
             .filter(|el| underlays || !el.is_underlay())
             .filter(|el| crate::render::bounds::intersects_viewport(el, &under))
+            // Nor what its scene cuts off here: the view has the edge of a scene to cut it off
+            // at only where that scene is in the square ([`Self::bare_view`]).
+            .filter(|el| {
+                let frame = el.frame_id.as_deref().and_then(|id| self.live_frame(id));
+                frame.is_none_or(|frame| {
+                    crate::render::bounds::intersects_viewport(frame, &under)
+                        || !needs_frame_clip(el, frame)
+                })
+            })
             .map(|el| {
                 let own = if is_image(el) {
                     Vec::new()

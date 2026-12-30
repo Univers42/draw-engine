@@ -152,3 +152,48 @@ fn bare_paper_gives_the_stored_paper() {
     engine.set_theme(theme);
     assert_eq!(engine.paper_colour(), "#ffffff");
 }
+
+// ── Found by the reviewer of the pull request, 2026-12-30 ───────────────────────────
+
+#[test]
+fn a_colour_that_paints_nothing_is_no_answer_however_it_is_written() {
+    let red = square(|_, _| [255, 0, 0, 255]);
+    for clear in ["rgba(255,0,0,0)", "rgba(255 0 0 / 0)", "#ff000000", "#f000"] {
+        assert_eq!(
+            sampled_colour(&red, &[clear, "#ff0000"]).as_deref(),
+            Some("#ff0000"),
+            "{clear}"
+        );
+    }
+}
+
+#[test]
+fn what_its_scene_cuts_off_is_not_under_the_point() {
+    let mut frame = create_element_default(
+        DrawElementType::Frame,
+        Geometry {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 100.0,
+        },
+    );
+    frame.id = "one".into();
+    let mut child = filled(box_at(50.0, 20.0, 300.0, 60.0));
+    child.id = "child".into();
+    child.frame_id = Some("one".into());
+    let mut engine = engine_with_scene(vec![child, frame]);
+    engine.set_viewport(800.0, 600.0, 2.0);
+    let under = |engine: &DrawEngine, x: f64| -> Vec<String> {
+        let found = engine.sampled_at(x, 50.0);
+        found.into_iter().map(|(el, _)| el.id).collect()
+    };
+    assert!(under(&engine, 70.0).contains(&"child".to_owned()));
+    assert_eq!(under(&engine, 250.0), Vec::<String>::new());
+    // At the edge itself both are there, and the painter has the edge to cut it off at.
+    assert!(under(&engine, 100.0).contains(&"child".to_owned()));
+    assert!(engine
+        .sample_view(100.0, 50.0)
+        .frame_clips
+        .contains_key("child"));
+}

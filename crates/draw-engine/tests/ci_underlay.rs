@@ -1167,3 +1167,215 @@ fn the_scene_a_picture_was_laid_in_is_shown_clear_of_the_panels() {
     assert!(engine.get_selection().is_empty());
     assert!(!engine.zoom_to_fit_scene("gone"));
 }
+
+// ── Found by the reviewer of the pull request, 2026-12-30 ───────────────────────────
+
+fn order_of(engine: &DrawEngine) -> Vec<String> {
+    engine
+        .get_scene()
+        .into_iter()
+        .filter(|el| !el.is_deleted)
+        .map(|el| el.id)
+        .collect()
+}
+
+fn card_in(id: &str, frame: Option<&str>) -> DrawElement {
+    let mut card = create_element_default(
+        DrawElementType::Image,
+        Geometry {
+            x: 100.0,
+            y: 50.0,
+            width: 400.0,
+            height: 300.0,
+        },
+    );
+    card.id = id.into();
+    card.data_url = Some(CARD.into());
+    card.frame_id = frame.map(Into::into);
+    card
+}
+
+fn traced_card(frame: Option<&str>) -> DrawElement {
+    let mut card = card_in("card", frame);
+    card.underlay = Some(true);
+    card.locked = Some(true);
+    card.opacity = UNDERLAY_STRENGTH;
+    card
+}
+
+#[test]
+fn a_line_sent_back_does_not_go_under_it() {
+    for mode in [ZOrderMode::Back, ZOrderMode::Backward] {
+        let mut engine = engine_with_scene(vec![
+            traced_card(Some("one")),
+            stroke_in("a", 200.0, 200.0, Some("one")),
+            stroke_in("b", 300.0, 200.0, Some("one")),
+            scene_at("one", 0.0, 0.0),
+        ]);
+        engine.select(vec!["b".into()]);
+        engine.reorder_selection(mode);
+        assert_eq!(order_of(&engine), ["card", "b", "a", "one"], "{mode:?}");
+        // Already the lowest line there is: nothing moves, and it takes no step.
+        engine.reorder_selection(mode);
+        assert_eq!(order_of(&engine), ["card", "b", "a", "one"], "{mode:?}");
+        engine.undo();
+        assert_eq!(order_of(&engine), ["card", "a", "b", "one"], "{mode:?}");
+    }
+}
+
+#[test]
+fn it_stays_over_its_ground_and_with_its_scene_whatever_is_reordered() {
+    let ground = {
+        let mut ground = filled(box_at(0.0, 0.0, 800.0, 450.0));
+        ground.id = "ground".into();
+        ground.frame_id = Some("one".into());
+        ground
+    };
+    let scene = || {
+        let mut engine = engine_with_scene(vec![
+            stroke_in("loose", 1200.0, 200.0, None),
+            ground.clone(),
+            traced_card(Some("one")),
+            stroke_in("line", 200.0, 200.0, Some("one")),
+            scene_at("one", 0.0, 0.0),
+        ]);
+        look_at(&mut engine, 0.0, 0.0);
+        engine
+    };
+    // One press, and the line is under the ground: no press is spent on the picture.
+    let mut engine = scene();
+    engine.select(vec!["line".into()]);
+    engine.reorder_selection(ZOrderMode::Backward);
+    assert_eq!(
+        order_of(&engine),
+        ["loose", "line", "ground", "card", "one"]
+    );
+    // The whole scene goes, and takes it along where it was.
+    let mut engine = scene();
+    engine.select(vec!["one".into()]);
+    engine.reorder_selection(ZOrderMode::Back);
+    assert_eq!(
+        order_of(&engine),
+        ["ground", "card", "line", "one", "loose"]
+    );
+    // And what is in no scene steps over the scene, picture and all.
+    let mut engine = scene();
+    engine.select(vec!["loose".into()]);
+    engine.reorder_selection(ZOrderMode::Forward);
+    assert_eq!(
+        order_of(&engine),
+        ["ground", "card", "line", "one", "loose"]
+    );
+}
+
+#[test]
+fn a_scene_deleted_leaves_the_picture_someone_else_holds() {
+    let (mut engine, id) = traced();
+    held(&mut engine, &id);
+    let theirs = get(&engine, &id);
+    engine.select(vec!["one".into()]);
+    engine.delete_selection();
+    assert!(!is_live(&engine, "one"));
+    assert_eq!(get(&engine, &id), theirs, "it is in their hand");
+    // Let go of, it is one in no scene, and goes as those do.
+    engine.set_peers(Vec::new());
+    assert_eq!(engine.remove_underlays(None), 1);
+}
+
+#[test]
+fn a_scene_rubbed_out_leaves_the_picture_someone_else_holds() {
+    let (mut engine, id) = traced();
+    held(&mut engine, &id);
+    let theirs = get(&engine, &id);
+    engine.set_tool(DrawTool::Eraser);
+    // Across the edge of the scene, clear of the line in it.
+    drag(&mut engine, (600.0, 480.0), (600.0, 420.0));
+    assert!(!is_live(&engine, "one"));
+    assert_eq!(get(&engine, &id), theirs, "it is in their hand");
+}
+
+#[test]
+fn a_picture_that_is_no_longer_one_is_not_in_hand() {
+    let board = || {
+        let mut engine = engine_with_scene(vec![
+            card_in("card", Some("one")),
+            stroke_in("line", 200.0, 200.0, Some("one")),
+            scene_at("one", 0.0, 0.0),
+        ]);
+        look_at(&mut engine, 0.0, 0.0);
+        engine.select(vec!["card".into()]);
+        assert!(engine.set_underlay("card", true));
+        assert!(engine.adjust_underlay("card"));
+        engine
+    };
+    // By an undo of what made it one.
+    let mut engine = board();
+    engine.undo();
+    assert_eq!(engine.get_selection(), ["card"]);
+    assert_eq!(engine.tracing_facts().adjusting, None);
+    engine.reorder_selection(ZOrderMode::Front);
+    assert_eq!(order_of(&engine), ["line", "one", "card"]);
+
+    // By somebody else.
+    let mut engine = board();
+    let mut theirs = get(&engine, "card");
+    theirs.underlay = None;
+    theirs.locked = None;
+    theirs.version += 1;
+    let patch = serde_json::json!({ "type": "osidraw", "elements": [theirs] });
+    assert!(engine.apply_remote_patch(&patch.to_string()));
+    assert_eq!(engine.tracing_facts().adjusting, None);
+    engine.select(vec!["card".into()]);
+    engine.reorder_selection(ZOrderMode::Front);
+    assert_eq!(order_of(&engine), ["line", "one", "card"]);
+}
+
+#[test]
+fn what_is_pinned_to_a_picture_that_becomes_one_is_not_carried_by_it() {
+    let mut card = card_in("card", Some("one"));
+    card.acts = Some(vec![Act {
+        over: Some(0.0),
+        dx: Some(50.0),
+        ..Act::new(0.0)
+    }]);
+    let mut hand = stroke_in("hand", 200.0, 200.0, Some("one"));
+    hand.joint = Some(Joint {
+        to: Some("card".into()),
+        ..Joint::at(0.0, 0.0)
+    });
+    let mut engine = engine_with_scene(vec![card, hand, scene_at("one", 0.0, 0.0)]);
+    let pinned_to = |engine: &mut DrawEngine| {
+        engine.select(vec!["hand".into()]);
+        let rig = engine.selection_style().enter.expect("a stroke enters").rig;
+        match rig.joint {
+            Shared::All(joint) => joint.and_then(|joint| joint.to),
+            Shared::Mixed => panic!("one stroke"),
+        }
+    };
+    let carried = |engine: &DrawEngine| {
+        let scene = engine.get_scene();
+        let shown = draw_engine::scene::rig::scene_motion(scene.iter(), |_| true, 1000.0);
+        let posed = draw_engine::scene::rig::scene_pose(scene.iter(), |_| Some(1000.0), |_| true);
+        [shown, posed].map(|moved| moved.get("hand").is_some_and(|by| !by.is_still()))
+    };
+    assert_eq!(
+        carried(&engine),
+        [true, true],
+        "by a picture in the drawing"
+    );
+    assert_eq!(pinned_to(&mut engine).as_deref(), Some("card"));
+    assert!(engine.set_underlay("card", true));
+    assert_eq!(carried(&engine), [false, false], "by one in no video");
+    assert_eq!(pinned_to(&mut engine), None, "and it says so");
+}
+
+#[test]
+fn one_made_at_another_scale_does_not_change_the_scale_of_an_export() {
+    let mut card = traced_card(None);
+    card.size_scale = Some(1_000_000.0);
+    let line = stroke_in("line", 0.0, 0.0, None);
+    let engine = engine_with_scene(vec![card, line.clone()]);
+    let bare = engine_with_scene(vec![line]);
+    let options = ExportOptions::default();
+    assert_eq!(engine.export_frame(&options), bare.export_frame(&options));
+}

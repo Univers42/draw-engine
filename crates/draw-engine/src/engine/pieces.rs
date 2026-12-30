@@ -179,13 +179,12 @@ impl<'a> Pieces<'a> {
         self.keys.contains(&Some(key))
     }
 
-    /// The one that says how the piece `key` enters: its first, and of what is not there
-    /// from the start when it holds any that is not.
+    /// The one that says how the piece `key` enters: its first of what is not there from the
+    /// start. `None` for a backdrop alone, which speaks for nothing drawn on it.
     fn speaker(&self, key: Option<f64>) -> Option<&'a DrawElement> {
-        let mut own = self.places.iter().filter(|place| place.key == key);
-        own.clone()
-            .find(|place| !place.there)
-            .or_else(|| own.next())
+        self.places
+            .iter()
+            .find(|place| place.key == key && !place.there)
             .map(|place| place.element)
     }
 
@@ -277,6 +276,32 @@ impl DrawEngine {
             })
             .collect();
         Pieces::of(&own, self.entrance_in(frame))
+    }
+
+    /// The last of `lines` to appear as they are **played**: a group's go by what its first
+    /// member says, and what is there from the start is before all the rest. `beside` is not
+    /// of the scene yet.
+    pub(super) fn last_to_appear<'a>(
+        &'a self,
+        lines: impl Iterator<Item = &'a DrawElement>,
+        beside: &str,
+    ) -> Option<String> {
+        let without = HashSet::from([beside.to_owned()]);
+        let mut scenes: HashMap<&str, Pieces<'_>> = HashMap::new();
+        lines
+            .map(|line| {
+                let place = line.frame_id.as_deref().and_then(|frame| {
+                    let pieces = scenes
+                        .entry(frame)
+                        .or_insert_with(|| self.pieces_of(frame, &without));
+                    pieces
+                        .place(&line.id)
+                        .map(|place| (!place.there, place.key))
+                });
+                (place, line)
+            })
+            .reduce(|last, next| if next.0 > last.0 { next } else { last })
+            .map(|(_, line)| line.id.clone())
     }
 
     /// How things enter in the scene `frame` that do not say.
@@ -650,8 +675,17 @@ impl DrawEngine {
                 .filter(|(of, _)| of == frame)
                 .map(|(_, key)| *key);
             // What has a line to go with goes where that line is in the stack, in a scene
-            // that plays in the order of it still.
-            let in_the_stack = asked.is_none() || (kept.is_some() && with.is_some());
+            // that plays in the order of it still. But the scene is only without a piece until
+            // this is back in it, when the one key it had was this one's, or that of what this
+            // stands in for.
+            let had_the_key = left.flatten().is_some()
+                || with.is_some_and(|with| {
+                    pieces.place(&with.id).is_none()
+                        && with.frame_id.as_deref() == Some(frame)
+                        && with.enter.as_ref().is_some_and(|enter| enter.at.is_some())
+                });
+            let in_the_stack =
+                !had_the_key && (asked.is_none() || (kept.is_some() && with.is_some()));
             let enter = if !cut && in_the_stack {
                 Entrance {
                     at: None,
@@ -662,6 +696,11 @@ impl DrawEngine {
                 // A line of the scene speaks as its piece does; what it stood in for and
                 // is gone, as it said itself.
                 match pieces.place(&with.id) {
+                    // Laid on what is there from the start, it is there with it.
+                    Some(place) if place.there => Entrance {
+                        kind: Some(EnterKind::None),
+                        ..as_piece(place.key)
+                    },
                     Some(place) => as_piece(place.key),
                     None => Entrance {
                         order,

@@ -141,7 +141,7 @@ impl<T: PartialEq> Shared<T> {
 #[serde(rename_all = "camelCase")]
 pub struct JointFacts {
     /// What it is pinned to: the id of a live element, and `None` for nothing — a pin to
-    /// what has been deleted reads as none, as it plays.
+    /// what has been deleted, or is only to trace over, reads as none, as it plays.
     pub to: Option<String>,
     /// What kind of thing that is, for the panel to say.
     pub to_kind: Option<DrawElementType>,
@@ -1769,7 +1769,7 @@ impl DrawEngine {
                 .as_ref()
                 .and_then(|joint| joint.to.as_deref())
                 .and_then(|to| self.scene.get(to))
-                .filter(|to| !to.is_deleted && !is_frame(to))
+                .filter(|to| !to.is_deleted && !is_frame(to) && !to.is_underlay())
                 .map(|to| {
                     shown(
                         to,
@@ -1805,7 +1805,7 @@ impl DrawEngine {
                 .filter(|joint| joint.is_place())
                 .and_then(|joint| joint.to.as_deref())
                 .and_then(|to| self.scene.get(to))
-                .filter(|to| !to.is_deleted && !is_frame(to))
+                .filter(|to| !to.is_deleted && !is_frame(to) && !to.is_underlay())
                 .filter(|to| !selected.iter().any(|own| own.id == to.id));
             if let Some(to) = to {
                 if !held.iter().any(|there| there.id == to.id) {
@@ -1824,7 +1824,7 @@ impl DrawEngine {
                     .to
                     .as_deref()
                     .and_then(|to| self.scene.get(to))
-                    .filter(|to| !to.is_deleted);
+                    .filter(|to| !to.is_deleted && !to.is_underlay());
                 JointFacts {
                     to: to.map(|to| to.id.clone()),
                     to_kind: to.map(|to| to.kind),

@@ -566,10 +566,8 @@ impl DrawEngine {
     /// walk of the whole board there cost the size of the board per move.
     pub(crate) fn carried_selection(&self) -> std::collections::HashSet<String> {
         // The tracing picture in hand is stored locked, and is what this hand moves.
-        if let Some(id) = self.adjusting_underlay.as_ref() {
-            if self.is_adjusting(id) {
-                return std::collections::HashSet::from([id.clone()]);
-            }
+        if let Some(id) = self.underlay_in_hand() {
+            return std::collections::HashSet::from([id.to_owned()]);
         }
         crate::edit::carried_by(
             self.selected_ids.iter().filter_map(|id| self.scene.get(id)),

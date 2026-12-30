@@ -1489,3 +1489,137 @@ fn a_line_drawn_beside_the_scene_she_is_cutting_is_said_to_be_in_no_piece() {
     assert_eq!(engine.piece_facts().scene, None);
     assert!(engine.piece_facts().outside);
 }
+
+// ── Found by the reviewer of the pull request, 2026-12-30 ───────────────────────────
+
+/// Four strokes round a square, piece by piece as `say` has each of them.
+fn walled(say: impl Fn(usize, DrawElement) -> DrawElement) -> (DrawEngine, Vec<String>) {
+    let mut engine = paper();
+    let ids: Vec<String> = [
+        ((100.0, 100.0), (200.0, 100.0)),
+        ((200.0, 100.0), (200.0, 200.0)),
+        ((200.0, 200.0), (100.0, 200.0)),
+        ((100.0, 200.0), (100.0, 100.0)),
+    ]
+    .iter()
+    .map(|&(from, to)| draws(&mut engine, from, to))
+    .collect();
+    let elements = live(&engine)
+        .into_iter()
+        .map(|el| match ids.iter().position(|id| *id == el.id) {
+            Some(nth) => say(nth, el),
+            None => el,
+        })
+        .collect();
+    (board(elements), ids)
+}
+
+fn colour_in(engine: &mut DrawEngine, x: f64, y: f64) -> String {
+    let at = world_to_screen(engine.camera, x, y);
+    engine.bucket_fill_at(at.x, at.y).expect("four walls")
+}
+
+#[test]
+fn colour_waits_for_the_line_that_is_played_last_and_not_for_the_highest_key() {
+    // The second wall says 3 and is played with its group, whose first says 1.
+    let (mut engine, walls) = walled(|nth, wall| match nth {
+        0 => grouped(keyed(wall, 1.0), &["g"]),
+        1 => grouped(keyed(wall, 3.0), &["g"]),
+        _ => keyed(wall, 2.0),
+    });
+    assert_eq!(step_of(&engine, &walls[1]), 0);
+    let colour = colour_in(&mut engine, 150.0, 150.0);
+    assert_eq!(key_of(&engine, &colour), Some(2.0));
+    assert_eq!(step_of(&engine, &colour), step_of(&engine, &walls[2]));
+}
+
+#[test]
+fn colour_round_which_all_is_there_from_the_start_is_there_too() {
+    let (mut engine, _) = walled(|_, wall| entering(keyed(wall, 2.0), EnterKind::None));
+    let colour = colour_in(&mut engine, 150.0, 150.0);
+    assert_eq!(enter_of(&engine, &colour).kind, Some(EnterKind::None));
+
+    // And with one of its lines drawn, it waits for that one, whatever the others' key.
+    let (mut engine, walls) = walled(|nth, wall| match nth {
+        0 => keyed(wall, 2.0),
+        _ => entering(keyed(wall, 3.0), EnterKind::None),
+    });
+    let colour = colour_in(&mut engine, 150.0, 150.0);
+    assert_eq!(enter_of(&engine, &colour), enter_of(&engine, &walls[0]));
+}
+
+#[test]
+fn what_is_drawn_after_a_piece_of_backdrop_alone_is_no_backdrop() {
+    let mut engine = board(vec![
+        stroke("a", ONE),
+        entering(keyed(stroke("sky", ONE), 2.0), EnterKind::None),
+        in_steps(frame_at(ONE, 0.0)),
+    ]);
+    let drawn = draw(&mut engine, 4);
+    let enter = enter_of(&engine, &drawn);
+    assert_eq!((enter.at, enter.kind), (Some(2.0), None));
+    assert_eq!(step_of(&engine, &drawn), 1);
+}
+
+#[test]
+fn the_only_thing_with_a_key_keeps_it_out_of_the_scene_and_back() {
+    let place = |mut element: DrawElement, x: f64| {
+        element.x = x;
+        element
+    };
+    let mut engine = board(vec![
+        place(waiting(keyed(stroke("b", ONE), 2.1), 700), 300.0),
+        place(stroke("a", ONE), 100.0),
+        in_steps(frame_at(ONE, 0.0)),
+    ]);
+    out_and_back(&mut engine, "b");
+    let enter = enter_of(&engine, "b");
+    assert_eq!((enter.at, enter.wait), (Some(2.1), Some(700)));
+    assert!(step_of(&engine, "b") > step_of(&engine, "a"));
+    // What had none still cuts nothing.
+    let mut engine = board(vec![
+        place(stroke("b", ONE), 300.0),
+        place(stroke("a", ONE), 100.0),
+        in_steps(frame_at(ONE, 0.0)),
+    ]);
+    out_and_back(&mut engine, "b");
+    assert_eq!(key_of(&engine, "b"), None);
+}
+
+#[test]
+fn what_stands_in_for_the_only_thing_with_a_key_takes_it() {
+    let mut text = text_at(300.0, 300.0, 60.0, 25.0);
+    text.id = "words".into();
+    text.frame_id = Some(ONE.into());
+    let mut engine = board(vec![
+        waiting(keyed(text, 2.1), 700),
+        stroke("a", ONE),
+        in_steps(frame_at(ONE, 0.0)),
+    ]);
+    engine.select(vec!["words".to_owned()]);
+    let shape = made(&mut engine, |engine| engine.wrap_text_in_container());
+    let enter = enter_of(&engine, &shape);
+    assert_eq!((enter.at, enter.wait), (Some(2.1), Some(700)));
+}
+
+#[test]
+fn the_order_along_its_lines_is_the_selected_pictures_alone_whatever_is_said_with_it() {
+    let mut engine = cut();
+    engine.select(vec!["b".into()]);
+    engine.set_entrance_in_full(
+        None,
+        Some(EnterSpeed::Slow),
+        None,
+        None,
+        Some(DrawOrder::Inward),
+    );
+    let (b, b2) = (enter_of(&engine, "b"), enter_of(&engine, "b2"));
+    assert_eq!(
+        (b.speed, b2.speed),
+        (Some(EnterSpeed::Slow), Some(EnterSpeed::Slow))
+    );
+    assert_eq!((b.order, b2.order), (Some(DrawOrder::Inward), None));
+    engine.undo();
+    let b = enter_of(&engine, "b");
+    assert_eq!((b.speed, b.order), (None, None), "one step");
+}

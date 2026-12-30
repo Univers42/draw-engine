@@ -341,16 +341,13 @@ impl DrawEngine {
                 && own.max_x < max_x - clear
                 && own.max_y < max_y - clear
         };
-        let last = fill
+        let round = fill
             .boundary_element_ids
             .iter()
             .chain(&fill.owner_id)
             .filter_map(|id| self.scene.get(id))
-            .filter(|element| !crate::scene::is_frame(element) && !stands_in_it(element))
-            .map(|element| (element.enter.as_ref().and_then(|enter| enter.at), element))
-            .reduce(|last, next| if next.0 > last.0 { next } else { last })
-            .map(|(_, element)| element.id.clone());
-        if let Some(line) = last {
+            .filter(|element| !crate::scene::is_frame(element) && !stands_in_it(element));
+        if let Some(line) = self.last_to_appear(round, id) {
             self.made_from(id, super::pieces::MadeFrom::With(line));
         }
     }

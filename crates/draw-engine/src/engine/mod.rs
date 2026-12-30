@@ -1272,7 +1272,7 @@ impl DrawEngine {
         let in_hand = self
             .adjusting_underlay
             .take()
-            .filter(|id| ids.len() == 1 && ids.contains(id));
+            .filter(|id| ids.len() == 1 && ids.contains(id) && self.is_live_underlay(id));
         ids.retain(|id| {
             in_hand.as_ref() == Some(id)
                 || !self.scene.get(id).is_some_and(DrawElement::is_underlay)
