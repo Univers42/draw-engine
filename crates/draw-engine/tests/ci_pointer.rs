@@ -116,12 +116,15 @@ fn pointer_connector_tiny_drag_starts_a_path_rather_than_an_element() {
 }
 
 #[test]
-fn pointer_freedraw_single_point_ignored() {
+fn pointer_freedraw_single_point_is_a_dot() {
     let mut engine = DrawEngine::new();
     engine.set_tool(DrawTool::Freedraw);
     engine.begin_pointer(20.0, 20.0, false, false);
     engine.end_pointer();
-    assert!(engine.get_scene().is_empty());
+    // Two points as good as in one place (`ci_pen_dot.rs`).
+    let scene = engine.get_scene();
+    assert_eq!(scene.len(), 1);
+    assert_eq!(scene[0].points.as_ref().map(Vec::len), Some(2));
 }
 
 #[test]

@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 
 use super::DrawEngine;
+use crate::freehand::Variability;
 use crate::render::default_arrowhead;
 use crate::scene::figure::{self, FigureKind};
 use crate::scene::{
@@ -152,7 +153,18 @@ pub struct SelectionStyle {
     pub stroke_color: Option<String>,
     pub background_color: Option<String>,
     pub fill_style: Option<FillStyle>,
+    /// The number she typed or picked, never the stored width: that is this many times the
+    /// element's own scale (`size_scale`).
     pub stroke_width: Option<f64>,
+    /// What that number counts. `None` when the selection disagrees.
+    pub width_unit: Option<WidthUnit>,
+    /// The Pressure row: whether the selected freehand strokes are one width or vary with
+    /// the hand, or whether the next one will be. `None` when they disagree, and with no
+    /// stroke among them.
+    pub variability: Option<Variability>,
+    /// How much the next stroke is smoothed, 0 to 1 ([`DrawEngine::pen_smoothing`]). Says
+    /// nothing of a stroke already drawn.
+    pub smoothing: f64,
     pub stroke_style: Option<StrokeStyle>,
     pub roughness: Option<f64>,
     pub opacity: Option<f64>,
@@ -222,6 +234,45 @@ pub struct SelectionStyle {
     pub stroke_domain: ColorDomain,
     /// As `stroke_domain`, for a background pick.
     pub background_domain: ColorDomain,
+}
+
+/// What the number of the Width row counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WidthUnit {
+    /// Pixels of the video: made inside a scene, at the scene's scale.
+    Video,
+    /// Pixels of the screen, at the zoom it was made at: dynamic size.
+    Screen,
+    /// Units of the board, whatever the zoom: dynamic size off.
+    Board,
+}
+
+/// The widths the Width row takes. They are of the number she types, before it is
+/// multiplied by a scale: nothing holds the stored width, which at 1% is a hundred times
+/// what was typed (`packages/contract/src/element.ts` › `length`).
+const STROKE_WIDTHS: std::ops::RangeInclusive<f64> = 0.1..=100.0;
+
+/// `patch` with its width brought into [`STROKE_WIDTHS`], and one that is no number left out.
+pub(super) fn within_widths(mut patch: DrawElementStylePatch) -> DrawElementStylePatch {
+    patch.stroke_width = patch
+        .stroke_width
+        .filter(|width| width.is_finite())
+        .map(|width| width.clamp(*STROKE_WIDTHS.start(), *STROKE_WIDTHS.end()));
+    patch
+}
+
+/// The number typed for an element whose stored width is `stored`, made at `scale`. To a
+/// millionth: multiplied and divided again, 2.4 is 2.4000000000000004, and two strokes of
+/// one typed width would read as different.
+fn typed_width(stored: f64, scale: f64) -> f64 {
+    let typed = stored / scale;
+    let rounded = (typed * 1e6).round() / 1e6;
+    if rounded == 0.0 {
+        typed
+    } else {
+        rounded
+    }
 }
 
 /// A colour pick's domain (`ColorTargetKind`, `actions/colorTargets.ts@1118751f:33-37`):
@@ -342,8 +393,51 @@ impl DrawEngine {
     }
 
     /// Changes whenever [`Self::selection_style`] may have. See the module comment.
+    ///
+    /// The counter, and with nothing made yet whether the middle of the view is in a scene:
+    /// that is what the Width row's words then go by ([`Self::drawing_scene`]), and a pan
+    /// changes it without writing anything.
     pub fn style_revision(&self) -> u32 {
-        self.style_revision
+        const IN_A_SCENE: u32 = 1 << 31;
+        let in_view = self.made_in.is_none()
+            && self.selected_ids.is_empty()
+            && self.drawing_scene().is_some();
+        if in_view {
+            self.style_revision ^ IN_A_SCENE
+        } else {
+            self.style_revision
+        }
+    }
+
+    /// What the width of the next thing drawn counts.
+    fn next_width_unit(&self) -> WidthUnit {
+        if self.drawing_scene().is_some() {
+            WidthUnit::Video
+        } else if self.dynamic_size {
+            WidthUnit::Screen
+        } else {
+            WidthUnit::Board
+        }
+    }
+
+    /// What `element`'s own width counts: pixels of the video only when it is at the scale
+    /// of the scene it is in. One made on the board and dragged into a scene, or drawn in
+    /// one before scenes had a scale, is not, whatever scene it is in now.
+    fn width_unit_of(&self, element: &DrawElement) -> WidthUnit {
+        let scale = element.unit();
+        let pixel = element
+            .frame_id
+            .as_deref()
+            .and_then(|id| self.scene.get(id))
+            .filter(|frame| !frame.is_deleted)
+            .and_then(crate::scene::scene_pixel);
+        if pixel.is_some_and(|pixel| (pixel - scale).abs() <= 1e-9 * pixel) {
+            WidthUnit::Video
+        } else if scale != 1.0 || self.dynamic_size {
+            WidthUnit::Screen
+        } else {
+            WidthUnit::Board
+        }
     }
 
     /// The label a shape carries, if it is live.
@@ -401,6 +495,8 @@ impl DrawEngine {
         let mut background_color = Common::Empty;
         let mut fill_style = Common::Empty;
         let mut stroke_width = Common::Empty;
+        let mut width_unit = Common::Empty;
+        let mut variability = Common::Empty;
         let mut stroke_style = Common::Empty;
         let mut roughness = Common::Empty;
         let mut opacity = Common::Empty;
@@ -468,8 +564,16 @@ impl DrawEngine {
                 figure_sides.add(figure::resolved_sides(params.kind, params.sides));
                 figure_ratio.add(figure::resolved_ratio(params.kind, params.ratio));
             }
-            let size_scale = element.size_scale.unwrap_or(1.0);
-            stroke_width.add(element.stroke_width / size_scale);
+            // Not a frame's: its line is always the same and no row sets it, and everything
+            // in a scene selected takes the scene with it.
+            if !crate::scene::is_frame(element) {
+                stroke_width.add(typed_width(element.stroke_width, element.unit()));
+                width_unit.add(self.width_unit_of(element));
+            }
+            if element.kind == DrawElementType::Freedraw {
+                // One that does not say is one that varies: it is drawn by the hand's speed.
+                variability.add(element.variability().unwrap_or(Variability::Variable));
+            }
             stroke_style.add(element.stroke_style);
             roughness.add(element.roughness);
             opacity.add(element.opacity);
@@ -548,6 +652,9 @@ impl DrawEngine {
             background_color: background_color.get().map(str::to_owned),
             fill_style: fill_style.get(),
             stroke_width: stroke_width.get(),
+            width_unit: width_unit.get(),
+            variability: variability.get(),
+            smoothing: self.pen_smoothing(),
             stroke_style: stroke_style.get(),
             roughness: roughness.get(),
             opacity: opacity.get(),
@@ -621,6 +728,9 @@ impl DrawEngine {
             background_color: Some(next.background_color),
             fill_style: Some(next.fill_style),
             stroke_width: Some(next.stroke_width),
+            width_unit: Some(self.next_width_unit()),
+            variability: Some(self.next_variability()),
+            smoothing: self.pen_smoothing(),
             stroke_style: Some(next.stroke_style),
             roughness: Some(next.roughness),
             opacity: Some(next.opacity),
@@ -896,6 +1006,7 @@ impl DrawEngine {
     /// The commit is still taken, because a preview may have moved the elements already
     /// — see [`Self::preview_style`].
     pub fn apply_style(&mut self, patch: DrawElementStylePatch) {
+        let patch = within_widths(patch);
         // A preset's font, always written to the next text's style whatever is selected —
         // `set_font_size`/`set_font_family`/`set_text_align` (`style.rs`) do the same
         // unconditionally, and a preset is nothing more than several of those rows chosen
@@ -1034,6 +1145,7 @@ impl DrawEngine {
     /// before the first preview, so the whole drag is one step. What a peer takes in the
     /// meantime is given back to them (`peers.rs`).
     pub fn preview_style(&mut self, patch: DrawElementStylePatch) {
+        let patch = within_widths(patch);
         let touches_figure_geometry = patch.figure_kind.is_some()
             || patch.figure_sides.is_some()
             || patch.figure_ratio.is_some();

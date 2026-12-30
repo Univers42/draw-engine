@@ -41,6 +41,7 @@ pub fn elements_from_json(json: &str) -> Option<Vec<DrawElement>> {
         crate::scene::element::normalize_group_ids(element);
         crate::scene::element::normalize_polygon(element);
         crate::scene::element::normalize_pressures(element);
+        crate::scene::element::normalize_stroke_options(element);
     }
     Some(elements)
 }

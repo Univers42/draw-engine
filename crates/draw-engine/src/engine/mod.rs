@@ -71,10 +71,12 @@ pub use rig::{
     ActPatch, JointFacts, JointMark, JointPlaced, PosedSelection, RigFacts, Shared, ACT_GAP_MS,
     JOINT_SNAP_PX, PIN_NEAR_SNAPS,
 };
-pub use selection_style::{ArrowType, ColorDomain, Edges, SelectionStyle};
+pub use selection_style::{ArrowType, ColorDomain, Edges, SelectionStyle, WidthUnit};
 pub use text_session::{TextEditLayout, TextEditSession};
 pub(crate) use types::{default_measure, Interaction, PointSelection};
-pub use types::{merge_style_patch, EngineEvents, FrameRenameRequest, Notice, TextEditRequest};
+pub use types::{
+    merge_style_patch, EngineEvents, FrameRenameRequest, Notice, PointerKind, TextEditRequest,
+};
 
 const HANDLE_PX: f64 = 8.0;
 /// Reach for the handles that are not laid out by [`crate::selection::HandleLayout`] —
@@ -355,6 +357,17 @@ pub struct DrawEngine {
     /// How hard the pointer is pressing, as of the event about to be reported: the
     /// platform's `PointerEvent.pressure`. See `set_pointer_pressure`.
     pointer_pressure: f64,
+    /// What is touching the board, as of the press about to be reported. See
+    /// `set_pointer_kind`.
+    pointer_kind: PointerKind,
+    /// The press of the gesture in progress also shut a menu: see `press_only_closes`.
+    closing_press: bool,
+    /// How much the next stroke is smoothed, once she has said: `None` follows the pointer.
+    /// See `pen_smoothing`.
+    smoothing: Option<f64>,
+    /// Where the last thing she made landed: in a scene, by id, or in none. `None` when she
+    /// has made nothing since the board opened. See `drawing_scene`.
+    made_in: Option<Option<String>>,
     /// Ctrl/Cmd, as of the last press or move: while held, an arrow end binds to nothing,
     /// as in Excalidraw (`App.tsx@1118751f:5754-5762`). See `set_ctrl_held`.
     ctrl_held: bool,
@@ -508,6 +521,10 @@ impl DrawEngine {
             onion_skin: false,
             alt_held: false,
             pointer_pressure: pointer::NO_PRESSURE,
+            pointer_kind: PointerKind::default(),
+            closing_press: false,
+            smoothing: None,
+            made_in: None,
             ctrl_held: false,
             history: SnapshotHistory::new(stamp::HistoryEntry::default(), |entry| entry.seq, 200),
             history_seq: 0,
@@ -570,6 +587,7 @@ impl DrawEngine {
     pub fn set_scene(&mut self, scene: Scene) {
         self.scene = scene;
         self.act_preview = None;
+        self.made_in = None;
         // Whatever the painter holds is a picture of the scene this replaced.
         self.scene.start_journal();
         // Built by adding every element, so every element was pending for the host —
@@ -628,6 +646,8 @@ impl DrawEngine {
     /// Turns dynamic size on or off. Elements already made keep the scale they have.
     pub fn set_dynamic_size(&mut self, on: bool) {
         self.dynamic_size = on;
+        // What a width is counted in changes with it (`selection_style.rs` › `WidthUnit`).
+        self.touch_style();
     }
 
     pub fn dynamic_size(&self) -> bool {
@@ -653,6 +673,55 @@ impl DrawEngine {
         (scale != 1.0 && scale.is_finite() && scale > 0.0).then_some(scale)
     }
 
+    /// The scene the point `at` is in, if it is in one.
+    fn scene_at(&self, at: Point) -> Option<&DrawElement> {
+        crate::scene::frame_at(self.scene.iter_ordered(), at)
+    }
+
+    /// The `size_scale` a new element begun at `at` gets.
+    ///
+    /// **Inside a scene it is the scene's own**, whatever the zoom and whether dynamic size
+    /// is on or off: one pixel of the video ([`crate::scene::scene_pixel`]). So a width, a
+    /// font size or a corner chosen for something made inside a scene is that many pixels of
+    /// the film, and zooming in to draw a detail does not thin its line. Anywhere else it is
+    /// the camera's ([`Self::compute_size_scale`]). The owner's decision, 2026-12-30; it
+    /// narrows the one of 2026-10-21 inside frames only (`docs/reference/dynamic-size.md`).
+    pub(crate) fn size_scale_at(&self, at: Point) -> Option<f64> {
+        match self.scene_at(at).and_then(crate::scene::scene_pixel) {
+            Some(pixel) => (pixel != 1.0).then_some(pixel),
+            None => self.compute_size_scale(),
+        }
+    }
+
+    /// [`Self::size_scale_at`] for something she is making there now, which is also where
+    /// her next mark is taken to belong ([`Self::drawing_scene`]).
+    pub(crate) fn size_scale_made_at(&mut self, at: Point) -> Option<f64> {
+        let made_in = Some(self.scene_at(at).map(|frame| frame.id.clone()));
+        if self.made_in != made_in {
+            self.made_in = made_in;
+            self.touch_style();
+        }
+        self.size_scale_at(at)
+    }
+
+    /// The scene her next mark is taken to belong to while nothing is selected: the one the
+    /// last thing she made landed in; if she has made nothing since the board opened — or
+    /// that scene is gone — the one that holds the middle of the view; else none.
+    ///
+    /// Not "the scene the pointer is over": a finger is over nothing until it draws.
+    pub fn drawing_scene(&self) -> Option<&DrawElement> {
+        match &self.made_in {
+            Some(None) => return None,
+            Some(Some(id)) => {
+                if let Some(frame) = self.scene.get(id).filter(|frame| !frame.is_deleted) {
+                    return Some(frame);
+                }
+            }
+            None => {}
+        }
+        self.scene_at(self.screen_to_world(self.width / 2.0, self.height / 2.0))
+    }
+
     /// One world unit of the oracle's, at this camera: [`crate::camera::depth_unit`]. What
     /// a threshold a gesture is judged by is multiplied by, so it is the same number of
     /// pixels past the oracle's range as at its limit. Exactly 1 inside the range.
@@ -660,16 +729,17 @@ impl DrawEngine {
         crate::camera::depth_unit(self.camera.scale)
     }
 
-    /// [`create_element`] at the camera's [`Self::compute_size_scale`]: the width and the
-    /// size the gesture starts from are multiplied, and the scale recorded.
+    /// [`create_element`] at `size_scale` ([`Self::size_scale_made_at`], and the camera's
+    /// for a frame, which is in no scene): the width and the size the gesture starts from
+    /// are multiplied, and the scale recorded.
     fn create_element_with_dynamic_size(
         &self,
         kind: DrawElementType,
         geometry: Geometry,
         mut style: DrawElementStyle,
         now: f64,
+        size_scale: Option<f64>,
     ) -> DrawElement {
-        let size_scale = self.compute_size_scale();
         let mut geometry = geometry;
         if let Some(scale) = size_scale {
             style.stroke_width *= scale;
@@ -1080,6 +1150,7 @@ impl DrawEngine {
     }
 
     pub fn set_next_style(&mut self, patch: DrawElementStylePatch) {
+        let patch = selection_style::within_widths(patch);
         self.next_style = merge_style_patch(&self.next_style, &patch);
         self.touch_style();
     }

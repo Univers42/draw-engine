@@ -403,9 +403,8 @@ mod todays_stroke {
                 );
                 all.push('|');
                 let ink = Ink {
-                    points: &whole[10..40],
                     beyond,
-                    pressed: Pressed::NONE,
+                    ..Ink::of(&whole[10..40])
                 };
                 asked.push_str(&freehand_path_data_of(ink, 4.0, unit, detail).unwrap_or_default());
                 asked.push('|');
@@ -433,12 +432,11 @@ mod todays_stroke {
         for count in [1, 59, 61] {
             let pressures = vec![1.0; count];
             let ink = Ink {
-                points: &points,
-                beyond: Beyond::NONE,
                 pressed: Pressed {
                     own: &pressures,
                     ..Pressed::NONE
                 },
+                ..Ink::of(&points)
             };
             assert_eq!(
                 freehand_path_data_of(ink, 2.0, 1.0, 1.0),
@@ -494,12 +492,11 @@ mod its_outline {
 
     fn pressed<'a>(points: &'a [[f64; 2]], pressures: &'a [f64]) -> Ink<'a> {
         Ink {
-            points,
-            beyond: Beyond::NONE,
             pressed: Pressed {
                 own: pressures,
                 ..Pressed::NONE
             },
+            ..Ink::of(points)
         }
     }
 

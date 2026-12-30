@@ -1,10 +1,13 @@
 use crate::camera::Point;
 use crate::edit::{expand_within, is_in_group};
 use crate::engine::multi_linear::is_double_tap;
-use crate::engine::{DrawEngine, Interaction};
+use crate::engine::{DrawEngine, Interaction, PointerKind};
+use crate::freehand::Variability;
 use crate::interaction::{is_linear_tool, is_shape_tool, DrawTool};
 use crate::scene::binding::{set_anchor, End};
-use crate::scene::{default_element_style, merge_style, DrawElement, DrawElementType, Geometry};
+use crate::scene::{
+    default_element_style, merge_style, DrawElement, DrawElementType, Geometry, StrokeOptions,
+};
 use crate::selection::{hit_handle, selection_handles, HandleKind};
 
 /// What the platform reports for a pointer that is down and cannot tell how hard: a
@@ -66,6 +69,7 @@ impl DrawEngine {
         // What the press selects is settled on the release, as the oracle captures at
         // pointer-up (`App.tsx@1118751f:12451-12464`): see `stamp.rs`.
         self.pointer_open = true;
+        self.closing_press = false;
         self.track_pointer(sx, sy);
         self.begin_pointer_step(sx, sy, additive, duplicate);
         // A press on the board is back to the drawing: the pose looked at is let go —
@@ -197,6 +201,7 @@ impl DrawEngine {
     /// the same weight, with the same corners, so it reads as a boundary rather than as
     /// something someone drew. That is why this cannot just be another shape tool.
     fn begin_frame(&mut self, world: Point) {
+        let size_scale = self.compute_size_scale();
         let mut element = self.create_element_with_dynamic_size(
             DrawElementType::Frame,
             Geometry {
@@ -207,6 +212,7 @@ impl DrawEngine {
             },
             crate::scene::frame_style(),
             self.now_ms,
+            size_scale,
         );
         element.name = Some(crate::scene::default_frame_name(self.scene.iter_ordered()));
         self.join_film(&mut element);
@@ -226,6 +232,7 @@ impl DrawEngine {
             return;
         };
         let style = merge_style(&default_element_style(), &self.next_style);
+        let size_scale = self.size_scale_made_at(world);
         let mut element = self.create_element_with_dynamic_size(
             kind,
             Geometry {
@@ -236,6 +243,7 @@ impl DrawEngine {
             },
             style,
             self.now_ms,
+            size_scale,
         );
         if kind == DrawElementType::Figure {
             element.figure = Some(self.next_figure.clone());
@@ -266,6 +274,7 @@ impl DrawEngine {
         style.stroke_color = normalize_sticky_stroke(&self.next_sticky_stroke);
         style.background_color = normalize_sticky_background(&self.next_sticky_background);
         style.fill_style = crate::scene::FillStyle::Solid;
+        let size_scale = self.size_scale_made_at(world);
         let mut element = self.create_element_with_dynamic_size(
             DrawElementType::StickyNote,
             Geometry {
@@ -276,6 +285,7 @@ impl DrawEngine {
             },
             style,
             self.now_ms,
+            size_scale,
         );
         element.base_height = Some(0.0);
         element.created = Some(wall_clock_ms());
@@ -301,6 +311,7 @@ impl DrawEngine {
             return;
         };
         let style = merge_style(&default_element_style(), &self.next_style);
+        let size_scale = self.size_scale_made_at(world);
         let mut element = self.create_element_with_dynamic_size(
             kind,
             Geometry {
@@ -311,6 +322,7 @@ impl DrawEngine {
             },
             style,
             self.now_ms,
+            size_scale,
         );
         if kind == DrawElementType::Arrow {
             self.style_new_arrow(&mut element);
@@ -363,8 +375,68 @@ impl DrawEngine {
             .then(|| recorded(pressure))
     }
 
+    /// What is touching the board, for the press about to be reported: the platform's
+    /// `PointerEvent.pointerType`. Told before the press, as the pressure is. **Not** worked
+    /// out from the pressure: a finger on most screens says 1, which is a reading by
+    /// [`Self::pen_reading`] and no pen.
+    pub fn set_pointer_kind(&mut self, kind: PointerKind) {
+        if self.pointer_kind != kind {
+            self.pointer_kind = kind;
+            // The Smoothing row shows what the next stroke gets, which follows the pointer.
+            self.touch_style();
+        }
+    }
+
+    /// The press just reported also shut a menu or a popover the host had open. With the pen
+    /// in hand that press reaches the board like any other, and a stroke begun by it is a
+    /// stroke; but a tap was only the shutting, and must not leave a dot
+    /// (`pointer_end.rs` › `end_freedraw`).
+    pub fn press_only_closes(&mut self) {
+        self.closing_press = self.pointer_open;
+    }
+
+    /// How much the next stroke is smoothed, 0 to 1: what she chose, or until she does the
+    /// oracle's two, by what draws — 0.5 for a mouse, 0.2 for a pen or a finger
+    /// (`App.tsx@1118751f:9929-9932`). The slider is ours, a fresh design of 2026-12-30.
+    pub fn pen_smoothing(&self) -> f64 {
+        self.smoothing.unwrap_or(match self.pointer_kind {
+            PointerKind::Mouse => crate::freehand::STREAMLINE,
+            PointerKind::Pen | PointerKind::Touch => crate::freehand::STREAMLINE_PRECISE,
+        })
+    }
+
+    /// Sets it for the strokes to come, held to 0 to 1, and says what was kept. A stroke
+    /// already drawn is not touched: its points are stored smoothed.
+    pub fn set_pen_smoothing(&mut self, smoothing: f64) -> f64 {
+        if smoothing.is_finite() {
+            self.smoothing = Some(smoothing.clamp(0.0, 1.0));
+            self.touch_style();
+        }
+        self.pen_smoothing()
+    }
+
+    /// Whether the next stroke is one width or varies with the hand: what the Pressure row
+    /// says, and Constant until something does (`currentItemStrokeVariability`,
+    /// `packages/excalidraw/appState.ts@1118751f:39`).
+    pub(super) fn next_variability(&self) -> Variability {
+        self.next_style.variability.unwrap_or(Variability::Constant)
+    }
+
+    /// The first real pen sets the Pressure row to Variable, once, and says so — unless she
+    /// has set the row herself. As the oracle does (`App.tsx@1118751f:8667-8676`), but at the
+    /// first stroke rather than the first press of any tool: what it changes is a line.
+    fn meet_pen(&mut self) {
+        if self.pointer_kind == PointerKind::Pen && self.next_style.variability.is_none() {
+            self.next_style.variability = Some(Variability::Variable);
+            self.events.notice = Some(super::Notice::PenFollowsPressure);
+            self.touch_style();
+        }
+    }
+
     fn begin_freedraw(&mut self, world: Point) {
+        self.meet_pen();
         let style = merge_style(&default_element_style(), &self.next_style);
+        let size_scale = self.size_scale_made_at(world);
         let mut element = self.create_element_with_dynamic_size(
             DrawElementType::Freedraw,
             Geometry {
@@ -375,8 +447,12 @@ impl DrawEngine {
             },
             style,
             self.now_ms,
+            size_scale,
         );
         element.points = Some(vec![[0.0, 0.0]]);
+        element.stroke_options = Some(StrokeOptions {
+            variability: self.next_variability(),
+        });
         // A press with a pressure of its own begins a record of them, one for each
         // point, as the oracle's does (`pressures: simulatePressure ? [] :
         // [event.pressure]`, `App.tsx@1118751f:9937-9939`).
@@ -455,7 +531,7 @@ impl DrawEngine {
     /// editor cannot open here the way it used to — `end_text` opens it, once the
     /// gesture has said how wide the thing is.
     fn begin_text(&mut self, sx: f64, sy: f64, world: Point) {
-        let size_scale = self.compute_size_scale();
+        let size_scale = self.size_scale_made_at(world);
         let element = self.new_text_element(
             Geometry {
                 x: world.x,

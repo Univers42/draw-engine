@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::freehand::Variability;
 use crate::scene::figure::{FigureKind, FigureParams};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -311,6 +312,38 @@ where
         }))
 }
 
+/// How a freehand stroke is drawn: the oracle's `strokeOptions`
+/// (`packages/element/src/types.ts@1118751f:425-428`), less its `streamline`, which nothing
+/// here would read — a stroke's points are stored already smoothed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StrokeOptions {
+    pub variability: Variability,
+}
+
+/// A stroke's `strokeOptions` as they come in. A word that is not known is "variable", as
+/// the oracle restores one (`packages/excalidraw/data/restore.ts@1118751f:252-287`), and
+/// what is no object at all is dropped, never the document.
+fn stored_stroke_options<'de, D>(deserializer: D) -> Result<Option<StrokeOptions>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_object().map(|options| StrokeOptions {
+        variability: match options.get("variability").and_then(|word| word.as_str()) {
+            Some("constant") => Variability::Constant,
+            _ => Variability::Variable,
+        },
+    }))
+}
+
+/// Drops, on the way in, `strokeOptions` from anything that is not a freehand stroke:
+/// nothing else has a width to vary. As [`normalize_pressures`].
+pub fn normalize_stroke_options(element: &mut DrawElement) {
+    if element.kind != DrawElementType::Freedraw {
+        element.stroke_options = None;
+    }
+}
+
 /// Drops, on the way in, pressures that cannot be read: on anything that is not a
 /// freehand stroke, and on a stroke that does not have one for each of its points. A
 /// document may say anything; what the engine holds is either a stroke with a pressure
@@ -504,6 +537,18 @@ pub struct DrawElement {
     /// finished stroke never has both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub simulate_pressure: Option<bool>,
+    /// Only a freehand stroke's: whether it is one width from end to end or varies with the
+    /// hand — Excalidraw's `strokeOptions` (`types.ts@1118751f:436`). Written on every
+    /// stroke drawn since 2026-12-30, by the Pressure row's choice.
+    ///
+    /// `None` — every stroke saved before — is a stroke drawn exactly as it always was: by
+    /// its pressures if it has them, else by the speed of the hand.
+    #[serde(
+        default,
+        deserialize_with = "stored_stroke_options",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub stroke_options: Option<StrokeOptions>,
     /// Only a line's: closes on its first point and paints as a filled shape rather than
     /// an open stroke — Excalidraw's `ExcalidrawLineElement.polygon`
     /// (`packages/element/src/types.ts@1118751f:382`).
@@ -856,6 +901,14 @@ impl DrawElement {
         (points.len() >= 2 && pressures.len() == points.len()).then_some(pressures)
     }
 
+    /// Whether this freehand stroke says it is one width or varies ([`Self::stroke_options`]).
+    /// `None` for one that does not say, and for everything else.
+    pub fn variability(&self) -> Option<Variability> {
+        self.stroke_options
+            .filter(|_| self.kind == DrawElementType::Freedraw)
+            .map(|options| options.variability)
+    }
+
     /// See [`Self::polygon`].
     pub fn is_polygon(&self) -> bool {
         self.polygon.unwrap_or(false)
@@ -936,6 +989,7 @@ pub fn create_element(
         points: None,
         pressures: None,
         simulate_pressure: None,
+        stroke_options: None,
         polygon: None,
         start_binding: None,
         end_binding: None,
@@ -1041,6 +1095,12 @@ pub struct DrawElementStylePatch {
     pub roughness: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opacity: Option<f64>,
+    /// The Pressure row: whether a freehand stroke is one width or varies with the hand.
+    /// Reaches freehand strokes and nothing else. As the next stroke's choice, `None` is a
+    /// row she has never set, which the first real pen may set for her
+    /// (`engine/pointer.rs` › `begin_freedraw`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variability: Option<Variability>,
     /// Three states, not two: absent (leave it alone), `null` (make it sharp), or a
     /// value (make it round).
     ///
@@ -1179,6 +1239,13 @@ pub fn apply_style_patch(element: &mut DrawElement, patch: &DrawElementStylePatc
     }
     if let Some(v) = patch.roundness {
         element.roundness = v;
+    }
+    if let Some(variability) = patch.variability {
+        // A stroke that does not say is one that varies: told so, nothing about it changes.
+        let varies = element.variability().unwrap_or(Variability::Variable);
+        if element.kind == DrawElementType::Freedraw && varies != variability {
+            element.stroke_options = Some(StrokeOptions { variability });
+        }
     }
     if let Some(kind) = patch.figure_kind {
         if let Some(params) = element.figure.as_mut() {

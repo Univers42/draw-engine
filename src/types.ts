@@ -229,7 +229,18 @@ export interface StylePatch extends Partial<DrawElementStyle> {
    *  Ignored on anything that is not a figure, and on a kind with no such control. */
   figureSides?: number;
   figureRatio?: number;
+  /**
+   * The Pressure row: whether a freehand stroke is one width from end to end or varies with
+   * the hand. Reaches freehand strokes, and is the next one's choice.
+   */
+  variability?: StrokeVariability;
 }
+
+/**
+ * Whether a freehand stroke is one width from end to end, or as wide as the pen pressed
+ * (with no pressures, as the hand was slow): Excalidraw's `StrokeVariability`.
+ */
+export type StrokeVariability = "constant" | "variable";
 
 export interface DrawElement extends DrawElementStyle {
   /**
@@ -265,6 +276,12 @@ export interface DrawElement extends DrawElementStyle {
    * stroke.
    */
   simulatePressure?: boolean;
+  /**
+   * Only a freehand stroke's: how it is drawn (Excalidraw's `strokeOptions`). `constant` is
+   * exactly `strokeWidth` everywhere with round ends, whatever pressures it holds. Absent —
+   * every stroke drawn before 2026-12-30 — is a stroke drawn as it always was.
+   */
+  strokeOptions?: { variability: StrokeVariability };
   /**
    * Only a picture's: the strokes a pen would draw it with, read off its pixels and kept
    * with it so that every machine draws it in the same way. What `Enter: Draw` uncovers
@@ -824,7 +841,9 @@ export type DrawNotice =
   /** The region was filled, and a gap wider than the bucket's own tolerance was closed. */
   | "fill-closed-a-gap"
   /** The click is inside a shape with a gap too wide to close. Nothing was painted. */
-  | "fill-region-open";
+  | "fill-region-open"
+  /** A real pen drew for the first time and turned the Pressure row to Variable by itself. */
+  | "pen-follows-pressure";
 
 export interface DrawEngineOptions {
   canvas: HTMLCanvasElement;
@@ -1058,7 +1077,17 @@ export interface SelectionStyle {
   strokeColor: string | null;
   backgroundColor: string | null;
   fillStyle: FillStyle | null;
+  /** The number that was typed or picked, not the stored width. */
   strokeWidth: number | null;
+  /** What that number counts; `null` when the selected things disagree. */
+  widthUnit: WidthUnit | null;
+  /**
+   * Whether the selected freehand strokes are one width or vary, or whether the next one
+   * will be. `null` when they disagree, and with no stroke among them.
+   */
+  variability: StrokeVariability | null;
+  /** How much the next freehand stroke is smoothed, 0 to 1. */
+  smoothing: number;
   strokeStyle: StrokeStyle | null;
   roughness: number | null;
   opacity: number | null;
@@ -1129,6 +1158,12 @@ export interface SelectionStyle {
   backgroundDomain: ColorDomain;
 }
 
+/**
+ * What the number of the Width row counts: pixels of the video, for what is made in a
+ * scene; pixels of the screen, at the zoom it was made at; units of the board.
+ */
+export type WidthUnit = "video" | "screen" | "board";
+
 /** A colour pick's domain: sticky notes keep colours of their own. */
 export type ColorDomain = "regular" | "sticky" | "mixed";
 
@@ -1150,6 +1185,9 @@ export const EMPTY_SELECTION_STYLE: SelectionStyle = {
   backgroundColor: DEFAULT_ELEMENT_STYLE.backgroundColor,
   fillStyle: DEFAULT_ELEMENT_STYLE.fillStyle,
   strokeWidth: DEFAULT_ELEMENT_STYLE.strokeWidth,
+  widthUnit: null,
+  variability: "constant",
+  smoothing: 0.5,
   strokeStyle: DEFAULT_ELEMENT_STYLE.strokeStyle,
   roughness: DEFAULT_ELEMENT_STYLE.roughness,
   opacity: DEFAULT_ELEMENT_STYLE.opacity,

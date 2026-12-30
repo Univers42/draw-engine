@@ -56,7 +56,7 @@ impl DrawEngine {
             // being let go of.
             Interaction::MultiLinearPress => self.commit_multi_point(),
             Interaction::CornerRadius { id, .. } => self.end_corner_radius(&id),
-            Interaction::Freedraw { id, .. } => self.end_freedraw(&id),
+            Interaction::Freedraw { id, start } => self.end_freedraw(&id, start),
             Interaction::Erase {
                 mode: super::EraserMode::Object,
                 ..
@@ -424,15 +424,18 @@ impl DrawEngine {
         // A frame needs more than a click's worth of drag to be worth keeping: below
         // this it captures nothing and is almost impossible to grab again.
         //
-        // Both floors are the 100% element's (`size_scale`): two drawing units are two
-        // hundred pixels of drag at 10,000%, where a plainly meant box was thrown away.
+        // Both floors are judged at the camera's scale, as the gesture was made: two drawing
+        // units are two hundred pixels of drag at 10,000%, where a plainly meant box was
+        // thrown away. Not at the element's own (`size_scale`), which inside a scene is a
+        // pixel of the video and says nothing of how far the hand went.
+        let hand = self.compute_size_scale().unwrap_or(1.0);
         let too_small = match self.scene.get(id) {
             Some(element) if is_frame => {
-                let floor = crate::scene::FRAME_MIN_SIZE * crate::text::layout::unit_of(element);
+                let floor = crate::scene::FRAME_MIN_SIZE * hand;
                 element.width.abs() < floor && element.height.abs() < floor
             }
             Some(element) => {
-                let floor = 2.0 * crate::text::layout::unit_of(element);
+                let floor = 2.0 * hand;
                 element.width < floor && element.height < floor
             }
             None => false,
@@ -536,9 +539,9 @@ impl DrawEngine {
         let Some(mut element) = self.scene.get(id).cloned() else {
             return;
         };
-        // The 100% text's threshold, at this text's scale (`size_scale`).
-        let dragged =
-            element.width.abs() >= TEXT_BOX_MIN_DRAG * crate::text::layout::unit_of(&element);
+        // At the camera's scale, as the hand made it: see `end_draft`.
+        let hand = self.compute_size_scale().unwrap_or(1.0);
+        let dragged = element.width.abs() >= TEXT_BOX_MIN_DRAG * hand;
         if dragged {
             element.auto_resize = Some(false);
             element.width = element.width.abs();
@@ -605,9 +608,44 @@ impl DrawEngine {
         self.push_history();
     }
 
-    fn end_freedraw(&mut self, id: &str) {
+    fn end_freedraw(&mut self, id: &str, start: Point) {
+        // The press that shut a menu, released where it was made: she tapped the board to be
+        // rid of the menu, and a dot there would be one she never drew.
+        if std::mem::take(&mut self.closing_press) {
+            let press = crate::camera::world_to_screen(self.camera, start.x, start.y);
+            let travelled = self
+                .pointer_at
+                .map_or(0.0, |at| (at.x - press.x).hypot(at.y - press.y));
+            if travelled < super::DRAGGING_THRESHOLD_PX {
+                self.scene.discard(id);
+                self.request_draw();
+                return;
+            }
+        }
         if let Some(mut element) = self.scene.get(id).cloned() {
-            if let Some(points) = element.points.clone() {
+            if let Some(mut points) = element.points.clone() {
+                if points.len() > 1 {
+                    // The stroke ends where the pen was lifted, not a part of a step short
+                    // of it: the oracle's last point is the release itself
+                    // (`App.tsx@1118751f:11690-11692`, drawn with `last: true`), so a loop
+                    // drawn back onto its start closes on it. The last point is moved there
+                    // and none is added, so the pressures stay one for each.
+                    if let Some(at) = self.pointer_at {
+                        let lifted = self.screen_to_world(at.x, at.y);
+                        let end = points.len() - 1;
+                        points[end] = [lifted.x - start.x, lifted.y - start.y];
+                    }
+                } else if self.get_tool() == DrawTool::Freedraw {
+                    // A press that never moved is a dot, and a dot is kept: two points as
+                    // good as in one place, as the oracle writes one (`:11681-11685`), the
+                    // second pressed as the first. The pen's only: a tap with the shape
+                    // recogniser has drawn no shape.
+                    let [x, y] = points[0];
+                    points.push([x + crate::freehand::TAP_STEP * element.unit(), y]);
+                    if let Some(pressures) = element.pressures.as_mut() {
+                        pressures.extend(pressures.last().copied());
+                    }
+                }
                 if points.len() > 1 {
                     let [min_x, min_y, max_x, max_y] = points_bounds(&points);
                     let shifted: Vec<[f64; 2]> = points

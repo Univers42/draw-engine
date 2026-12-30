@@ -472,7 +472,7 @@ impl DrawEngine {
             }
         }
         let font_size = self.next_font_size;
-        let size_scale = self.compute_size_scale();
+        let size_scale = self.size_scale_made_at(world);
         let mut element = self.new_text_element(
             Geometry {
                 x: world.x,

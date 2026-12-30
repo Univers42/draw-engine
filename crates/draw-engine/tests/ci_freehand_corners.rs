@@ -80,18 +80,22 @@ fn wave() -> Vec<[f64; 2]> {
         .collect()
 }
 
-/// What a hand draws: the engine's own pencil, streamlined as it goes, round a box — the
-/// corners of it spread over a few samples, as a hand's are.
-fn drawn_by_hand() -> Vec<[f64; 2]> {
-    let mut engine = engine_with_scene(vec![]);
-    engine.set_tool(DrawTool::Freedraw);
-    engine.begin_pointer(100.0, 100.0, false, false);
-    let path = runs(&[
+/// A box 200 by 160 round which a hand goes.
+fn box_path() -> Vec<[f64; 2]> {
+    runs(&[
         [100.0, 100.0],
         [300.0, 100.0],
         [300.0, 260.0],
         [100.0, 260.0],
-    ]);
+    ])
+}
+
+/// What a hand draws round it now: the engine's own pencil, a mouse's.
+fn drawn_by_hand() -> Vec<[f64; 2]> {
+    let mut engine = engine_with_scene(vec![]);
+    engine.set_tool(DrawTool::Freedraw);
+    let path = box_path();
+    engine.begin_pointer(path[0][0], path[0][1], false, false);
     for point in &path[1..] {
         engine.move_pointer(point[0], point[1], false, false);
     }
@@ -102,6 +106,18 @@ fn drawn_by_hand() -> Vec<[f64; 2]> {
         .find(|element| element.kind == DrawElementType::Freedraw)
         .and_then(|element| element.points)
         .expect("a stroke")
+}
+
+/// What the pencil stored for it until 2026-12-30, and boards hold: half way to the pointer
+/// at every move, the last included — its corners spread over a few samples, and its end
+/// short of its start.
+fn drawn_by_hand_before() -> Vec<[f64; 2]> {
+    let path = box_path();
+    let mut points = vec![path[0]];
+    for at in &path[1..] {
+        points.push(freehand::streamline(points[points.len() - 1], *at, 0.5));
+    }
+    points
 }
 
 /// The outline of a stroke **as it was** before a corner was anything: transcribed from
@@ -157,7 +173,7 @@ fn a_stroke_with_no_corner_is_drawn_exactly_as_it_was() {
         ("a circle of eight", circle(4.0, 8)),
         ("a circle of twelve", circle(20.0, 12)),
         ("a circle of sixty", circle(80.0, 60)),
-        ("a box drawn by hand", drawn_by_hand()),
+        ("a box drawn by hand", drawn_by_hand_before()),
         ("two points", vec![[0.0, 0.0], [40.0, 10.0]]),
     ];
     for (what, points) in &strokes {
@@ -195,6 +211,26 @@ fn a_stroke_with_no_corner_is_drawn_exactly_as_it_was() {
             }
         }
     }
+}
+
+/// A box drawn now goes as far to the pointer at each move as the oracle's line does, and
+/// turns each corner at one sample: they are drawn sharp, where the box above comes out with
+/// round ones. A change a person sees, on new strokes only. At a mouse's smoothing the
+/// corner is still cut by most of a step, 4.4 units of the 6 here.
+#[test]
+fn a_box_drawn_by_hand_now_has_its_corners() {
+    let points = drawn_by_hand();
+    let found = corner_indices(&points);
+    let turned: Vec<[f64; 2]> = found.iter().map(|index| points[*index]).collect();
+    // The box is 200 by 160 from its first corner: each corner within a step of its own.
+    for corner in [[0.0, 0.0], [200.0, 0.0], [200.0, 160.0], [0.0, 160.0]] {
+        let near = turned
+            .iter()
+            .map(|at| (at[0] - corner[0]).hypot(at[1] - corner[1]))
+            .fold(f64::INFINITY, f64::min);
+        assert!(near < STEP, "no corner at {corner:?}: {turned:?}");
+    }
+    assert_eq!(found.len(), 5, "four, and the first again where it closes");
 }
 
 fn corner_indices(points: &[[f64; 2]]) -> Vec<usize> {

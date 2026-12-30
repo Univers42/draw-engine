@@ -225,19 +225,32 @@ fn linear_body_svg(element: &DrawElement, palette: &ExportPalette<'_>) -> String
 /// larger file for every stroke.
 const PRESSED_STROKE_DETAIL: f64 = 4.0;
 
-/// The ink of a freehand stroke that carries its own width (`DrawElement::pressed`), as
-/// the filled outline the canvas paints (`path_data::freehand_path_data_of`): as wide at
-/// each point as the pen pressed there, with round ends. `None` for a stroke whose width
-/// is worked out, which is written as it always was.
+/// The ink of a freehand stroke that carries its own width (`freehand::Ink::law`), as
+/// the filled outline the canvas paints (`path_data::freehand_path_data_of`): one width, or
+/// as wide at each point as the pen pressed there, with round ends. A dot is a `<circle>`.
+/// `None` for a stroke whose width is worked out, which is written as it always was.
 fn pressed_stroke_svg(
     element: &DrawElement,
     rect: &crate::scene::geometry::Rect,
     palette: &ExportPalette<'_>,
 ) -> Option<String> {
-    element.pressed()?;
+    let ink = crate::scene::rig::ink_of(element);
+    if let Some([x, y]) = ink.dot(element.stroke_width) {
+        return Some(format!(
+            "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{}\" stroke=\"none\" opacity=\"{}\"/>",
+            rect.x + x,
+            rect.y + y,
+            element.stroke_width / 2.0,
+            palette.color(&element.stroke_color),
+            element.opacity / 100.0
+        ));
+    }
+    if ink.law() == crate::freehand::Law::Speed {
+        return None;
+    }
     let unit = crate::text::layout::unit_of(element);
     let outline = crate::render::path_data::freehand_path_data_of(
-        crate::scene::rig::ink_of(element),
+        ink,
         element.stroke_width,
         unit,
         PRESSED_STROKE_DETAIL / unit,

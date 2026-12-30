@@ -2786,7 +2786,7 @@ fn paint_arrowheads(ctx: &CanvasRenderingContext2d, element: &DrawElement, backg
 
 fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawElement) {
     let points = element.points.as_deref().unwrap_or(&[]);
-    if points.len() < 2 {
+    if points.is_empty() {
         return;
     }
     let detail = DETAIL_SCALE.with(std::cell::Cell::get);
@@ -2822,6 +2822,7 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
         // for place, as the whole stroke is — the nib is as wide as the line will be.
         let pressed = partial_pressures(points, ink.pressed.own, line);
         let so_far = Ink {
+            variability: ink.variability,
             points: &traced,
             beyond: Beyond {
                 before: beyond.before,
@@ -2858,7 +2859,7 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
                         before: &before,
                         after: &after,
                     },
-                    pressed: ink.pressed,
+                    ..ink
                 },
                 element.stroke_width / unit,
                 crate::freehand::THINNING,

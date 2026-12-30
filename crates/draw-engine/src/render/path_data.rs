@@ -19,7 +19,7 @@
 
 use std::fmt::Write;
 
-use crate::freehand::{Beyond, Ink, Pressed};
+use crate::freehand::{Beyond, Ink, Law, Variability};
 use crate::render::reveal::Uncovered;
 
 /// How far a simplified outline may stray from the true one, in device pixels.
@@ -94,11 +94,21 @@ pub fn simplify_keeping(
     tolerance: f64,
     corners: &[bool],
 ) -> (Vec<[f64; 2]>, Vec<bool>) {
+    simplify_marked(points, tolerance, corners, corners)
+}
+
+/// [`simplify_keeping`], keeping every point `always` marks, corner or not.
+fn simplify_marked(
+    points: &[[f64; 2]],
+    tolerance: f64,
+    corners: &[bool],
+    always: &[bool],
+) -> (Vec<[f64; 2]>, Vec<bool>) {
     let corner = |index: usize| corners.get(index).copied().unwrap_or(false);
     if points.len() <= 2 || tolerance <= 0.0 {
         return (points.to_vec(), (0..points.len()).map(corner).collect());
     }
-    kept(points, tolerance, corners)
+    kept(points, tolerance, always)
         .into_iter()
         .enumerate()
         .filter(|(_, kept)| *kept)
@@ -399,9 +409,8 @@ pub fn freehand_shape_cut(
 ) -> FreehandShape {
     freehand_shape_of(
         Ink {
-            points,
             beyond,
-            pressed: Pressed::NONE,
+            ..Ink::of(points)
         },
         stroke_width,
         size_scale,
@@ -437,27 +446,23 @@ pub fn freehand_shape_of(
     } else {
         at_100(points).into()
     };
-    let (outline, corners) = if beyond.is_none() && ink.pressures().is_none() {
-        crate::freehand::stroke_outline_corners(
-            &unit,
-            stroke_width / scale,
-            crate::freehand::THINNING,
-        )
-    } else {
-        let (before, after) = (at_100(beyond.before), at_100(beyond.after));
-        crate::freehand::stroke_outline_of(
-            Ink {
-                points: &unit,
-                beyond: Beyond {
-                    before: &before,
-                    after: &after,
-                },
-                pressed: ink.pressed,
+    let (before, after) = (at_100(beyond.before), at_100(beyond.after));
+    let crate::freehand::Outline {
+        places: outline,
+        corners,
+        keep,
+    } = crate::freehand::outline_of(
+        Ink {
+            points: &unit,
+            beyond: Beyond {
+                before: &before,
+                after: &after,
             },
-            stroke_width / scale,
-            crate::freehand::THINNING,
-        )
-    };
+            ..ink
+        },
+        stroke_width / scale,
+        crate::freehand::THINNING,
+    );
     if outline.len() < 3 {
         return FreehandShape {
             outline: Vec::new(),
@@ -465,11 +470,14 @@ pub fn freehand_shape_of(
             scale,
         };
     }
-    let (simplified, kept_corners) = simplify_keeping(
-        &outline,
-        lod_tolerance(lod_level(detail_scale * scale)),
-        &corners,
-    );
+    let tolerance = lod_tolerance(lod_level(detail_scale * scale));
+    // An end narrower than what can be seen has no shape to keep.
+    let always = if stroke_width / scale / 2.0 > tolerance {
+        &keep
+    } else {
+        &corners
+    };
+    let (simplified, kept_corners) = simplify_marked(&outline, tolerance, &corners, always);
     // A stroke so small it simplifies away entirely still has to show up as something.
     if simplified.len() >= 3 {
         FreehandShape {
@@ -511,9 +519,8 @@ pub fn freehand_path_data_cut(
 ) -> Option<String> {
     freehand_path_data_of(
         Ink {
-            points,
             beyond,
-            pressed: Pressed::NONE,
+            ..Ink::of(points)
         },
         stroke_width,
         size_scale,
@@ -529,16 +536,50 @@ pub fn freehand_path_data_of(
     size_scale: f64,
     detail_scale: f64,
 ) -> Option<String> {
+    let level = lod_level(detail_scale * size_scale);
+    if let Some([x, y]) = ink.dot(stroke_width) {
+        // A dot is a circle, and is written as one: simplified for the zoom like a line's
+        // outline it was a triangle at 25%.
+        let scale = if size_scale.is_finite() && size_scale > 0.0 {
+            size_scale
+        } else {
+            1.0
+        };
+        return Some(circle_path(
+            [x / scale, y / scale],
+            stroke_width / scale / 2.0,
+            decimals_for(level),
+        ));
+    }
     let shape = freehand_shape_of(ink, stroke_width, size_scale, detail_scale);
     if shape.outline.len() < 3 {
         return None;
     }
-    let level = lod_level(detail_scale * size_scale);
     Some(smooth_closed_corners_at(
         &shape.outline,
         &shape.corners,
         decimals_for(level),
     ))
+}
+
+/// A circle as path data: two half turns.
+fn circle_path(centre: [f64; 2], radius: f64, decimals: u32) -> String {
+    let mut out = String::from("M");
+    let write = |out: &mut String, value: f64| number(out, value, decimals);
+    write(&mut out, centre[0] - radius);
+    out.push(' ');
+    write(&mut out, centre[1]);
+    for across in [2.0 * radius, -2.0 * radius] {
+        out.push('a');
+        write(&mut out, radius);
+        out.push(' ');
+        write(&mut out, radius);
+        out.push_str(" 0 1 0 ");
+        write(&mut out, across);
+        out.push_str(" 0");
+    }
+    out.push('Z');
+    out
 }
 
 /// The cache key of [`freehand_outline`]: everything it is made from.
@@ -588,7 +629,15 @@ pub fn freehand_key_of(ink: Ink<'_>, stroke_width: f64, size_scale: f64, detail_
         size_scale,
         detail_scale,
     );
-    if ink.pressures().is_none() {
+    // And what its width is read from: an even line, a line that varies and one that does
+    // not say can go through the same points and are three inks — the last two only when
+    // they are a dot ([`Ink::dot`]).
+    let key = match ink.variability {
+        None => key,
+        Some(Variability::Constant) => return key ^ 0xa076_1d64_78bd_642f,
+        Some(Variability::Variable) => key ^ 0xe703_7ed1_a0b4_28db,
+    };
+    if ink.law() == Law::Speed {
         return key;
     }
     // Each list told apart, as the samples past each end are.

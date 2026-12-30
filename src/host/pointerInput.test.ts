@@ -40,6 +40,7 @@ interface PanEngine {
   setAltHeld(held: boolean): void;
   setCtrlHeld(held: boolean): void;
   setPointerPressure(pressure: number): void;
+  setPointerKind(kind: string): void;
   setTool(tool: string): void;
   getTool(): string;
   linearInProgress(): boolean;
@@ -59,7 +60,7 @@ interface Knobs {
 function stubEngine(
   hit: { id: string } | null = null,
   knobs: Knobs = {},
-): PanEngine & { calls: string[]; gesture: string[]; pressed: string[] } {
+): PanEngine & { calls: string[]; gesture: string[]; pressed: string[]; kinds: string[] } {
   const calls: string[] = [];
   // What a left-button gesture asked for, kept apart from `calls` so the right-button
   // cases above can go on comparing that list whole.
@@ -67,12 +68,15 @@ function stubEngine(
   // How hard the pointer pressed, and the press or move it was reported for, in the
   // order the engine was told: a list of its own, for the same reason.
   const pressed: string[] = [];
+  // What was touching the board, as the engine was told it.
+  const kinds: string[] = [];
   let session = false;
   let suppressed = false;
   return {
     calls,
     gesture,
     pressed,
+    kinds,
     beginSecondaryPan(_sx, _sy, pointersDown) {
       calls.push(`beginSecondaryPan:${pointersDown}`);
       if (pointersDown > 1) return "declined";
@@ -116,6 +120,7 @@ function stubEngine(
     setAltHeld: () => {},
     setCtrlHeld: () => {},
     setPointerPressure: (pressure) => void pressed.push(String(pressure)),
+    setPointerKind: (kind) => void kinds.push(kind),
     setTool: () => {},
     getTool: () => "select",
     linearInProgress: () => false,
@@ -472,6 +477,20 @@ describe("a release the canvas never hears of", () => {
       ["0.25", "press", "0.75", "move"],
       "one step a frame, pressed as the last move of the frame was",
     );
+  });
+
+  it("tells the engine what is touching the board, before the press", () => {
+    // Not worked out from the pressure: a finger on most screens says 1, and no pen is
+    // there. As the platform names it, and only for a press: a hover draws nothing.
+    const engine = stubEngine();
+    const { fire } = bound(engine);
+    fire("pointermove", left({ pointerType: "mouse", button: -1, buttons: 0 }));
+    assert.deepEqual(engine.kinds, []);
+    for (const kind of ["pen", "touch", "mouse"]) {
+      fire("pointerdown", left({ pointerType: kind }));
+      fire("pointerup", left({ pointerType: kind, buttons: 0 }));
+    }
+    assert.deepEqual(engine.kinds, ["pen", "touch", "mouse"]);
   });
 
   it("ends a right-button session the same way, and owes it no menu", () => {

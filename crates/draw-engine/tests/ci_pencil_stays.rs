@@ -50,16 +50,16 @@ fn a_second_stroke_draws_rather_than_selecting() {
     assert_eq!(strokes, 2, "both gestures should have left a stroke");
 }
 
-/// A stroke too short to keep is discarded — but it must not take the tool with it, or a
-/// stray tap mid-drawing drops you back into Select.
+/// A tap is a dot (`ci_pen_dot.rs`), and it does not take the tool with it either: a tap
+/// mid-drawing must not drop you back into Select.
 #[test]
-fn a_tap_that_leaves_nothing_keeps_the_pencil() {
+fn a_tap_keeps_the_pencil() {
     let mut engine = engine_with_scene(vec![]);
     engine.set_tool(DrawTool::Freedraw);
     engine.begin_pointer(100.0, 100.0, false, false);
     engine.end_pointer();
 
-    assert!(engine.get_scene().is_empty(), "a tap leaves no stroke");
+    assert_eq!(engine.get_scene().len(), 1, "a tap leaves its dot");
     assert_eq!(engine.get_tool(), DrawTool::Freedraw);
 }
 

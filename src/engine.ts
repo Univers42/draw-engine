@@ -992,6 +992,36 @@ export class DrawEngine {
   }
 
   /**
+   * What is touching the board, for the press about to be reported: the platform's
+   * `PointerEvent.pointerType`, as it came. A freehand stroke is smoothed by it, and the
+   * first real pen turns the Pressure row to Variable (`pen-follows-pressure`).
+   */
+  setPointerKind(kind: string): void {
+    this.inner.setPointerKind(kind);
+  }
+
+  /**
+   * How much the freehand strokes to come are smoothed, 0 to 1: 0 is the pointer's own
+   * places, higher steadies the hand and rounds corners. Returns what the engine kept.
+   */
+  setPenSmoothing(smoothing: number): number {
+    return this.inner.setPenSmoothing(smoothing);
+  }
+
+  /** What `setPenSmoothing` kept, or until it is called what goes with the pointer. */
+  penSmoothing(): number {
+    return this.inner.penSmoothing();
+  }
+
+  /**
+   * The press just reported also shut a menu or a popover. A stroke drawn with it is a
+   * stroke, but a tap is only the shutting, and leaves no dot.
+   */
+  pressOnlyCloses(): void {
+    this.inner.pressOnlyCloses();
+  }
+
+  /**
    * Sets how wide the eraser is — a diameter in screen pixels — and returns what the
    * engine kept after clamping. Show and store the answer, not the request.
    */

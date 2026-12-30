@@ -266,6 +266,37 @@ impl<'a> FrameOwners<'a> {
     }
 }
 
+/// The short side of the picture an export makes of a scene, in pixels: what a width made
+/// inside one is counted in.
+pub const SCENE_PICTURE_SHORT: f64 = 1080.0;
+
+/// One pixel of the video, in world units, in the scene `frame` is: its short side over
+/// [`SCENE_PICTURE_SHORT`]. 1 for a scene the script makes (`scene/script.rs`), and for one
+/// drawn by hand whatever it was drawn at — **not** its `size_scale`, which is the zoom it
+/// was made at. `None` for a frame with no extent.
+///
+/// ponytail: the picture at 1080 of a film whose scenes are all of this shape. Another
+/// quality multiplies every pixel, and a scene that lies in a picture of another shape with
+/// paper either side is smaller in it than this says (`scene/film.rs` › `film_size`).
+pub fn scene_pixel(frame: &DrawElement) -> Option<f64> {
+    let pixel = frame.width.abs().min(frame.height.abs()) / SCENE_PICTURE_SHORT;
+    (pixel.is_finite() && pixel > 0.0).then_some(pixel)
+}
+
+/// The scene a point is in: the topmost frame it lies within, as an element is judged
+/// ([`FrameOwners::of`]).
+pub fn frame_at<'a, I>(elements: I, at: Point) -> Option<&'a DrawElement>
+where
+    I: DoubleEndedIterator<Item = &'a DrawElement>,
+{
+    elements.rev().find(|candidate| {
+        is_frame(candidate) && !candidate.is_deleted && {
+            let area = element_rotated_bounds(candidate);
+            (area.min_x..=area.max_x).contains(&at.x) && (area.min_y..=area.max_y).contains(&at.y)
+        }
+    })
+}
+
 /// Whether a child should be clipped to its frame when painted.
 ///
 /// Excalidraw's `shouldApplyFrameClip`, reduced to the part that is geometry: a child

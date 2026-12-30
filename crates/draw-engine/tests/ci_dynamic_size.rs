@@ -106,7 +106,16 @@ fn lengths(svg: &str) -> Vec<f64> {
         while let Some(at) = rest.find(&needle) {
             rest = &rest[at + needle.len()..];
             let end = rest.find('"').expect("a closed attribute");
-            let value = &rest[..end];
+            // A freehand stroke's ink is written as the 100% stroke's, and scaled back by
+            // its own `scale(…)` (`export/svg.rs` › `pressed_stroke_svg`): its lengths are
+            // the path's that many times over.
+            let tag = &rest[..rest.find('>').expect("a closed tag")];
+            let scaled = tag
+                .split_once(" scale(")
+                .filter(|_| name == "d")
+                .and_then(|(_, by)| by.split_once(')'))
+                .map_or(1.0, |(by, _)| by.parse::<f64>().expect("a number"));
+            let value = rest[..end].split(" scale(").next().unwrap_or_default();
             let mut number = String::new();
             for c in value.chars().chain(std::iter::once(' ')) {
                 let has_digit = number.chars().any(|d| d.is_ascii_digit());
@@ -115,7 +124,7 @@ fn lengths(svg: &str) -> Vec<f64> {
                     number.push(c);
                 } else {
                     if has_digit {
-                        out.push(number.parse::<f64>().expect("a number"));
+                        out.push(scaled * number.parse::<f64>().expect("a number"));
                     }
                     number.clear();
                     if c == '-' {
@@ -396,4 +405,173 @@ fn a_picture_or_an_embed_is_placed_as_without_the_setting() {
             on.kind
         );
     }
+}
+
+// ------------------------------------------------------------------ inside a scene
+//
+// The owner's decision of 2026-12-30: what is made inside a scene is made at the scene's
+// scale and not the camera's, so a width, a font size or a corner is that many pixels of
+// the video whatever the zoom it was drawn at. One pixel is the scene's short side over
+// 1,080. Dynamic size does not enter into it, on or off.
+
+/// A scene `width` by `height` at the origin.
+fn scene_of(width: f64, height: f64) -> DrawElement {
+    let mut frame = frame_at_origin(1.0);
+    (frame.width, frame.height) = (width, height);
+    frame
+}
+
+/// What `gesture` makes with `tool`, begun over `scene` at each zoom and each setting.
+fn made_in(
+    scene: &DrawElement,
+    tool: DrawTool,
+    gesture: impl Fn(&mut DrawEngine),
+) -> Vec<DrawElement> {
+    let mut out = Vec::new();
+    for zoom in [0.25, 0.5, 1.0, 2.0] {
+        for dynamic in [true, false] {
+            let mut engine = engine_with_scene(vec![scene.clone()]);
+            engine.set_measure_text(in_proportion);
+            engine.set_dynamic_size(dynamic);
+            at_zoom(&mut engine, zoom);
+            engine.set_tool(tool);
+            gesture(&mut engine);
+            let made: Vec<DrawElement> = engine
+                .get_scene()
+                .into_iter()
+                .filter(|el| el.kind != DrawElementType::Frame && !el.is_deleted)
+                .collect();
+            assert!(!made.is_empty(), "{tool:?} at {zoom} left something");
+            out.extend(made);
+        }
+    }
+    out
+}
+
+/// A short drag inside the smallest scene below at every zoom above.
+fn short_drag(engine: &mut DrawEngine) {
+    engine.begin_pointer(20.0, 20.0, false, false);
+    for step in 1..=6 {
+        let to = 20.0 + 5.0 * f64::from(step);
+        engine.move_pointer(to, to, false, false);
+    }
+    engine.end_pointer();
+}
+
+#[test]
+fn a_stroke_in_a_scene_is_the_scenes_width_at_any_zoom() {
+    // As the script makes one; one 831 wide, drawn by hand; and an upright one.
+    for (width, height) in [(1920.0, 1080.0), (831.0, 467.4375), (540.0, 960.0)] {
+        let scene = scene_of(width, height);
+        let pixel = f64::min(width, height) / 1080.0;
+        for stroke in made_in(&scene, DrawTool::Freedraw, short_drag) {
+            assert_close_msg(
+                stroke.stroke_width,
+                2.0 * pixel,
+                format!("two pixels of the video in a scene {width} by {height}"),
+            );
+            assert_close(stroke.unit(), pixel);
+        }
+    }
+}
+
+#[test]
+fn a_shape_a_note_and_a_text_in_a_scene_are_at_its_scale_too() {
+    let scene = scene_of(960.0, 540.0);
+    for tool in [
+        DrawTool::Rectangle,
+        DrawTool::Ellipse,
+        DrawTool::Line,
+        DrawTool::Arrow,
+        DrawTool::Figure,
+        DrawTool::StickyNote,
+    ] {
+        for made in made_in(&scene, tool, short_drag) {
+            assert_eq!(made.size_scale, Some(0.5), "{tool:?}");
+        }
+    }
+    let typed = |engine: &mut DrawEngine| {
+        engine.begin_pointer(40.0, 40.0, false, false);
+        engine.end_pointer();
+        engine.commit_text_edit("hi", true);
+    };
+    for text in made_in(&scene, DrawTool::Text, typed) {
+        assert_close_msg(text.font_size.unwrap(), 10.0, "twenty pixels of the video");
+    }
+    let pasted = |engine: &mut DrawEngine| {
+        assert!(engine.paste_text("one\ntwo", Some((100.0, 100.0))));
+    };
+    for text in made_in(&scene, DrawTool::Select, pasted) {
+        assert_close(text.font_size.unwrap(), 10.0);
+    }
+    let twice = |engine: &mut DrawEngine| {
+        engine.handle_double_click(40.0, 40.0);
+        engine.commit_text_edit("hi", true);
+    };
+    for text in made_in(&scene, DrawTool::Select, twice) {
+        assert_close(text.font_size.unwrap(), 10.0);
+    }
+    let placed = |engine: &mut DrawEngine| {
+        engine
+            .insert_default_shape(DrawElementType::Rectangle, 60.0, 40.0)
+            .expect("a shape");
+    };
+    for shape in made_in(&scene, DrawTool::Select, placed) {
+        assert_eq!(shape.size_scale, Some(0.5));
+        assert_close(shape.width, 60.0);
+    }
+}
+
+/// Where it **begins** decides, and a scene itself is in none: a frame drawn over another
+/// is made at the camera's scale as every frame is.
+#[test]
+fn only_what_begins_in_a_scene_takes_its_scale() {
+    let scene = scene_of(960.0, 540.0);
+    let mut engine = engine_with_scene(vec![scene]);
+    engine.set_dynamic_size(true);
+    at_zoom(&mut engine, 0.25);
+    engine.set_tool(DrawTool::Freedraw);
+    // From (1200, 40) on the board, beside the scene, into it.
+    engine.begin_pointer(300.0, 10.0, false, false);
+    engine.move_pointer(150.0, 60.0, false, false);
+    engine.end_pointer();
+    engine.set_tool(DrawTool::Frame);
+    engine.begin_pointer(20.0, 20.0, false, false);
+    engine.move_pointer(120.0, 100.0, false, false);
+    engine.end_pointer();
+    let made = engine.get_scene();
+    let by_kind = |kind| {
+        made.iter()
+            .rfind(|el| el.kind == kind)
+            .expect("it was made")
+            .size_scale
+    };
+    assert_eq!(by_kind(DrawElementType::Freedraw), Some(4.0));
+    assert_eq!(by_kind(DrawElementType::Frame), Some(4.0));
+}
+
+/// A click is judged by the hand, not by the scale of what it makes: seen from far off, a
+/// pixel of a wobble is ten units of a scene, which is no column of text and no box.
+#[test]
+fn a_shaky_click_in_a_scene_seen_from_far_off_is_still_a_click() {
+    let mut engine = engine_with_scene(vec![scene_of(19200.0, 10800.0)]);
+    engine.set_dynamic_size(true);
+    at_zoom(&mut engine, 0.05);
+    let wobble = |engine: &mut DrawEngine, tool| {
+        engine.set_tool(tool);
+        engine.begin_pointer(100.0, 100.0, false, false);
+        engine.move_pointer(101.0, 101.0, false, false);
+        engine.end_pointer();
+    };
+    wobble(&mut engine, DrawTool::Rectangle);
+    assert_eq!(engine.get_scene().len(), 1, "the scene and nothing else");
+    at_zoom(&mut engine, 0.01);
+    wobble(&mut engine, DrawTool::Text);
+    engine.commit_text_edit("hi", true);
+    let made = engine.get_scene();
+    let text = made
+        .iter()
+        .find(|el| el.kind == DrawElementType::Text)
+        .expect("a text");
+    assert!(is_auto_resize(text), "it grows with what is typed");
 }
