@@ -124,11 +124,41 @@ impl DrawEngine {
         text
     }
 
+    /// The caption of `frame` that still says `note`, word for word, saying `next` in its
+    /// place: wrapped to the width it has, and standing on the same line where it is in the
+    /// scene's lower half, so a longer sentence does not run off the foot of the picture.
+    ///
+    /// One she has reworded on the board says something else, and is hers: none is found.
+    /// Nor is one she has locked, or that someone else is holding.
+    fn reworded_caption(&self, frame: &DrawElement, note: &str, next: &str) -> Option<DrawElement> {
+        let caption = self.scene.iter_ordered().find(|element| {
+            element.kind == DrawElementType::Text
+                && !element.is_deleted
+                && element.frame_id.as_deref() == Some(frame.id.as_str())
+                && element.container_id.is_none()
+                && element
+                    .original_text
+                    .as_deref()
+                    .or(element.text.as_deref())
+                    .is_some_and(|said| said.trim() == note)
+        })?;
+        if self.untouchable(caption) {
+            return None;
+        }
+        let mut reworded = self.with_text(caption, next).text;
+        let low = caption.y + caption.height / 2.0 > frame.y + frame.height / 2.0;
+        if low && caption.angle == 0.0 {
+            reworded.y = caption.y + caption.height - reworded.height;
+        }
+        Some(reworded)
+    }
+
     /// Sets the sentence of the scene `frame_id` and, with it, the length its `words`
     /// come to. An empty sentence takes both away. One step; whether anything changed.
     ///
-    /// The caption is not touched: it is a text on the board like any other, hers to
-    /// reword or delete.
+    /// The caption that says the old sentence says the new one, in the same step
+    /// ([`Self::reworded_caption`]): the prompter had her say new words over a picture that
+    /// still showed the old. A sentence taken away takes no text off the board.
     pub fn set_scene_note(&mut self, frame_id: &str, note: &str, words: u32) -> bool {
         let Some(frame) = self
             .scene
@@ -150,9 +180,16 @@ impl DrawEngine {
         if next == frame.scene {
             return false;
         }
+        let was = frame
+            .scene
+            .as_ref()
+            .and_then(|timing| timing.note.as_deref());
+        let caption = was
+            .filter(|was| !note.is_empty() && *was != note)
+            .and_then(|was| self.reworded_caption(frame, was, note));
         let mut patched = frame.clone();
         patched.scene = next;
-        self.apply_patches(vec![patched]);
+        self.apply_patches(std::iter::once(patched).chain(caption).collect());
         true
     }
 

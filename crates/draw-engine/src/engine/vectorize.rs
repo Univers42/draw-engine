@@ -459,7 +459,7 @@ impl DrawEngine {
         // old picture cached against that id and be drawn as the raster it replaced.
         let mut picture = image.clone();
         picture.id = new_element_id();
-        picture.data_url = Some(data_url.to_string());
+        picture.data_url = Some(data_url.into());
         picture.version = 1;
         picture.version_nonce = rand_int();
         picture.updated = self.now_ms;

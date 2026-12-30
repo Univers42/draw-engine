@@ -698,14 +698,14 @@ fn a_duplicated_image_still_has_its_picture_after_a_save_and_reload() {
 
     let json = engine.export_json();
     let restored = elements_from_json(&json).expect("the scene did not round-trip");
-    let urls: Vec<Option<String>> = restored
+    let urls: Vec<Option<BigText>> = restored
         .iter()
         .filter(|el| el.kind == DrawElementType::Image)
         .map(|el| el.data_url.clone())
         .collect();
     assert_eq!(
         urls,
-        vec![Some(url.to_string()); 2],
+        vec![Some(BigText::from(url)); 2],
         "both pictures should survive the save, got {urls:?}"
     );
     assert!(

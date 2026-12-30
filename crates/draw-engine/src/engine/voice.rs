@@ -69,7 +69,7 @@ impl DrawEngine {
         };
         let mut patched = frame.clone();
         patched.scene.get_or_insert_with(Default::default).voice = Some(voice);
-        patched.sound = Some(sound.to_owned());
+        patched.sound = Some(sound.into());
         if super::stamp::same_content(&patched, frame) {
             return false;
         }
@@ -135,7 +135,7 @@ impl DrawEngine {
             return false;
         }
         let mut patched = frame.clone();
-        patched.sound = Some(sound.to_owned());
+        patched.sound = Some(sound.into());
         self.apply_patches(vec![patched]);
         true
     }
@@ -153,7 +153,7 @@ impl DrawEngine {
                     voice: voice.clone(),
                     played_ms: voice.played_ms(),
                     has_sound: frame.sound.is_some(),
-                    chars: frame.sound.as_ref().map_or(0, String::len),
+                    chars: frame.sound.as_ref().map_or(0, |sound| sound.len()),
                     plan: voice_plan(frame),
                 })
             })

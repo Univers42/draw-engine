@@ -138,8 +138,9 @@ impl DrawEngine {
     }
 
     /// The picture a film of this board is made of: its size for a short side of `short`
-    /// pixels, and how many scenes are of another shape. `None` with no scene.
-    pub fn film_size(&self, shape: FilmShape, short: f64) -> Option<FilmSize> {
+    /// pixels and no wider than `widest`, and how many scenes are of another shape. `None`
+    /// with no scene.
+    pub fn film_size(&self, shape: FilmShape, short: f64, widest: Option<f64>) -> Option<FilmSize> {
         let scenes: Vec<(f64, f64)> = self
             .film_scenes()
             .into_iter()
@@ -148,7 +149,7 @@ impl DrawEngine {
                 (bounds.max_x - bounds.min_x, bounds.max_y - bounds.min_y)
             })
             .collect();
-        film_size(&scenes, shape, short)
+        film_size(&scenes, shape, short, widest)
     }
 
     /// Takes the board over to make a film of `width` by `height` pixels.
@@ -186,18 +187,21 @@ impl DrawEngine {
         }
     }
 
-    /// The camera that fits the scene `frame_id` to the film's picture. `None` when no
-    /// film is being made, and for a frame that is not there.
-    pub fn film_fit(&self, frame_id: &str) -> Option<Camera> {
-        let size = self.film.as_ref()?.size;
+    /// The camera that fits the scene `frame_id` to a picture of `film` pixels. Asked
+    /// before a film is begun as well as while it is made: how long it will last depends on
+    /// how far the camera flies between two of them. `None` for a frame that is not there.
+    pub fn film_fit(&self, frame_id: &str, film: (u32, u32)) -> Option<Camera> {
         let frame = self.live_frame(frame_id)?;
-        Some(film_fit(&element_bounds(frame), size))
+        Some(film_fit(&element_bounds(frame), film))
     }
 
     /// Puts the scene `frame_id`, `t_ms` after it began and `show_ms` after the film did
     /// ([`Self::set_playback_at`]), in the film's picture. Whether it is there to be put.
     pub fn film_scene(&mut self, frame_id: &str, t_ms: f64, show_ms: f64) -> bool {
-        let Some(camera) = self.film_fit(frame_id) else {
+        let Some(size) = self.film.as_ref().map(|film| film.size) else {
+            return false;
+        };
+        let Some(camera) = self.film_fit(frame_id, size) else {
             return false;
         };
         self.film_picture(camera, frame_id, frame_id, 1.0, t_ms, show_ms)
