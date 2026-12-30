@@ -226,7 +226,7 @@ fn photo(picture: Option<&str>, version: u32) -> DrawElement {
         },
     );
     image.id = "photo".into();
-    image.data_url = picture.map(str::to_owned);
+    image.data_url = picture.map(Into::into);
     image.version = version;
     image.version_nonce = 7;
     image
@@ -440,7 +440,7 @@ fn narrated(sound: Option<&str>, version: u32) -> DrawElement {
         voice: Some(voice("t1")),
         ..SceneTiming::default()
     });
-    frame.sound = sound.map(str::to_owned);
+    frame.sound = sound.map(Into::into);
     frame.version = version;
     frame.version_nonce = 7;
     frame
