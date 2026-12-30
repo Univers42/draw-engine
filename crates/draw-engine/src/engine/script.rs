@@ -22,6 +22,44 @@ fn kept(note: &str) -> &str {
     within_units(note.trim(), MAX_NOTE_UNITS)
 }
 
+/// A scene's name as it is kept: trimmed and cut, and none when that leaves nothing.
+fn kept_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.chars().take(MAX_SCENE_NAME_CHARS).collect())
+}
+
+/// Whether `text` says `note`, word for word.
+fn says(text: &DrawElement, note: &str) -> bool {
+    text.original_text
+        .as_deref()
+        .or(text.text.as_deref())
+        .is_some_and(|said| said.trim() == note.trim())
+}
+
+/// What became of the words in a scene's picture when its sentence was changed: what the
+/// person is told of it (`apps/web/src/lib/video/words.ts` › `kept`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptionAfter {
+    /// The text that said the old sentence says the new one.
+    Followed,
+    /// The scene has words, and they are hers: reworded by hand, or locked, or in someone
+    /// else's hands. Left as they are.
+    Own,
+    /// Nothing to tell: no text in the picture, or no sentence before or after.
+    Untold,
+}
+
+impl CaptionAfter {
+    /// The word the page reads (`engine/src/types.ts` › `CaptionAfter`).
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Followed => "followed",
+            Self::Own => "own",
+            Self::Untold => "untold",
+        }
+    }
+}
+
 impl DrawEngine {
     /// Makes one scene of `shape` for each line of a script, and selects them. Each is a
     /// frame of that shape holding its sentence as a text — a caption she can keep, move
@@ -67,12 +105,8 @@ impl DrawEngine {
             frame.name = Some(
                 line.name
                     .as_deref()
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty())
-                    .map_or_else(
-                        || default_frame_name(self.scene.iter_ordered()),
-                        |name| name.chars().take(MAX_SCENE_NAME_CHARS).collect(),
-                    ),
+                    .and_then(kept_name)
+                    .unwrap_or_else(|| default_frame_name(self.scene.iter_ordered())),
             );
             frame.path_step = step;
             step = step.and_then(|at| at.checked_add(1));
@@ -140,9 +174,22 @@ impl DrawEngine {
     /// The caption is not touched: it is a text on the board like any other, hers to
     /// reword or delete.
     pub fn set_scene_note(&mut self, frame_id: &str, note: &str, words: u32) -> bool {
-        let Some(frame) = self.writable_frame(frame_id) else {
-            return false;
-        };
+        self.reword_scene(frame_id, note, words, None).is_some()
+    }
+
+    /// [`Self::set_scene_note`], with the scene's `name` in the same step when it goes by its
+    /// sentence, and what became of the words in the picture. `None` when nothing changed.
+    ///
+    /// Whether the name goes by the sentence is the caller's to say: a name is made of a
+    /// sentence outside the engine ([`ScriptLine::name`]).
+    pub fn reword_scene(
+        &mut self,
+        frame_id: &str,
+        note: &str,
+        words: u32,
+        name: Option<&str>,
+    ) -> Option<CaptionAfter> {
+        let frame = self.writable_frame(frame_id)?;
         let note = kept(note);
         let mut timing = frame.scene.clone().unwrap_or_default();
         if note.is_empty() {
@@ -154,12 +201,54 @@ impl DrawEngine {
         }
         let next = (!timing.is_default()).then_some(timing);
         if next == frame.scene {
-            return false;
+            return None;
         }
+        let was = frame
+            .scene
+            .as_ref()
+            .and_then(|timing| timing.note.clone())
+            .filter(|was| !note.is_empty() && was != note);
+        let captions = was.map(|was| self.captions_saying(frame_id, &was));
         let mut patched = frame.clone();
         patched.scene = next;
+        if let Some(name) = name.and_then(kept_name) {
+            patched.name = Some(name);
+        }
         self.apply_patches(vec![patched]);
-        true
+        Some(captions.map_or(CaptionAfter::Untold, |was| {
+            self.caption_after(frame_id, &was, note)
+        }))
+    }
+
+    /// The texts of the scene `frame_id` that are no shape's label.
+    fn texts_in<'a>(&'a self, frame_id: &'a str) -> impl Iterator<Item = &'a DrawElement> {
+        self.scene.iter_ordered().filter(move |element| {
+            element.kind == DrawElementType::Text
+                && !element.is_deleted
+                && element.container_id.is_none()
+                && element.frame_id.as_deref() == Some(frame_id)
+        })
+    }
+
+    /// Those of them that say `note`, word for word, and may be written on.
+    fn captions_saying(&self, frame_id: &str, note: &str) -> Vec<String> {
+        self.texts_in(frame_id)
+            .filter(|text| says(text, note) && !self.untouchable(text))
+            .map(|text| text.id.clone())
+            .collect()
+    }
+
+    /// What became of the words in the picture once the scene says `note`, `was` being the
+    /// texts that said the sentence it had. Read off the board, never assumed.
+    fn caption_after(&self, frame_id: &str, was: &[String], note: &str) -> CaptionAfter {
+        let followed = |id: &String| self.scene.get(id).is_some_and(|text| says(text, note));
+        if was.iter().any(followed) {
+            CaptionAfter::Followed
+        } else if was.is_empty() && self.texts_in(frame_id).next().is_some() {
+            CaptionAfter::Own
+        } else {
+            CaptionAfter::Untold
+        }
     }
 
     /// Lets the selected scenes' typed hold go, so each lasts what its voice or its words

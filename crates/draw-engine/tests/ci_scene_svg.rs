@@ -263,6 +263,37 @@ fn letters_are_there_when_the_player_has_them() {
     }
 }
 
+/// The file hands a line over whole, its letters hidden until their turn, so a centred line
+/// stands still in it as it does on the board: anchored where `line_start` begins it.
+#[test]
+fn a_centred_line_is_anchored_where_the_player_begins_it() {
+    for (align, anchor) in [
+        (TextAlign::Left, "start"),
+        (TextAlign::Center, "middle"),
+        (TextAlign::Right, "end"),
+    ] {
+        let mut words = told("a", text_at(0.0, 0.0, 200.0, 25.0), EnterKind::Draw);
+        words.text = Some("Three words".into());
+        words.text_align = Some(align);
+        let svg = file(vec![frame(), words]);
+        let tag = &svg[svg.find("<text").expect("a line")..];
+        assert_eq!(attribute(tag, "text-anchor").as_deref(), Some(anchor));
+        assert_eq!(
+            tag.matches("<tspan").count(),
+            11,
+            "every letter of the line"
+        );
+        let x: f64 = attribute(tag, "x").unwrap().parse().unwrap();
+        // Whatever the line comes to: the anchor is that far into it.
+        for wide in [40.0, 130.0] {
+            assert_close(
+                x - render::text_anchor_x(align, wide),
+                render::line_start(align, 200.0, wide),
+            );
+        }
+    }
+}
+
 #[test]
 fn what_fades_pops_and_travels_is_where_the_player_has_it() {
     for kind in [

@@ -17,6 +17,7 @@ import type {
   Arrowhead,
   ArrowType,
   Camera,
+  CaptionAfter,
   ClipboardCopy,
   ClipboardFormatName,
   ClipboardSupport,
@@ -30,6 +31,7 @@ import type {
   DrawTool,
   Act,
   ActPatch,
+  AnimationDraft,
   EditOutcome,
   EnterSpeed,
   Entrance,
@@ -292,6 +294,18 @@ export class DrawEngine {
   /** Shift+2: the selection — everything when nothing is — no closer than 100%. */
   zoomToFitSelectionInViewport(): void {
     this.inner.zoomToFitSelectionInViewport();
+  }
+
+  /**
+   * Brings the element `id` — a scene — wholly into the part of the board the chrome
+   * leaves free (`setViewportOffsets`); `null` brings the selection. As Shift+2 fits, no
+   * closer than 100%; and when it is all there already, nothing moves.
+   *
+   * How long until the camera is there, in milliseconds: 0 when it does not move, or is
+   * there at once because less motion was asked for.
+   */
+  showInRoom(id: string | null): number {
+    return this.inner.showInRoom(id ?? undefined);
   }
 
   /** Shift+3: the selection — everything when nothing is — filling the view. */
@@ -1304,6 +1318,27 @@ export class DrawEngine {
   }
 
   /**
+   * Shows, at rest, the selection and nothing else as it is `tMs` into its entrance or
+   * into its motion, with `draft` in place of what it says: what a choice looks like on
+   * the drawing before it is kept. How long the whole of it lasts, in milliseconds, and 0
+   * when there is nothing to see. `null` ends it.
+   *
+   * `tMs` left out is one still moment of it, for a person who asked for less motion: an
+   * entrance half-way in, a motion where it is furthest from rest.
+   *
+   * What is shown is what the film plays (`setPlayback`), except that everything selected
+   * enters together, a thing that takes no time to arrive is missing for 0.3 s first, and
+   * a motion lasts four seconds and comes back to rest.
+   *
+   * A way of looking, as `previewAct` is: nothing is written, no step of undo, nothing
+   * synced. Any edit, a change of selection, a press on the board, `previewAct` and
+   * `setPlayback` end it, and none begins while a scene is played.
+   */
+  previewAnimation(draft: AnimationDraft | null, tMs?: number): number {
+    return this.inner.previewAnimation(draft ? JSON.stringify(draft) : undefined, tMs);
+  }
+
+  /**
    * Sets how long the selected scenes stay (`hold`, milliseconds) and how they give way;
    * their rhythm (`step`: pictures of the video to a step, 0 for a smooth scene); and how
    * everything in them enters that does not say how itself (`enter`). Each one thing to
@@ -1464,12 +1499,14 @@ export class DrawEngine {
 
   /**
    * Sets the sentence of the scene `frameId`, and with it the length its `words` come to.
-   * An empty sentence takes both away. One step. The caption on the board is a text like
-   * any other and is not touched. Whether anything changed: nothing
-   * does while someone else in the room holds the scene.
+   * An empty sentence takes both away. With `name`, the scene is called that, in the same
+   * step: for a scene that goes by its sentence. What became of the words in its picture,
+   * or `null` when nothing changed: nothing does while someone else in the room holds the
+   * scene.
    */
-  setSceneNote(frameId: string, note: string, words: number): boolean {
-    return this.inner.setSceneNote(frameId, note, Math.max(0, Math.round(words)));
+  setSceneNote(frameId: string, note: string, words: number, name?: string): CaptionAfter | null {
+    const after = this.inner.setSceneNote(frameId, note, Math.max(0, Math.round(words)), name);
+    return (after as CaptionAfter | undefined) ?? null;
   }
 
   /**

@@ -733,6 +733,16 @@ impl WasmEngine {
         self.flush();
     }
 
+    /// Brings a scene — or, with no id, what is selected — to where nothing of the host's
+    /// covers it, unless it is wholly there already. How long the camera takes to get
+    /// there, in milliseconds: 0 when it does not move, or jumps.
+    #[wasm_bindgen(js_name = showInRoom)]
+    pub fn show_in_room(&self, id: Option<String>) -> f64 {
+        let takes = self.cell.borrow_mut().engine.show_in_room(id.as_deref());
+        self.flush();
+        takes
+    }
+
     #[wasm_bindgen(js_name = zoomToFitSelectionInViewport)]
     pub fn zoom_to_fit_selection_in_viewport(&self) {
         self.cell

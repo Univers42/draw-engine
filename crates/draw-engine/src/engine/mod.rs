@@ -10,6 +10,7 @@ use crate::scene::{
 };
 use crate::text::layout::DEFAULT_FONT_SIZE;
 
+mod animate_preview;
 mod arrange;
 mod autoshape;
 mod bound_text;
@@ -56,6 +57,9 @@ mod types;
 pub mod vectorize;
 mod voice;
 
+pub use animate_preview::{
+    AnimationDraft, EntrancePatch, MotionDraft, PREVIEW_BLANK_MS, PREVIEW_MOVE_MS,
+};
 pub use convert::{ConvertTo, LinearType};
 pub use debug::{DebugInteraction, DebugScene, DebugState, DebugViewport};
 pub use edit_by_id::EditOutcome;
@@ -71,6 +75,7 @@ pub use rig::{
     ActPatch, JointFacts, JointMark, JointPlaced, PosedSelection, RigFacts, Shared, ACT_GAP_MS,
     JOINT_SNAP_PX, PIN_NEAR_SNAPS,
 };
+pub use script::CaptionAfter;
 pub use selection_style::{ArrowType, ColorDomain, Edges, SelectionStyle};
 pub use text_session::{TextEditLayout, TextEditSession};
 pub(crate) use types::{default_measure, Interaction, PointSelection};
@@ -344,6 +349,9 @@ pub struct DrawEngine {
     /// value of it is being tried (`rig.rs` › `preview_act`). A way of looking, like the
     /// rest of playback: in no scene, no history, no save.
     act_preview: Option<(usize, Option<rig::ActPatch>)>,
+    /// The entrance or the motion being shown on the selection at rest, kept or only
+    /// tried (`animate_preview.rs`). A way of looking, likewise.
+    animation_preview: Option<animate_preview::AnimationPreview>,
     /// Whether the cel before is ghosted under each cel (`flipbook.rs`). A way of looking,
     /// like the grid: session state, in no scene and no save.
     onion_skin: bool,
@@ -500,6 +508,7 @@ impl DrawEngine {
             moving: false,
             motion_shown: HashMap::new(),
             act_preview: None,
+            animation_preview: None,
             arrivals: HashMap::new(),
             onion_skin: false,
             alt_held: false,
@@ -566,6 +575,7 @@ impl DrawEngine {
     pub fn set_scene(&mut self, scene: Scene) {
         self.scene = scene;
         self.act_preview = None;
+        self.end_animation_preview();
         // Whatever the painter holds is a picture of the scene this replaced.
         self.scene.start_journal();
         // Built by adding every element, so every element was pending for the host —

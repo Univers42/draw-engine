@@ -226,6 +226,16 @@ pub fn text_anchor_x(align: TextAlign, width: f64) -> f64 {
     }
 }
 
+/// Where a line `line_width` wide begins in a box `box_width` wide, both in one unit.
+///
+/// What a line still being written is placed by: the canvas centres the letters it is
+/// handed, so a line handed over a letter at a time set off from the middle of its box and
+/// slid as it grew. Drawn from here instead, with the width of the **whole** line, a letter
+/// is where it will stay.
+pub fn line_start(align: TextAlign, box_width: f64, line_width: f64) -> f64 {
+    text_anchor_x(align, box_width) - text_anchor_x(align, line_width)
+}
+
 /// Where the first line's baseline sits below the top of a text's box, and how far apart
 /// its lines are — both in scene units, for [`text_baseline`]'s baseline setting.
 ///
