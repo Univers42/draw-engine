@@ -1937,3 +1937,84 @@ fn a_loose_line_whose_point_is_dragged_in_joins_no_frame() {
     assert!(element_in_frame_bounds(&line, &the_scene()), "setup");
     assert_eq!(line.frame_id, None);
 }
+
+// ------------------------------------------- a group half over the edge, and what is done in it
+
+/// Ana, who holds `holds` and shows `preview` of what she is doing with it.
+fn ana(holds: &[&str], preview: Vec<DrawElement>) -> Vec<Peer> {
+    vec![Peer {
+        id: "ana".into(),
+        name: "Ana".into(),
+        color: "#e03131".into(),
+        holds: holds.iter().map(ToString::to_string).collect(),
+        preview,
+    }]
+}
+
+/// A label carries its shape's groups and no frame, and nobody else in the group is asked for it
+/// (`App.tsx@1118751f:7060-7112`): typed on one of a group that lies across the edge, it took the
+/// whole group out of the scene.
+#[test]
+fn a_label_typed_on_one_of_a_group_across_the_edge_changes_no_frame() {
+    let near = in_group(thing("near", [600.0, 100.0, 80.0, 60.0], None), "g");
+    let far = in_group(thing("far", [700.0, 100.0, 80.0, 60.0], None), "g");
+    let mut engine = engine_with_measure(vec![near, far, the_scene()]);
+    drag(&mut engine, (640.0, 130.0), (390.0, 130.0));
+    let before = the(&engine, "far");
+    assert_eq!(before.frame_id.as_deref(), Some("scene"), "setup");
+
+    engine.handle_double_click(380.0, 130.0);
+    engine.handle_double_click(380.0, 130.0);
+    assert!(engine.text_edit_session().is_some(), "setup: typing");
+    engine.commit_text_edit("hello", true);
+
+    let label = engine.get_scene().into_iter();
+    let label = label.rev().find(|el| el.text.as_deref() == Some("hello"));
+    let label = label.expect("it was typed");
+    assert_eq!(label.container_id.as_deref(), Some("near"), "setup");
+    assert_eq!(label.frame_id, None, "its shape's is its own");
+    assert_eq!(child_frame_of(&engine, "near").as_deref(), Some("scene"));
+    assert_eq!(the(&engine, "far"), before, "not so much as stamped");
+    assert!(is_cut_by(&engine, "far", "scene"));
+}
+
+/// Nor for a copy made inside a group: it starts in the frame of what it is a copy of
+/// (`actionDuplicateSelection.tsx@1118751f:60-82`, `App.duplicate.ts@1118751f:187-201`), and the
+/// rest of the group stays where it was.
+#[test]
+fn a_copy_made_in_an_entered_group_changes_the_frame_of_nothing_else() {
+    for alt in [true, false] {
+        let a = in_group(thing("a", [100.0, 100.0, 80.0, 60.0], Some("scene")), "g");
+        let mut engine = engine_with_scene(vec![a, in_group(straddler(), "g"), the_scene()]);
+        engine.handle_double_click(140.0, 130.0);
+        assert!(engine.editing_group_id().is_some(), "setup: entered");
+        let before = ["a", "straddler"].map(|id| the(&engine, id));
+        if alt {
+            engine.begin_pointer(140.0, 130.0, false, true);
+            engine.move_pointer(140.0, 200.0, false, false);
+            engine.end_pointer();
+        } else {
+            engine.duplicate_selection(10.0, 10.0);
+        }
+        let copy = the(&engine, &engine.get_selection().remove(0));
+        assert_ne!(copy.id, "a");
+        assert_eq!(copy.frame_id.as_deref(), Some("scene"), "alt {alt}");
+        assert_eq!(copy.group_ids, ["g"], "alt {alt}: moved about in its frame");
+        assert_eq!(["a", "straddler"].map(|id| the(&engine, id)), before);
+    }
+
+    // Of a loose one it is loose, wherever the group lies: a group is in one frame.
+    let pair = ["a", "b"].map(|id| {
+        let x = if id == "a" { 100.0 } else { 250.0 };
+        in_group(thing(id, [x, 100.0, 80.0, 60.0], None), "g")
+    });
+    let mut engine = engine_with_scene(pair.into_iter().chain([the_scene()]).collect());
+    engine.handle_double_click(140.0, 130.0);
+    engine.duplicate_selection(10.0, 10.0);
+    let all: Vec<_> = engine
+        .get_scene()
+        .into_iter()
+        .map(|el| el.frame_id)
+        .collect();
+    assert_eq!(all, [None, None, None, None]);
+}

@@ -393,7 +393,7 @@ impl DrawEngine {
     /// What the commit in progress created is judged where it lands — drawn, typed,
     /// pasted, duplicated, dropped in — as the oracle gives a new element the frame it
     /// is created in (`createGenericElementOnPointerDown`, `App.tsx@1118751f:10451-10474`; a
-    /// paste, `App.duplicate.ts@1118751f:124-135`), with the members of the groups it was made in.
+    /// paste, `App.duplicate.ts@1118751f:124-135`).
     /// Nothing else judges it: a drag is asked about what it drags alone, so a shape drawn
     /// inside a frame stayed out of it — and was left behind when the frame moved — and a pasted copy kept the
     /// frame of an original it lay far from.
@@ -402,6 +402,12 @@ impl DrawEngine {
     /// (`bindElementsToFramesAfterDuplication`, `frame.ts@1118751f:50-73`), in the run its copy
     /// was placed in, and adopts nothing it lands on, where a frame *drawn* over work does
     /// ([`Self::settle_frame`]).
+    ///
+    /// What was made **in** a group that was there is not asked, and neither is that group: a
+    /// copy inside an entered group keeps the frame of what it is a copy of
+    /// (`actionDuplicateSelection.tsx@1118751f:60-82`, `App.duplicate.ts@1118751f:187-201`), and a
+    /// label has none of its own (`App.tsx@1118751f:7060-7112`). Judged with the rest of it, which
+    /// may well lie across the frame's edge, either one threw the whole group out.
     ///
     /// Except `given`, whose creator set the frame the oracle gives it
     /// ([`Self::push_history_keeping_frames`]).
@@ -415,32 +421,22 @@ impl DrawEngine {
         if created.is_empty() || !self.scene.iter_ordered().any(crate::scene::is_frame) {
             return;
         }
-        let groups: HashSet<&String> = created
-            .iter()
-            .filter_map(|id| self.scene.get(id))
-            .flat_map(|el| el.group_ids.iter())
+        let standing: HashSet<&String> = self
+            .scene
+            .iter_ordered()
+            .filter(|el| !el.is_deleted && !self.scene.created_since_commit(&el.id))
+            .filter_map(|el| el.group_ids.last())
             .collect();
         let owners = crate::scene::frame::FrameOwners::new(self.scene.iter_ordered());
         let mut changes: Vec<(String, Option<String>)> = Vec::new();
         for element in self.scene.iter_ordered() {
-            if element.is_deleted || crate::scene::is_frame(element) {
-                continue;
-            }
-            // A tracing picture is its scene's until it is taken away. Made larger than the
-            // scene to trace one part of it, it lies wholly within nothing, and judged so it
-            // would be in no scene's rows. One that has just come is judged where it landed.
-            if element.is_underlay()
-                && !self.scene.created_since_commit(&element.id)
-                && element
-                    .frame_id
-                    .as_deref()
-                    .and_then(|id| self.scene.get(id))
-                    .is_some_and(|frame| !frame.is_deleted && crate::scene::is_frame(frame))
-            {
-                continue;
-            }
             if !created.contains(&element.id)
-                && !element.group_ids.iter().any(|id| groups.contains(id))
+                || element.is_deleted
+                || crate::scene::is_frame(element)
+                || element
+                    .group_ids
+                    .last()
+                    .is_some_and(|id| standing.contains(id))
             {
                 continue;
             }
