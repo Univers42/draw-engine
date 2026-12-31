@@ -521,8 +521,6 @@ impl DrawEngine {
             return;
         };
         self.turn_to(&id, angle);
-        // What a hand's turn settles on its release: which frame holds it now.
-        self.refresh_frame_membership();
         self.commit_style();
         self.touch_style();
     }

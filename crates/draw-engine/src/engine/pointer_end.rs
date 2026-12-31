@@ -121,6 +121,11 @@ impl DrawEngine {
                     .is_some_and(crate::scene::elbow::is_elbow) =>
             {
                 self.end_elbow_handle(&id, handle, released_at);
+                self.let_go_of_a_line(&id);
+                self.settle_gesture();
+            }
+            Interaction::LinearPoint { id, .. } => {
+                self.let_go_of_a_line(&id);
                 self.settle_gesture();
             }
             // The oracle's `pointerDownState.drag.hasOccurred`: a press on a label that
@@ -134,11 +139,11 @@ impl DrawEngine {
                     self.settle_gesture();
                 }
             }
-            Interaction::Move { ids, .. } => {
+            Interaction::Move { ids, landing, .. } => {
                 self.renormalize_elbows_of(&ids);
-                self.leave_edited_group_across_a_frame(&ids);
-                // Still pending only if the pointer never moved: a click.
+                self.settle_drag(landing);
                 self.settle_gesture();
+                // Still pending only if the pointer never moved: a click.
                 if let Some(ids) = self.narrow_on_click.take() {
                     self.set_selection(ids);
                 }
@@ -151,11 +156,12 @@ impl DrawEngine {
     }
 
     /// Commits what a move, resize, rotation or point drag did to the scene.
+    ///
+    /// Which frame a dragged thing is in is settled before this ([`Self::settle_drag`]), and
+    /// only a drag asks: what is resized or turned stays in the frame it was in and joins none
+    /// (`App.tsx@1118751f:12096-12102`, `frame.ts@1118751f:845-855`).
     fn settle_gesture(&mut self) {
-        // Membership follows position, so it is settled once the gesture is: re-deriving
-        // it per pointer move would make an element flicker between frames as it crossed
-        // a border mid-drag, and would put a history-worthy change behind every sample.
-        self.refresh_frame_membership();
+        self.settle_changed_frames();
         self.apply_bindings();
         self.push_history();
         self.request_draw();
@@ -519,13 +525,19 @@ impl DrawEngine {
                 self.clear_erasing();
                 self.clear_cutting();
             }
+            Some(Interaction::Move { landing, .. }) => {
+                self.settle_drag(landing);
+                self.settle_gesture();
+            }
+            Some(Interaction::LinearPoint { id, .. }) => {
+                self.let_go_of_a_line(&id);
+                self.settle_gesture();
+            }
             Some(
-                Interaction::Move { .. }
-                | Interaction::Resize { .. }
+                Interaction::Resize { .. }
                 | Interaction::Rotate { .. }
                 | Interaction::ResizeGroup { .. }
                 | Interaction::RotateGroup { .. }
-                | Interaction::LinearPoint { .. }
                 | Interaction::LabelDrag { .. },
             ) => self.settle_gesture(),
             _ => {}

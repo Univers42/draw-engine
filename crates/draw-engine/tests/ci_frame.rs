@@ -1,12 +1,13 @@
 //! Frames.
 //!
-//! A frame is an area, not a set: what it takes in is judged by where things are, when it is
-//! drawn or resized and when a thing is dragged, and by nothing else. What it holds is
-//! remembered in between, so a thing that sticks out of it stays its child and is cut off at
-//! its edge, and no other frame's gesture takes it away.
+//! A frame is an area, not a set. Drawn or resized, it takes in what is wholly inside it; a
+//! thing that is dragged is in the frame under the pointer when it overlaps that frame. Nothing
+//! else asks. What it holds is remembered in between, so a thing that sticks out of it stays its
+//! child and is cut off at its edge, and no other frame's gesture takes it away.
 
 mod common;
 use common::*;
+use draw_engine::engine::ArrowType;
 use draw_engine::*;
 
 fn frame_at(x: f64, y: f64, width: f64, height: f64) -> DrawElement {
@@ -281,14 +282,19 @@ fn dragging_an_element_into_a_frame_starts_it() {
     );
 }
 
+/// Dropped across the edge with the pointer on it, a member stays: the edge is in the frame
+/// (`isCursorInFrame`, `frame.ts@1118751f:160-175`) and the box overlaps it (`:148-158`,
+/// `App.tsx@1118751f:12039-12076`).
+///
+/// This pinned the opposite, `an_element_half_out_of_a_frame_does_not_belong_to_it`, under a
+/// comment that called it excalidraw's. What lets go of it is the pointer
+/// (`a_child_dragged_partly_out_with_the_pointer_outside_leaves`).
 #[test]
-fn an_element_half_out_of_a_frame_does_not_belong_to_it() {
-    // The same containment rule as capture, applied while dragging. Dropping something
-    // across a frame's edge is ambiguous, and Excalidraw resolves it as "out".
+fn an_element_half_out_of_a_frame_belongs_to_it_with_the_pointer_on_its_edge() {
     let child = filled(box_at(60.0, 60.0, 80.0, 60.0));
     let child_id = child.id.clone();
     let mut engine = engine_with_scene(vec![child]);
-    draw_frame(&mut engine, 20.0, 20.0, 400.0, 300.0);
+    let frame = draw_frame(&mut engine, 20.0, 20.0, 400.0, 300.0);
 
     engine.set_tool(DrawTool::Select);
     engine.select(vec![child_id.clone()]);
@@ -296,7 +302,7 @@ fn an_element_half_out_of_a_frame_does_not_belong_to_it() {
     engine.move_pointer(400.0, 90.0, false, false);
     engine.end_pointer();
 
-    assert_eq!(child_frame_of(&engine, &child_id), None);
+    assert_eq!(child_frame_of(&engine, &child_id), Some(frame));
 }
 
 // -------------------------------------------------------------------- deleting
@@ -1189,4 +1195,710 @@ fn a_frame_takes_in_an_arrow_only_with_its_label() {
     let frame = draw_frame(&mut engine, 20.0, 20.0, 400.0, 300.0);
     assert_eq!(child_frame_of(&engine, "under the edge"), None);
     assert_eq!(child_frame_of(&engine, "clear"), Some(frame));
+}
+
+// ---------------------------------- what is dragged: the frame under the pointer, and overlap
+
+/// Presses at `from` and moves to `to` in steps, the button still down.
+fn drag_to(engine: &mut DrawEngine, from: (f64, f64), to: (f64, f64)) {
+    engine.set_tool(DrawTool::Select);
+    engine.begin_pointer(from.0, from.1, false, false);
+    for step in 1..=4 {
+        let t = f64::from(step) / 4.0;
+        engine.move_pointer(
+            from.0 + (to.0 - from.0) * t,
+            from.1 + (to.1 - from.1) * t,
+            false,
+            false,
+        );
+    }
+}
+
+fn drag_with_the_tool(engine: &mut DrawEngine, from: (f64, f64), to: (f64, f64)) {
+    engine.begin_pointer(from.0, from.1, false, false);
+    engine.move_pointer(to.0, to.1, false, false);
+    engine.end_pointer();
+}
+
+fn drag(engine: &mut DrawEngine, from: (f64, f64), to: (f64, f64)) {
+    drag_to(engine, from, to);
+    engine.end_pointer();
+}
+
+/// A grid of `size` that everything dragged lands on: what puts a thing clear of the pointer.
+fn on_a_grid(engine: &mut DrawEngine, size: f64) {
+    engine.set_grid(GridSettings {
+        enabled: true,
+        size,
+        snap: true,
+        ..GridSettings::default()
+    });
+}
+
+fn the(engine: &DrawEngine, id: &str) -> DrawElement {
+    engine
+        .get_scene()
+        .into_iter()
+        .find(|el| el.id == id)
+        .expect("it is on the board")
+}
+
+fn order(engine: &DrawEngine) -> Vec<String> {
+    engine.get_scene().into_iter().map(|el| el.id).collect()
+}
+
+fn in_group(mut element: DrawElement, group: &str) -> DrawElement {
+    element.group_ids = vec![group.into()];
+    element
+}
+
+fn locked(mut element: DrawElement) -> DrawElement {
+    element.locked = Some(true);
+    element
+}
+
+/// What is let go of with the pointer in a frame is that frame's when it overlaps it, wholly
+/// inside or not (`App.tsx@1118751f:11988-12082`, `isElementInFrame`, `frame.ts@1118751f:857`), and
+/// goes directly below it (`addElementsToFrame`, `:538-635`). Taken back by one undo, place,
+/// frame and stack.
+#[test]
+fn dropped_across_the_edge_with_the_pointer_inside_it_joins() {
+    let loose = thing("loose", [600.0, 100.0, 80.0, 60.0], None);
+    let over = thing("over", [600.0, 400.0, 80.0, 60.0], None);
+    let mut engine = engine_with_scene(vec![the_scene(), over, loose]);
+    drag(&mut engine, (640.0, 130.0), (390.0, 130.0));
+
+    assert_close(the(&engine, "loose").x, 350.0);
+    assert_eq!(child_frame_of(&engine, "loose").as_deref(), Some("scene"));
+    assert!(is_cut_by(&engine, "loose", "scene"));
+    assert_eq!(order(&engine), ["loose", "scene", "over"]);
+
+    engine.undo();
+    assert_close(the(&engine, "loose").x, 600.0);
+    assert_eq!(child_frame_of(&engine, "loose"), None);
+    assert_eq!(order(&engine), ["scene", "over", "loose"]);
+}
+
+/// The other way: a member that sticks out once dropped is one still, and is not moved in the
+/// stack (`frame.ts@1118751f:598-606`: a drag inside the frame reorders nothing).
+#[test]
+fn a_child_dragged_partly_out_stays_while_the_pointer_is_inside() {
+    let child = thing("child", [60.0, 60.0, 80.0, 60.0], Some("scene"));
+    let above = thing("above", [60.0, 200.0, 80.0, 60.0], Some("scene"));
+    let mut engine = engine_with_scene(vec![child, above, the_scene()]);
+    drag(&mut engine, (100.0, 90.0), (390.0, 90.0));
+    assert_eq!(child_frame_of(&engine, "child").as_deref(), Some("scene"));
+    assert!(is_cut_by(&engine, "child", "scene"));
+    assert_eq!(order(&engine), ["child", "above", "scene"]);
+}
+
+/// Guard, green when a drag was judged by containment, for another reason: with the pointer
+/// out of every frame a thing is in none, however much of it lies in one.
+#[test]
+fn a_child_dragged_partly_out_with_the_pointer_outside_leaves() {
+    let child = thing("child", [60.0, 60.0, 80.0, 60.0], Some("scene"));
+    let mut engine = engine_with_scene(vec![child, the_scene()]);
+    drag(&mut engine, (100.0, 90.0), (401.0, 90.0));
+    assert_close(the(&engine, "child").x, 361.0);
+    assert_eq!(child_frame_of(&engine, "child"), None);
+    assert!(engine.paint_view().frame_clips.is_empty(), "whole again");
+}
+
+/// The frame is the one under the pointer and no other: a thing the grid puts clear of it is
+/// in none, not even in the one it lies wholly within.
+#[test]
+fn dropped_in_a_frame_it_does_not_touch_it_is_in_none() {
+    let mut other = frame_at(420.0, 20.0, 380.0, 280.0);
+    other.id = "other".into();
+    let loose = thing("loose", [660.0, 100.0, 80.0, 60.0], None);
+    let mut engine = engine_with_scene(vec![the_scene(), other, loose]);
+    on_a_grid(&mut engine, 200.0);
+    drag(&mut engine, (690.0, 130.0), (310.0, 130.0));
+    assert_close(the(&engine, "loose").x, 460.0);
+    assert_eq!(child_frame_of(&engine, "loose"), None);
+}
+
+/// Two frames, one over the other's side: the pointer is in the lower one only, and the box is
+/// wholly in both. The pointer says which.
+#[test]
+fn the_frame_under_the_pointer_wins_over_the_one_that_contains_it() {
+    let mut top = frame_at(300.0, 20.0, 400.0, 280.0);
+    top.id = "top".into();
+    let loose = thing("loose", [510.0, 400.0, 80.0, 60.0], None);
+    let mut engine = engine_with_scene(vec![the_scene(), top, loose]);
+    on_a_grid(&mut engine, 100.0);
+    drag(&mut engine, (540.0, 430.0), (290.0, 130.0));
+    let at = the(&engine, "loose");
+    assert_eq!((at.x, at.y), (310.0, 100.0), "setup: wholly in both");
+    assert_eq!(at.frame_id.as_deref(), Some("scene"));
+}
+
+/// A thing round the whole frame overlaps it (`isElementContainingFrame`,
+/// `frame.ts@1118751f:106-116`; `frame.test.tsx@1118751f:673`): a background larger than the scene can be
+/// put in it, and stays when another frame is drawn.
+#[test]
+fn a_thing_larger_than_the_frame_joins_when_dropped_on_it() {
+    let ground = thing("ground", [500.0, 0.0, 1000.0, 700.0], None);
+    let mut engine = engine_with_scene(vec![the_scene(), ground]);
+    drag(&mut engine, (900.0, 100.0), (300.0, 100.0));
+    assert_eq!(child_frame_of(&engine, "ground").as_deref(), Some("scene"));
+    assert!(is_cut_by(&engine, "ground", "scene"));
+
+    draw_frame(&mut engine, 1000.0, 400.0, 1200.0, 550.0);
+    assert_eq!(child_frame_of(&engine, "ground").as_deref(), Some("scene"));
+}
+
+/// What covers the frame where the pointer is decides (`getTopLayerFrameAtSceneCoords`,
+/// `App.tsx@1118751f:7672-7717`): over something above the frame that is not in it, nothing joins;
+/// over something below it, or above it and in it, the frame takes. What was in the frame
+/// already can be moved about under the cover.
+#[test]
+fn dropped_over_something_that_covers_the_frame_it_is_in_none() {
+    let cover = |frame| thing("cover", [200.0, 0.0, 300.0, 400.0], frame);
+    let loose = || thing("loose", [600.0, 100.0, 60.0, 60.0], None);
+    let dropped = |elements| {
+        let mut engine = engine_with_scene(elements);
+        drag(&mut engine, (630.0, 130.0), (300.0, 130.0));
+        child_frame_of(&engine, "loose")
+    };
+    let above = dropped(vec![the_scene(), cover(None), loose()]);
+    assert_eq!(above, None, "covered");
+    let below = dropped(vec![cover(None), the_scene(), loose()]);
+    assert_eq!(below.as_deref(), Some("scene"), "under the frame");
+    let own = dropped(vec![the_scene(), cover(Some("scene")), loose()]);
+    assert_eq!(own.as_deref(), Some("scene"), "above it and in it");
+    let locked = dropped(vec![the_scene(), locked(cover(None)), loose()]);
+    assert_eq!(locked, None, "what is locked covers too");
+
+    let child = thing("child", [40.0, 100.0, 60.0, 60.0], Some("scene"));
+    let mut engine = engine_with_scene(vec![child, the_scene(), cover(None)]);
+    drag(&mut engine, (70.0, 130.0), (300.0, 130.0));
+    assert_eq!(child_frame_of(&engine, "child").as_deref(), Some("scene"));
+}
+
+/// A tracing picture covers nothing: nobody can take hold of it, and it is over every scene it
+/// was laid in (`underlay.rs` › `out_of_reach`).
+#[test]
+fn a_tracing_picture_covers_no_frame() {
+    let mut traced = thing("traced", [0.0, 0.0, 500.0, 400.0], None);
+    traced.kind = DrawElementType::Image;
+    traced.underlay = Some(true);
+    traced.locked = Some(true);
+    let loose = thing("loose", [600.0, 100.0, 60.0, 60.0], None);
+    let mut engine = engine_with_scene(vec![the_scene(), traced, loose]);
+    drag(&mut engine, (630.0, 130.0), (300.0, 130.0));
+    assert_eq!(child_frame_of(&engine, "loose").as_deref(), Some("scene"));
+}
+
+/// A locked frame takes nothing (`App.tsx@1118751f:7656-7664`): what is dropped in it is in the
+/// unlocked frame under it, or in none.
+///
+/// Its own unlocked child stays while the pointer is in it and it overlaps, which is ours: the
+/// oracle lets go of one moved at all (`frame.ts@1118751f:697-744`), where locking a frame locks its
+/// children and it hardly arises. Dragged out, it leaves.
+#[test]
+fn a_locked_frame_takes_nothing_dropped_in_it_and_keeps_its_own() {
+    let loose = || thing("loose", [600.0, 100.0, 60.0, 60.0], None);
+    let mut engine = engine_with_scene(vec![locked(the_scene()), loose()]);
+    drag(&mut engine, (630.0, 130.0), (200.0, 130.0));
+    assert_eq!(child_frame_of(&engine, "loose"), None);
+
+    let mut wide = frame_at(0.0, 0.0, 500.0, 400.0);
+    wide.id = "wide".into();
+    let child = || thing("child", [60.0, 60.0, 80.0, 60.0], Some("scene"));
+    let board = |wide: &DrawElement| {
+        engine_with_scene(vec![wide.clone(), child(), locked(the_scene()), loose()])
+    };
+    let mut engine = board(&wide);
+    drag(&mut engine, (630.0, 130.0), (200.0, 130.0));
+    assert_eq!(child_frame_of(&engine, "loose").as_deref(), Some("wide"));
+
+    drag(&mut engine, (100.0, 90.0), (390.0, 90.0));
+    let kept = child_frame_of(&engine, "child");
+    assert_eq!(
+        kept.as_deref(),
+        Some("scene"),
+        "the scene on top is its own"
+    );
+    drag(&mut engine, (390.0, 90.0), (450.0, 90.0));
+    let left = child_frame_of(&engine, "child");
+    assert_eq!(left.as_deref(), Some("wide"), "out of its own");
+
+    // With the wide frame on top, the pointer is in that one.
+    let mut over = engine_with_scene(vec![child(), locked(the_scene()), wide.clone()]);
+    drag(&mut over, (100.0, 90.0), (150.0, 90.0));
+    assert_eq!(child_frame_of(&over, "child").as_deref(), Some("wide"));
+    // The line of a locked frame covers what is under it (`App.tsx@1118751f:7680-7688`).
+    let mut edge = board(&wide);
+    drag(&mut edge, (630.0, 130.0), (400.0, 130.0));
+    assert_eq!(child_frame_of(&edge, "loose"), None);
+
+    let mut alone = engine_with_scene(vec![child(), locked(the_scene())]);
+    drag(&mut alone, (100.0, 90.0), (150.0, 90.0));
+    assert_eq!(child_frame_of(&alone, "child").as_deref(), Some("scene"));
+    drag(&mut alone, (150.0, 90.0), (410.0, 90.0));
+    assert_eq!(child_frame_of(&alone, "child"), None);
+}
+
+/// A group joins whole when any one of it overlaps (`frame.ts@1118751f:899-906`), and what of it
+/// is then wholly outside goes out of sight with what is cut (`:938-968`): a group half in a
+/// scene does not have a whole shape floating beside it. Clear of the frame altogether, it is
+/// painted whole, which is ours.
+#[test]
+fn a_group_joins_when_one_of_it_overlaps() {
+    let near = in_group(thing("near", [600.0, 100.0, 80.0, 60.0], None), "g");
+    let far = in_group(thing("far", [700.0, 100.0, 80.0, 60.0], None), "g");
+    let mut engine = engine_with_scene(vec![near, far, the_scene()]);
+    drag(&mut engine, (640.0, 130.0), (390.0, 130.0));
+    for id in ["near", "far"] {
+        assert_eq!(
+            child_frame_of(&engine, id).as_deref(),
+            Some("scene"),
+            "{id}"
+        );
+        assert!(is_cut_by(&engine, id, "scene"), "{id}");
+    }
+    let inside = in_group(
+        thing("inside", [100.0, 100.0, 80.0, 60.0], Some("scene")),
+        "h",
+    );
+    let across = in_group(straddler(), "h");
+    let board = engine_with_scene(vec![inside, across, the_scene()]);
+    let clips = board.paint_view().frame_clips;
+    assert!(!clips.contains_key("inside"), "nothing of it to cut");
+    assert!(
+        engine.hit_test(490.0, 130.0, 4.0).is_none(),
+        "nobody sees it there"
+    );
+
+    engine.nudge_selection(200.0, 0.0);
+    assert_eq!(child_frame_of(&engine, "far").as_deref(), Some("scene"));
+    assert!(
+        engine.paint_view().frame_clips.is_empty(),
+        "none of it is in"
+    );
+    assert!(engine.hit_test(690.0, 130.0, 4.0).is_some());
+}
+
+/// With a frame in the hand no frame is under the pointer (`App.tsx@1118751f:10915-10925`): what is
+/// dragged with it joins none, and its own children stay its own.
+#[test]
+fn a_loose_thing_dragged_with_a_frame_joins_none() {
+    let mut other = frame_at(900.0, 0.0, 700.0, 500.0);
+    other.id = "other".into();
+    let loose = thing("loose", [450.0, 100.0, 50.0, 60.0], None);
+    let mut engine = engine_with_scene(vec![straddler(), the_scene(), loose, other]);
+    // Its child is selected too: it moves with it either way, and only once.
+    let all = ["scene", "straddler", "loose"].map(String::from);
+    engine.select(all.to_vec());
+    drag_to(&mut engine, (475.0, 130.0), (1075.0, 130.0));
+    engine.end_pointer();
+    assert_close(the(&engine, "loose").x, 1050.0);
+    assert_eq!(child_frame_of(&engine, "loose"), None);
+    let carried = child_frame_of(&engine, "straddler");
+    assert_eq!(carried.as_deref(), Some("scene"));
+
+    // Selected with its frame, and grouped with it.
+    let mut frame = in_group(the_scene(), "g");
+    frame.background_color = "#ffec99".into();
+    let child = in_group(straddler(), "g");
+    let mut engine = engine_with_scene(vec![child, frame]);
+    drag(&mut engine, (370.0, 130.0), (870.0, 130.0));
+    assert_close(the(&engine, "scene").x, 520.0);
+    let carried = child_frame_of(&engine, "straddler");
+    assert_eq!(carried.as_deref(), Some("scene"));
+
+    // Selected with its frame, and in a group with something that is in no frame.
+    let child = in_group(straddler(), "g");
+    let loose = in_group(thing("loose", [450.0, 200.0, 50.0, 60.0], None), "g");
+    let mut engine = engine_with_scene(vec![child, the_scene(), loose]);
+    let all = ["scene", "straddler", "loose"].map(String::from);
+    engine.select(all.to_vec());
+    drag(&mut engine, (475.0, 230.0), (575.0, 230.0));
+    assert_close(the(&engine, "straddler").x, 450.0);
+    let carried = child_frame_of(&engine, "straddler");
+    assert_eq!(carried.as_deref(), Some("scene"));
+    assert_eq!(child_frame_of(&engine, "loose"), None);
+}
+
+/// A selection has a frame in common only when all of it is in that one: otherwise what covers
+/// the frames says which it is (`App.tsx@1118751f:10915-10924`).
+#[test]
+fn a_selection_of_two_frames_dropped_on_a_cover_goes_where_the_cover_is() {
+    let mut upper = frame_at(100.0, 20.0, 300.0, 280.0);
+    upper.id = "upper".into();
+    let below = thing("below", [30.0, 40.0, 40.0, 40.0], Some("scene"));
+    let above = thing("above", [120.0, 40.0, 40.0, 40.0], Some("upper"));
+    let mut cover = thing("cover", [200.0, 150.0, 150.0, 120.0], Some("upper"));
+    cover.background_color = "#ffec99".into();
+    let mut engine = engine_with_scene(vec![below, the_scene(), above, upper, cover]);
+    engine.select(vec!["below".into(), "above".into()]);
+    drag(&mut engine, (50.0, 40.0), (260.0, 200.0));
+    assert_close(the(&engine, "below").x, 240.0);
+    for id in ["below", "above"] {
+        assert_eq!(
+            child_frame_of(&engine, id).as_deref(),
+            Some("upper"),
+            "{id}"
+        );
+    }
+}
+
+/// Nothing holds a group with a frame in it (`omitGroupsContainingFrameLikes`,
+/// `frame.ts@1118751f:747-787`), not even while a peer has hold of that frame, and what is dragged is
+/// the rest of the group.
+#[test]
+fn the_rest_of_a_group_with_a_frame_in_it_joins_no_frame() {
+    let mut inner = frame_at(600.0, 300.0, 100.0, 100.0);
+    inner.id = "inner".into();
+    let loose = in_group(thing("loose", [600.0, 100.0, 80.0, 60.0], None), "g");
+    let mut engine = engine_with_scene(vec![the_scene(), in_group(inner, "g"), loose]);
+    engine.set_peers(vec![Peer {
+        id: "ana".into(),
+        name: "Ana".into(),
+        color: "#e03131".into(),
+        holds: ["inner".to_string()].into_iter().collect(),
+        preview: Vec::new(),
+    }]);
+    drag(&mut engine, (640.0, 130.0), (200.0, 130.0));
+    assert_close(the(&engine, "loose").x, 160.0);
+    assert_eq!(child_frame_of(&engine, "loose"), None);
+}
+
+/// Two things of which one is in the frame have no frame in common, so under a cover neither is
+/// kept in it (`getCommonFrameId`, `frame.ts@1118751f:503-519`).
+#[test]
+fn a_mixed_selection_dropped_under_a_cover_is_in_none() {
+    let child = thing("child", [40.0, 100.0, 60.0, 60.0], Some("scene"));
+    let loose = thing("loose", [120.0, 100.0, 60.0, 60.0], None);
+    let cover = thing("cover", [250.0, 0.0, 300.0, 400.0], None);
+    let mut engine = engine_with_scene(vec![child, loose, the_scene(), cover]);
+    engine.select(vec!["child".into(), "loose".into()]);
+    drag(&mut engine, (70.0, 130.0), (300.0, 130.0));
+    assert_eq!(child_frame_of(&engine, "child"), None);
+    assert_eq!(child_frame_of(&engine, "loose"), None);
+}
+
+/// Mixed and in the open, both are the frame's, and go under it together in their own order
+/// (`frame.ts@1118751f:560-606`).
+#[test]
+fn a_mixed_selection_dropped_in_the_frame_goes_under_it_together() {
+    let child = thing("child", [40.0, 100.0, 60.0, 60.0], Some("scene"));
+    let other = thing("other", [40.0, 200.0, 60.0, 60.0], Some("scene"));
+    let loose = thing("loose", [120.0, 100.0, 60.0, 60.0], None);
+    let mut engine = engine_with_scene(vec![child, other, the_scene(), loose]);
+    engine.select(vec!["child".into(), "loose".into()]);
+    drag(&mut engine, (70.0, 130.0), (200.0, 130.0));
+    assert_eq!(order(&engine), ["other", "child", "loose", "scene"]);
+}
+
+/// What a drag only re-routes is not dragged: an arrow of the scene's that sticks out of it was
+/// let go, and painted whole, when a shape it is bound to was moved.
+#[test]
+fn an_arrow_the_drag_rerouted_keeps_its_frame() {
+    let shape = thing("shape", [500.0, 100.0, 80.0, 60.0], None);
+    let mut arrow = connector(300.0, 130.0, 495.0, 130.0, DrawElementType::Arrow);
+    arrow.id = "arrow".into();
+    arrow.frame_id = Some("scene".into());
+    arrow.end_binding = Some("shape".into());
+    let mut engine = engine_with_scene(vec![arrow, the_scene(), shape]);
+    let before = the(&engine, "arrow").points;
+    drag(&mut engine, (540.0, 130.0), (540.0, 230.0));
+    assert_ne!(the(&engine, "arrow").points, before, "setup: it followed");
+    assert_eq!(child_frame_of(&engine, "arrow").as_deref(), Some("scene"));
+    assert!(is_cut_by(&engine, "arrow", "scene"));
+}
+
+/// But one that is **selected** with what is dragged lands with it, an elbow arrow too, which
+/// the drag does not move but re-routes (`updateFrameMembershipOfSelectedElements`,
+/// `frame.ts@1118751f:697-744`, asks of all that is selected).
+#[test]
+fn an_elbow_arrow_selected_with_what_is_dragged_leaves_with_it() {
+    let near = thing("near", [250.0, 60.0, 80.0, 60.0], Some("scene"));
+    let stays = thing("stays", [60.0, 200.0, 80.0, 60.0], Some("scene"));
+    let mut engine = engine_with_scene(vec![near, stays, the_scene()]);
+    engine.set_tool(DrawTool::Arrow);
+    engine.set_arrow_type(ArrowType::Elbow);
+    drag_with_the_tool(&mut engine, (145.0, 230.0), (290.0, 125.0));
+    let arrow = engine.get_selection().remove(0);
+    let ends = the(&engine, &arrow);
+    assert!(ends.start_binding.is_some() && ends.end_binding.is_some());
+    assert_eq!(ends.frame_id.as_deref(), Some("scene"), "setup");
+
+    engine.select(vec!["near".into(), arrow.clone()]);
+    drag(&mut engine, (290.0, 90.0), (500.0, 90.0));
+    assert_eq!(child_frame_of(&engine, "near"), None);
+    assert_eq!(child_frame_of(&engine, &arrow), None);
+    assert_eq!(child_frame_of(&engine, "stays").as_deref(), Some("scene"));
+}
+
+/// Part of an entered group is in the frame under the pointer with no test of overlap
+/// (`frame.ts@1118751f:872-884`), and out of its group for it (`App.tsx@1118751f:11999-12069`).
+/// Mid-drag it is shown as it will be let go: whole, with no group to go out of sight with.
+#[test]
+fn part_of_an_entered_group_joins_the_frame_under_the_pointer_without_touching_it() {
+    let part = in_group(thing("part", [660.0, 100.0, 80.0, 60.0], None), "g");
+    let rest = in_group(thing("rest", [350.0, 200.0, 100.0, 60.0], None), "g");
+    let mut engine = engine_with_scene(vec![part, rest, the_scene()]);
+    on_a_grid(&mut engine, 200.0);
+    engine.handle_double_click(690.0, 130.0);
+    assert!(engine.editing_group_id().is_some(), "setup: entered");
+    drag_to(&mut engine, (690.0, 130.0), (310.0, 130.0));
+    assert!(!engine.paint_view().frame_clips.contains_key("part"));
+    engine.end_pointer();
+
+    let part = the(&engine, "part");
+    assert_close(part.x, 460.0);
+    assert_eq!(part.frame_id.as_deref(), Some("scene"));
+    assert!(part.group_ids.is_empty(), "{:?}", part.group_ids);
+    assert_eq!(child_frame_of(&engine, "rest"), None);
+    assert!(!engine.paint_view().frame_clips.contains_key("part"));
+}
+
+/// While it is dragged a thing is cut by the frame that would take it and not by its own
+/// (`getTargetFrame`, `frame.ts@1118751f:790-813`), on a peer's screen too, and nothing is written
+/// before the release.
+#[test]
+fn what_is_dragged_is_cut_by_the_frame_under_the_pointer() {
+    let sent = |engine: &DrawEngine, id: &str| {
+        let sent = engine.gesture_elements();
+        let one = sent.into_iter().find(|el| el.id == id);
+        one.expect("a peer is sent it").frame_id
+    };
+    let mut engine = engine_with_scene(vec![straddler(), the_scene()]);
+    drag_to(&mut engine, (380.0, 130.0), (410.0, 130.0));
+    assert!(engine.paint_view().frame_clips.is_empty(), "about to leave");
+    assert_eq!(sent(&engine, "straddler"), None);
+    let stored = child_frame_of(&engine, "straddler");
+    assert_eq!(stored.as_deref(), Some("scene"), "not before the release");
+
+    let mut loose = thing("loose", [600.0, 100.0, 80.0, 60.0], None);
+    loose.bound_text_id = Some("label".into());
+    let mut label = text_at(610.0, 120.0, 60.0, 20.0);
+    label.id = "label".into();
+    label.text = Some("words".into());
+    label.container_id = Some("loose".into());
+    let mut engine = engine_with_scene(vec![the_scene(), loose, label]);
+    drag_to(&mut engine, (670.0, 110.0), (395.0, 110.0));
+    assert!(is_cut_by(&engine, "loose", "scene"), "about to join");
+    assert!(is_cut_by(&engine, "label", "scene"), "and its label");
+    assert_eq!(sent(&engine, "loose").as_deref(), Some("scene"));
+    assert_eq!(child_frame_of(&engine, "loose"), None);
+}
+
+/// Escape leaves a drag where it is, and settles it as a release does.
+#[test]
+fn a_drag_ended_by_escape_joins_as_one_let_go_of() {
+    let loose = thing("loose", [600.0, 100.0, 80.0, 60.0], None);
+    let mut engine = engine_with_scene(vec![the_scene(), loose]);
+    drag_to(&mut engine, (640.0, 130.0), (390.0, 130.0));
+    engine.cancel_pointer();
+    assert_eq!(child_frame_of(&engine, "loose").as_deref(), Some("scene"));
+}
+
+/// The pointer that left the canvas mid-drag was last seen in the frame: that is where it let go.
+#[test]
+fn a_release_nobody_saw_is_where_the_pointer_was_last() {
+    let loose = thing("loose", [600.0, 100.0, 80.0, 60.0], None);
+    let mut engine = engine_with_scene(vec![the_scene(), loose]);
+    drag_to(&mut engine, (640.0, 130.0), (390.0, 130.0));
+    engine.end_hover();
+    engine.end_pointer();
+    assert_eq!(child_frame_of(&engine, "loose").as_deref(), Some("scene"));
+}
+
+/// The release asks again where the pointer is: the board may have gone from under it since the
+/// last move, by the wheel or by a peer who moved the frame.
+#[test]
+fn a_release_asks_where_the_pointer_is_then() {
+    let loose = thing("loose", [600.0, 100.0, 80.0, 60.0], None);
+    let mut engine = engine_with_scene(vec![the_scene(), loose]);
+    drag_to(&mut engine, (640.0, 130.0), (390.0, 130.0));
+    engine.camera.x -= 50.0;
+    engine.end_pointer();
+    assert_eq!(child_frame_of(&engine, "loose"), None);
+}
+
+/// A copy dragged off with Alt is judged as anything dragged is, and what it is a copy of is not.
+#[test]
+fn a_copy_dragged_with_alt_lands_where_it_is_let_go_of() {
+    let child = thing("child", [200.0, 100.0, 80.0, 60.0], Some("scene"));
+    let mut engine = engine_with_scene(vec![child, the_scene()]);
+    engine.set_tool(DrawTool::Select);
+    engine.begin_pointer(240.0, 130.0, false, true);
+    engine.move_pointer(390.0, 130.0, false, false);
+    engine.end_pointer();
+    let copy = engine.get_selection().remove(0);
+    assert_ne!(copy, "child");
+    assert_eq!(child_frame_of(&engine, &copy).as_deref(), Some("scene"));
+    assert!(is_cut_by(&engine, &copy, "scene"));
+    drag(&mut engine, (390.0, 130.0), (450.0, 130.0));
+    assert_eq!(child_frame_of(&engine, &copy), None);
+    assert_eq!(child_frame_of(&engine, "child").as_deref(), Some("scene"));
+}
+
+/// What overlaps is what is drawn: a curve by the path it is painted along, and a turned box by
+/// where it is turned to (`getElementLineSegments`, `bounds.ts@1118751f:299-352`).
+#[test]
+fn a_curve_and_a_turned_box_overlap_a_frame_where_they_are_drawn() {
+    // Let go of with its points at 402 and beyond, two past the edge: only its bow is in.
+    let mut curve = connector(600.0, 60.0, 700.0, 260.0, DrawElementType::Line);
+    curve.id = "line".into();
+    curve.points = Some(vec![
+        [100.0, 0.0],
+        [0.0, 60.0],
+        [0.0, 140.0],
+        [100.0, 200.0],
+    ]);
+    curve.roundness = Some(1.0);
+    let mut straight = curve.clone();
+    straight.roundness = None;
+    let dropped = |line: DrawElement| {
+        let mut engine = engine_with_scene(vec![the_scene(), line]);
+        drag(&mut engine, (597.0, 160.0), (399.0, 160.0));
+        assert_close(the(&engine, "line").x, 402.0);
+        child_frame_of(&engine, "line")
+    };
+    assert_eq!(dropped(straight), None);
+    assert_eq!(dropped(curve).as_deref(), Some("scene"));
+
+    // Its corner alone, 70 from its middle, where an upright one reaches 50.
+    let mut turned = thing("turned", [650.0, 100.0, 100.0, 100.0], None);
+    turned.angle = EIGHTH_TURN;
+    let mut engine = engine_with_scene(vec![the_scene(), turned]);
+    drag(&mut engine, (635.0, 150.0), (395.0, 150.0));
+    assert_eq!(child_frame_of(&engine, "turned").as_deref(), Some("scene"));
+}
+
+/// Resized or turned, a member stays where it is and nothing joins (`App.tsx@1118751f:12096-12102`,
+/// `frame.ts@1118751f:845-855`): only a drag asks which frame a thing is in.
+#[test]
+fn a_child_resized_past_the_edge_stays_and_is_cut() {
+    let child = thing("child", [300.0, 60.0, 80.0, 60.0], Some("scene"));
+    let mut engine = engine_with_scene(vec![child, the_scene()]);
+    engine.select(vec!["child".into()]);
+    resize_by(&mut engine, "child", HandleKind::Se, (100.0, 40.0));
+    assert!(the(&engine, "child").width > 150.0, "setup: resized");
+    assert_eq!(child_frame_of(&engine, "child").as_deref(), Some("scene"));
+    assert!(is_cut_by(&engine, "child", "scene"));
+}
+
+#[test]
+fn a_child_turned_past_the_edge_stays() {
+    let bar = thing("bar", [370.0, 80.0, 20.0, 160.0], Some("scene"));
+    let mut engine = engine_with_scene(vec![bar, the_scene()]);
+    engine.select(vec!["bar".into()]);
+    turn_watching(&mut engine, (380.0, 160.0), 80.0, 90.0, &|_, _| {});
+    assert!(the(&engine, "bar").angle > 1.5, "setup: turned");
+    assert_eq!(child_frame_of(&engine, "bar").as_deref(), Some("scene"));
+    assert!(is_cut_by(&engine, "bar", "scene"));
+}
+
+#[test]
+fn a_shape_resized_to_fit_inside_a_frame_does_not_join() {
+    let loose = thing("loose", [300.0, 60.0, 200.0, 60.0], None);
+    let mut engine = engine_with_scene(vec![the_scene(), loose]);
+    engine.select(vec!["loose".into()]);
+    resize_by(&mut engine, "loose", HandleKind::Se, (-140.0, 20.0));
+    let element = the(&engine, "loose");
+    assert!(element_in_frame_bounds(&element, &the_scene()), "setup");
+    assert_eq!(element.frame_id, None);
+}
+
+/// A line of the scene's, from `(x1, y)` to `(x2, y)`, in the group `g` with a box in the scene.
+fn a_line_in_the_scene(x1: f64, x2: f64, y: f64) -> DrawEngine {
+    let mut line = connector(x1, y, x2, y, DrawElementType::Arrow);
+    line.id = "line".into();
+    line.frame_id = Some("scene".into());
+    line.bound_text_id = Some("words".into());
+    let mut words = text_at((x1 + x2) / 2.0 - 10.0, y - 10.0, 20.0, 20.0);
+    words.id = "words".into();
+    words.text = Some("x".into());
+    words.container_id = Some("line".into());
+    let mate = thing("mate", [60.0, 200.0, 40.0, 40.0], Some("scene"));
+    let grouped = [line, words, mate].map(|el| in_group(el, "g"));
+    let mut engine = engine_with_measure([grouped.to_vec(), vec![the_scene()]].concat());
+    engine.set_tool(DrawTool::Select);
+    engine.select(vec!["line".into()]);
+    engine
+}
+
+/// A point dragged asks one thing: whether the line still overlaps its own frame
+/// (`App.tsx@1118751f:11955-11987`).
+#[test]
+fn a_line_whose_point_is_dragged_out_stays_while_it_overlaps() {
+    let mut engine = a_line_in_the_scene(100.0, 300.0, 100.0);
+    drag(&mut engine, (300.0, 100.0), (500.0, 150.0));
+    assert!(the(&engine, "line").width > 390.0, "setup: one end is out");
+    assert_eq!(child_frame_of(&engine, "line").as_deref(), Some("scene"));
+    assert!(is_cut_by(&engine, "line", "scene"));
+    assert_eq!(the(&engine, "line").group_ids, ["g"]);
+}
+
+/// Clear of it, the line leaves the frame and every group it was in, its label with it; the rest
+/// of the group is as it was.
+#[test]
+fn a_line_dragged_clear_of_its_frame_by_a_point_leaves_it_and_its_groups() {
+    let mut engine = a_line_in_the_scene(380.0, 600.0, 100.0);
+    let mate = the(&engine, "mate");
+    drag(&mut engine, (380.0, 100.0), (480.0, 150.0));
+    let line = the(&engine, "line");
+    assert!(line.x > 470.0, "setup: clear of the scene");
+    assert_eq!(line.frame_id, None);
+    assert!(line.group_ids.is_empty(), "{:?}", line.group_ids);
+    assert!(the(&engine, "words").group_ids.is_empty());
+    let after = the(&engine, "mate");
+    assert_eq!(after.group_ids, ["g"]);
+    assert_eq!(
+        (after.version, after.frame_id),
+        (mate.version, mate.frame_id)
+    );
+
+    let mut engine = a_line_in_the_scene(380.0, 600.0, 100.0);
+    drag_to(&mut engine, (380.0, 100.0), (480.0, 150.0));
+    engine.cancel_pointer();
+    assert_eq!(child_frame_of(&engine, "line"), None, "by Escape too");
+}
+
+/// A click on a point drags nothing and asks nothing (`App.tsx@1118751f:11951`,
+/// `selectedLinearElement.isDragging`): one of the scene's that lies clear of it stays its own.
+#[test]
+fn a_click_on_a_point_leaves_the_line_in_its_frame() {
+    let mut engine = a_line_in_the_scene(450.0, 600.0, 100.0);
+    engine.begin_pointer(450.0, 100.0, false, false);
+    engine.end_pointer();
+    assert_eq!(child_frame_of(&engine, "line").as_deref(), Some("scene"));
+}
+
+/// The end of an elbow arrow is a point like any other.
+#[test]
+fn an_elbow_arrow_dragged_clear_by_its_end_leaves_its_frame() {
+    let mut engine = engine_with_scene(vec![the_scene()]);
+    engine.set_tool(DrawTool::Arrow);
+    engine.set_arrow_type(ArrowType::Elbow);
+    drag_with_the_tool(&mut engine, (600.0, 100.0), (390.0, 200.0));
+    let mut arrow = engine.get_scene().remove(1);
+    arrow.frame_id = Some("scene".into());
+    let id = arrow.id.clone();
+    let mut engine = engine_with_scene(vec![arrow, the_scene()]);
+    engine.select(vec![id.clone()]);
+    drag(&mut engine, (390.0, 200.0), (380.0, 220.0));
+    assert_eq!(child_frame_of(&engine, &id).as_deref(), Some("scene"));
+    drag(&mut engine, (380.0, 220.0), (500.0, 220.0));
+    assert_eq!(child_frame_of(&engine, &id), None);
+}
+
+/// Never joins: a loose line whose point is dragged into a frame is in none
+/// (`App.tsx@1118751f:11963`, asked only of a line that has a frame).
+#[test]
+fn a_loose_line_whose_point_is_dragged_in_joins_no_frame() {
+    let mut line = connector(450.0, 100.0, 600.0, 100.0, DrawElementType::Line);
+    line.id = "line".into();
+    let mut engine = engine_with_scene(vec![the_scene(), line]);
+    engine.select(vec!["line".into()]);
+    drag(&mut engine, (600.0, 100.0), (200.0, 100.0));
+    drag(&mut engine, (450.0, 100.0), (300.0, 100.0));
+    let line = the(&engine, "line");
+    assert!(element_in_frame_bounds(&line, &the_scene()), "setup");
+    assert_eq!(line.frame_id, None);
 }

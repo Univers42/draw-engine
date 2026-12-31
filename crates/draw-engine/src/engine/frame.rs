@@ -206,6 +206,8 @@ impl<'a> PaintView<'a> {
 type FrameClips = std::collections::HashMap<String, WorldBounds>;
 /// What peers are doing right now, by id (`peers.rs`).
 type Previews<'a> = std::collections::HashMap<&'a str, &'a DrawElement>;
+/// Whether any of a group overlaps a frame, by the two ids, as far as it has been asked.
+type GroupsInFrames = std::cell::RefCell<std::collections::HashMap<(String, String), bool>>;
 /// Each frame's name anchor, with its label and the frame it belongs to.
 type FrameNames = Vec<(crate::camera::Point, String, String)>;
 
@@ -376,10 +378,12 @@ impl DrawEngine {
     /// is **shown**, as its children are (`staticScene.ts@1118751f:361-365`). Empty for a
     /// picture of the committed scene.
     pub(super) fn clips_of(&self, painted: &[&DrawElement], previews: &Previews<'_>) -> FrameClips {
+        // Each group is asked after once, however many of it are painted.
+        let groups = GroupsInFrames::default();
         painted
             .iter()
             .filter_map(|child| {
-                let frame = self.frame_cutting(child, false, previews)?;
+                let frame = self.frame_cutting_among(child, false, previews, &groups)?;
                 Some((child.id.clone(), crate::scene::frame_clip_bounds(frame)))
             })
             .collect()
@@ -393,11 +397,24 @@ impl DrawEngine {
     /// its own (`scene/frame.rs` › `can_belong_to_frame`). `moved` for a thing shown
     /// somewhere other than where it rests, which is cut whatever its own box says
     /// ([`Self::clip_what_the_show_moves`]).
+    ///
+    /// While something is dragged the frame is the one it would be let go of in, and not the
+    /// one it was in ([`Self::landing`]; `getTargetFrame`, `frame.ts@1118751f:790-813`).
     pub(super) fn frame_cutting<'a>(
         &'a self,
         element: &DrawElement,
         moved: bool,
         previews: &Previews<'a>,
+    ) -> Option<&'a DrawElement> {
+        self.frame_cutting_among(element, moved, previews, &GroupsInFrames::default())
+    }
+
+    fn frame_cutting_among<'a>(
+        &'a self,
+        element: &DrawElement,
+        moved: bool,
+        previews: &Previews<'a>,
+        groups: &GroupsInFrames,
     ) -> Option<&'a DrawElement> {
         let shape = element.container_id.as_deref().and_then(|id| {
             previews
@@ -407,8 +424,65 @@ impl DrawEngine {
                 .filter(|shape| !shape.is_deleted)
         });
         let owner = shape.unwrap_or(element);
-        let frame = self.shown_frame(owner.frame_id.as_deref()?, previews)?;
-        (moved || crate::scene::needs_frame_clip(owner, frame)).then_some(frame)
+        let holder = match self.landing().and_then(|to| to.frames.get(&owner.id)) {
+            Some(frame) => frame.as_deref(),
+            None => owner.frame_id.as_deref(),
+        };
+        let frame = self.shown_frame(holder?, previews)?;
+        (moved
+            || crate::scene::needs_frame_clip(owner, frame)
+            || self.cut_with_its_group(owner, frame, previews, groups))
+        .then_some(frame)
+    }
+
+    /// Whether `element`, which `frame` holds and does not reach, goes out of sight for being
+    /// one of a group that is partly in it: a group joins a frame when any one of it overlaps,
+    /// and the rest of it would else float whole beside the part that is cut
+    /// (`shouldApplyFrameClip`, `frame.ts@1118751f:938-968`).
+    ///
+    /// Ours, where the oracle hides it whether or not any of its group is in the frame: the
+    /// arrow keys move a group without asking which frame it is in
+    /// (`arrange.rs` › `nudge_selection`), so by that rule one nudged clear of its frame would
+    /// go out of sight with nothing to say where.
+    fn cut_with_its_group(
+        &self,
+        element: &DrawElement,
+        frame: &DrawElement,
+        previews: &Previews<'_>,
+        groups: &GroupsInFrames,
+    ) -> bool {
+        let Some(group) = self.outermost_group_shown(element) else {
+            return false;
+        };
+        if crate::scene::element_in_frame_bounds(element, frame) {
+            return false;
+        }
+        let asked = (group.to_string(), frame.id.clone());
+        if let Some(&reaches) = groups.borrow().get(&asked) {
+            return reaches;
+        }
+        let reaches = self
+            .scene
+            .iter_ordered()
+            .map(|el| previews.get(el.id.as_str()).copied().unwrap_or(el))
+            .filter(|el| !el.is_deleted && self.outermost_group_shown(el) == Some(group))
+            .any(|el| crate::scene::element_overlaps_frame(el, frame));
+        groups.borrow_mut().insert(asked, reaches);
+        reaches
+    }
+
+    /// The outermost group `element` is shown in: its own, less the ones that letting go of
+    /// it here would take it out of ([`super::membership::Landing::leaves`]).
+    fn outermost_group_shown<'a>(&self, element: &'a DrawElement) -> Option<&'a str> {
+        let groups = &element.group_ids;
+        let left = self
+            .landing()
+            .and_then(|to| to.leaves.as_deref())
+            .filter(|_| self.lands(&element.id))
+            .and_then(|editing| groups.iter().position(|id| id == editing));
+        groups[..left.unwrap_or(groups.len())]
+            .last()
+            .map(String::as_str)
     }
 
     /// The frame that puts out of a hand's reach what sticks out of it of `element`: what

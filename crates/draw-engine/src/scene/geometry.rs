@@ -980,7 +980,7 @@ fn sweep_reach(element: &DrawElement, tolerance: f64) -> f64 {
 /// path it is drawn along ([`drawn_path`]), turned with it, and anything else's is its
 /// [`element_outline`]. A curve leaves the straight runs between its points by as much as a
 /// person bowed it, and one of the two can be out of a frame with the other in sight.
-fn painted_outline(element: &DrawElement) -> Vec<Point> {
+pub(crate) fn painted_outline(element: &DrawElement) -> Vec<Point> {
     let drawn = matches!(element.kind, DrawElementType::Line | DrawElementType::Arrow)
         && element.points.as_ref().is_some_and(|p| p.len() > 1);
     if !drawn {

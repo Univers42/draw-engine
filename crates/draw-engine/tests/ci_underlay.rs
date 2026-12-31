@@ -838,6 +838,10 @@ fn in_hand_it_moves_and_resizes_and_stays_locked_and_let_go_it_is_out_of_reach_a
     assert_close(get(&engine, "line").x, 200.0);
     // It pokes out of its scene now, and is its scene's all the same.
     assert_eq!(moved.frame_id.as_deref(), Some("one"));
+    // Also let go of with the pointer out of it.
+    drag(&mut engine, (240.0, 235.0), (240.0, 535.0));
+    assert_eq!(get(&engine, &id).frame_id.as_deref(), Some("one"));
+    drag(&mut engine, (240.0, 535.0), (240.0, 235.0));
     assert_eq!(
         engine.tracing_facts().picture.map(|one| one.id),
         Some(id.clone())

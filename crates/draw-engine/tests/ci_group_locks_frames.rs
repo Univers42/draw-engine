@@ -322,10 +322,10 @@ fn a_frame_drawn_over_a_whole_group_takes_all_of_it() {
     assert_eq!(frame_of(&engine, &e), None);
 }
 
-/// Dragged so that it straddles the frame's edge, the group was split: A and B in, C
-/// out. Whole or nothing — and it is judged as one element would be, by containment
-/// (`ci_frame.rs` › `an_element_half_out_of_a_frame_does_not_belong_to_it`), so a group
-/// with a member sticking out is out.
+/// Dragged so that it straddles the frame's edge, the group was split: A and B in, C out.
+/// Whole or nothing, and one of it overlapping the frame under the pointer is enough for all of
+/// it (`isElementInFrame`, `frame.ts@1118751f:899-906`). Under the engine's older rule, containment,
+/// this same drag took all three out.
 #[test]
 fn a_group_dragged_across_a_frame_edge_does_not_split() {
     let Probe {
@@ -348,6 +348,13 @@ fn a_group_dragged_across_a_frame_edge_does_not_split() {
 
     // C now pokes 60 past the frame's right edge; A and B are still inside.
     drag(&mut engine, (40.0, 390.0), (140.0, 390.0));
+    for id in [&a, &b, &c] {
+        let of = frame_of(&engine, id);
+        assert_eq!(of.as_deref(), Some(frame.as_str()), "the group was split");
+    }
+
+    // Held by C and let go of with the pointer outside: A and B are inside, and all are out.
+    drag(&mut engine, (400.0, 390.0), (430.0, 390.0));
     for id in [&a, &b, &c] {
         assert_eq!(frame_of(&engine, id), None, "the group was split");
     }
@@ -709,7 +716,7 @@ fn distribute_carries_a_locked_group_member() {
 /// `updateGroupIdsAfterEditingGroup` (`App.tsx@1118751f:12001-12068`): a member of the edited
 /// group dragged into a frame leaves that group — and every group around it — and joins
 /// the frame. The group it left, down to one member, is no group any more, and nothing
-/// is being edited. Judged here by where the dragged part lies, as membership always is.
+/// is being edited.
 #[test]
 fn edited_member_dragged_into_a_frame_leaves_the_group() {
     let a = filled(box_at(0.0, 0.0, 80.0, 80.0));

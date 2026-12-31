@@ -679,3 +679,26 @@ fn a_frame_sized_by_number_keeps_a_child_it_crosses() {
     assert_eq!(get(&engine, "child").frame_id.as_deref(), Some("scene"));
     assert_eq!(get(&engine, "loose").frame_id.as_deref(), Some("scene"));
 }
+
+/// And a thing sized or turned by number is in the frame it was in, as one resized by hand is
+/// (`App.tsx@1118751f:12096-12102`): it neither leaves for sticking out nor joins for fitting.
+#[test]
+fn a_thing_sized_or_turned_by_number_changes_no_frame() {
+    let frame = named(frame_at_origin(400.0), "scene");
+    let mut child = named(filled(box_at(300.0, 50.0, 60.0, 60.0)), "child");
+    child.frame_id = Some("scene".into());
+    let loose = named(filled(box_at(300.0, 200.0, 200.0, 20.0)), "loose");
+    let mut engine = engine_with_scene(vec![child, loose, frame]);
+
+    engine.edit_elements(&edits(serde_json::json!([
+        { "id": "child", "width": 200 },
+        { "id": "loose", "width": 50 },
+    ])));
+    assert_close(get(&engine, "child").width, 200.0);
+    assert_eq!(get(&engine, "child").frame_id.as_deref(), Some("scene"));
+    assert_close(get(&engine, "loose").width, 50.0);
+    assert_eq!(get(&engine, "loose").frame_id, None);
+
+    engine.edit_elements(&edits(serde_json::json!([{ "id": "loose", "angle": 90 }])));
+    assert_eq!(get(&engine, "loose").frame_id, None);
+}

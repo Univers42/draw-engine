@@ -725,6 +725,7 @@ impl DrawEngine {
             start,
             origins,
             static_bounds,
+            landing: _,
         } = it
         else {
             return it;
@@ -771,11 +772,17 @@ impl DrawEngine {
         }
         self.apply_bindings();
         self.request_draw();
+        // A press inside a thing a pose shows elsewhere drags nothing ([`Self::begin_press`]).
+        let landing = self
+            .pointer_at
+            .filter(|_| !ids.is_empty())
+            .map(|at| self.landing_at(self.screen_to_world(at.x, at.y)));
         Interaction::Move {
             ids,
             start,
             origins,
             static_bounds,
+            landing,
         }
     }
 

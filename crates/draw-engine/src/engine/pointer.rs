@@ -1153,6 +1153,7 @@ impl DrawEngine {
             start: world,
             origins: std::collections::HashMap::new(),
             static_bounds: Vec::new(),
+            landing: None,
         });
         self.request_draw();
     }
@@ -1186,6 +1187,7 @@ impl DrawEngine {
             start: world,
             origins,
             static_bounds,
+            landing: None,
         });
         self.request_draw();
     }

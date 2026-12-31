@@ -283,7 +283,8 @@ impl DrawEngine {
     /// into sight by being cut off.
     ///
     /// A frame cuts off what crosses its edge, and paints whole a child of its that lies
-    /// wholly outside (`scene/frame.rs` › `needs_frame_clip`). So a stroke that runs off
+    /// wholly outside with all its group (`scene/frame.rs` › `needs_frame_clip`, `engine/frame.rs` ›
+    /// `cut_with_its_group`). So a stroke that runs off
     /// the scene, cut at the edge, left its hidden end as a piece painted whole: erasing made
     /// ink appear, and while the button was still down, since the pieces are what is
     /// painted. Such a piece goes with the cut, and one undo brings the whole stroke back.

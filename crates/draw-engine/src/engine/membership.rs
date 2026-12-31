@@ -1,21 +1,38 @@
 //! Which frame an element is in, settled when something changes: the engine's half of
 //! `scene/frame.rs`, which only answers questions of geometry.
+//!
+//! Three moments, and each asks its own: a frame drawn or resized settles what it holds
+//! ([`DrawEngine::settle_frame`]); a thing that was dragged is in the frame under the pointer
+//! when it overlaps it ([`DrawEngine::landing_at`]); what a step created is judged where it lies
+//! ([`DrawEngine::judge_created_frame_membership`]). Nothing else changes which frame a thing is
+//! in: not a resize, a turn, an arrow re-routed after its shape, nor the arrow keys.
 
-use crate::engine::DrawEngine;
+use std::collections::{HashMap, HashSet};
+
+use crate::camera::Point;
+use crate::engine::{DrawEngine, Interaction};
+use crate::scene::DrawElement;
+
+/// Where what is being dragged would be, let go of now. In no document until it is: Escape, a
+/// crash or a peer mid-drag leaves nothing of it behind.
+#[derive(Clone, Debug)]
+pub(crate) struct Landing {
+    /// The frame each thing dragged would be in, by id: `None` for none.
+    pub(super) frames: HashMap<String, Option<String>>,
+    /// The group being edited, when what is dragged is a part of it that would leave it.
+    pub(super) leaves: Option<String>,
+}
 
 impl DrawEngine {
-    /// Settles which frame holds what this commit touched.
-    ///
-    /// A frame that changed size settles what it holds itself ([`Self::settle_frame`]).
-    /// What else the commit changed — and every member of a group it changed, since a group
-    /// is judged by its whole box — is judged by where it is, but not the children of a
-    /// frame that changed: they went with it, and it judges none of them
-    /// (`App.tsx@1118751f:10915-10925`). Nothing else is touched: a frame drawn, moved or resized
-    /// used to have the whole board judged, and each time every other frame let go of what
-    /// crossed its edge.
-    pub(crate) fn refresh_frame_membership(&mut self) {
-        let touched = self.scene.pending_ids();
-        let (resized, moved): (Vec<_>, Vec<_>) = touched
+    /// Settles what the frames this commit changed hold: one that changed size settles its
+    /// content ([`Self::settle_frame`]), and one that only moved judges nothing it carried
+    /// (`App.tsx@1118751f:10915-10925`) and lets go of who stayed behind. No other frame is asked, and
+    /// nothing else the commit changed: a frame drawn, moved or resized used to have the whole
+    /// board judged, and each time every other frame let go of what crossed its edge.
+    pub(super) fn settle_changed_frames(&mut self) {
+        let (resized, moved): (Vec<_>, Vec<_>) = self
+            .scene
+            .pending_ids()
             .iter()
             .filter_map(|id| self.scene.get(id))
             .filter(|el| crate::scene::is_frame(el) && !el.is_deleted)
@@ -31,8 +48,273 @@ impl DrawEngine {
         for (frame, _) in &moved {
             self.let_go_of_who_stayed(frame);
         }
-        let went = |frame: &str| resized.iter().chain(&moved).any(|(id, _)| id == frame);
-        self.judge_frame_membership(&touched, went);
+    }
+
+    /// The frame that would take a thing let go of at `at`, in world units: the topmost
+    /// unlocked one there, edges included, unless something covers it
+    /// (`getTopLayerFrameAtSceneCoords`, `App.tsx@1118751f:7643-7720`).
+    ///
+    /// What covers it is the topmost thing hit at `at`, locked or not, that is not in
+    /// `moving` and lies above that frame. Then it is `current`, the frame all that is dragged
+    /// is in, when that is there too, so a child can be moved about under what covers its
+    /// frame; else the frame the cover is in; else none. A tracing picture nobody has in hand
+    /// covers nothing, and neither does what a frame cuts off there ([`Self::element_at`]).
+    ///
+    /// Not [`crate::scene::frame_at`], which is the scene the hand is in: a stroke in a locked
+    /// scene is sized by it and is not in it.
+    pub(super) fn frame_to_join(
+        &self,
+        at: Point,
+        moving: &HashSet<String>,
+        current: Option<&str>,
+    ) -> Option<String> {
+        // First, and by itself: with no frame there the board is not hit-tested at all.
+        let under: Vec<&DrawElement> = self
+            .scene
+            .iter_ordered()
+            .filter(|el| crate::scene::is_frame(el) && !el.locked() && holds(el, at))
+            .collect();
+        let top = *under.last()?;
+        let there = crate::camera::world_to_screen(self.camera, at.x, at.y);
+        // The search goes from the top down, and what is below the frame covers nothing of it.
+        let past_the_frame = std::cell::Cell::new(false);
+        let cover = self
+            .element_at(there.x, there.y, self.collision_tolerance(), |el| {
+                if el.id == top.id {
+                    past_the_frame.set(true);
+                }
+                !past_the_frame.get() && !moving.contains(&el.id)
+            })
+            .filter(|hit| !crate::scene::is_frame(hit) || hit.locked());
+        let Some(cover) = cover else {
+            return Some(top.id.clone());
+        };
+        let is_there = |id: &str| under.iter().any(|frame| frame.id == id);
+        current
+            .filter(|id| is_there(id))
+            .or_else(|| cover.frame_id.as_deref().filter(|id| is_there(id)))
+            .map(str::to_string)
+    }
+
+    /// Where what is selected and being dragged would be, let go of at `at`: the one answer the
+    /// release writes ([`Self::settle_drag`]) and the drag shows before it.
+    ///
+    /// The frame there ([`Self::frame_to_join`]) has what overlaps it, and everything else that
+    /// was in a frame is in none (`App.tsx@1118751f:11988-12082`, `frame.ts@1118751f:697-744`). A group
+    /// is in it whole when any one of it overlaps, and never when it holds a frame (`:747-787`,
+    /// `:857-908`). Part of the group being edited is in it with no test of overlap
+    /// (`:872-884`), and out of that group when its frame changes. With a frame selected there
+    /// is no frame there for anything (`App.tsx@1118751f:10915-10925`), and its children stay its own.
+    ///
+    /// What is judged is what is selected, as there: an arrow a drag only re-routes is not.
+    pub(super) fn landing_at(&self, at: Point) -> Landing {
+        let selected: Vec<&DrawElement> = self
+            .selected_ids
+            .iter()
+            .filter_map(|id| self.scene.get(id))
+            .filter(|el| !el.is_deleted && el.container_id.is_none())
+            .collect();
+        let held: HashSet<&str> = selected
+            .iter()
+            .filter(|el| crate::scene::is_frame(el))
+            .map(|el| el.id.as_str())
+            .collect();
+        let target = if held.is_empty() {
+            let first = selected.first().and_then(|el| el.frame_id.as_deref());
+            let common = first.filter(|id| {
+                selected
+                    .iter()
+                    .all(|el| el.frame_id.as_deref() == Some(*id))
+            });
+            self.frame_to_join(at, &self.selected_ids, common)
+        } else {
+            None
+        };
+        let live_frame = |id: Option<&str>| {
+            id.and_then(|id| self.scene.get(id))
+                .filter(|el| crate::scene::is_frame(el) && !el.is_deleted)
+        };
+        // A tracing picture is its scene's until it is taken away, wherever it is put.
+        let traced =
+            |el: &DrawElement| el.is_underlay() && live_frame(el.frame_id.as_deref()).is_some();
+        let carried = self.carried_selection();
+        let judged: Vec<&DrawElement> = selected
+            .into_iter()
+            .filter(|el| carried.contains(&el.id) && !crate::scene::is_frame(el))
+            .filter(|el| el.frame_id.as_deref().is_none_or(|id| !held.contains(id)))
+            .filter(|el| !traced(el))
+            .collect();
+        let into = target.as_deref().and_then(|id| live_frame(Some(id)));
+        let z_of = |frame: &DrawElement| {
+            let at = |el: &DrawElement| el.id == frame.id;
+            self.scene.iter_ordered().position(at)
+        };
+        // Ours: a locked frame takes nothing, and the oracle lets go of its own unlocked child
+        // with the rest (`App.tsx@1118751f:7656-7664`). There such a child hardly exists; here
+        // whatever was drawn in a locked scene is one, and a nudge would take it out of the
+        // film. So for its own it is as if it were not locked.
+        let locked_own = |el: &DrawElement| {
+            live_frame(el.frame_id.as_deref())
+                .filter(|own| own.locked() && holds(own, at))
+                .filter(|own| into.is_none_or(|into| z_of(own) > z_of(into)))
+        };
+        let lands = |own: Option<&DrawElement>, those: &[&DrawElement]| {
+            [own, into]
+                .into_iter()
+                .flatten()
+                .find(|frame| {
+                    those
+                        .iter()
+                        .any(|el| crate::scene::element_overlaps_frame(el, frame))
+                })
+                .map(|frame| frame.id.clone())
+        };
+
+        let part = self.part_of_the_edited_group(&judged);
+        let mut frames: HashMap<String, Option<String>> = HashMap::new();
+        let mut groups: HashMap<&str, Vec<&DrawElement>> = HashMap::new();
+        for element in &judged {
+            if part.is_some() {
+                let kept = lands(locked_own(element), &[element]);
+                frames.insert(element.id.clone(), kept.or_else(|| target.clone()));
+            } else if let Some(group) = element.group_ids.last() {
+                groups.entry(group).or_default();
+            } else {
+                frames.insert(element.id.clone(), lands(locked_own(element), &[element]));
+            }
+        }
+        if !groups.is_empty() {
+            for element in self.scene.iter_ordered() {
+                let group = element.group_ids.last();
+                if let Some(members) = group.and_then(|id| groups.get_mut(id.as_str())) {
+                    members.push(element);
+                }
+            }
+        }
+        for members in groups.into_values() {
+            let frame = if members.iter().any(|el| crate::scene::is_frame(el)) {
+                None
+            } else {
+                lands(members.iter().find_map(|el| locked_own(el)), &members)
+            };
+            // All of it, with what of it a peer holds: a group is in one frame.
+            let whole = members
+                .into_iter()
+                .filter(|el| el.container_id.is_none() && !crate::scene::is_frame(el))
+                .filter(|el| el.frame_id.as_deref().is_none_or(|id| !held.contains(id)));
+            frames.extend(whole.map(|el| (el.id.clone(), frame.clone())));
+        }
+        let leaves = part.filter(|_| judged.iter().any(|el| frames[&el.id] != el.frame_id));
+        Landing { frames, leaves }
+    }
+
+    /// The group being edited, when what is dragged is a part of it and not a whole top-level
+    /// group, which joins or leaves a frame as one with no surgery at all.
+    ///
+    /// Labels are read in: a label carries its shape's groups and is never what a drag holds,
+    /// so a whole labelled group counted its labels as members left behind.
+    fn part_of_the_edited_group(&self, dragged: &[&DrawElement]) -> Option<String> {
+        let editing = self.editing_group_id.as_ref()?;
+        let top = dragged
+            .iter()
+            .find(|el| crate::edit::is_in_group(el, editing))
+            .and_then(|el| el.group_ids.last())?;
+        let ids = dragged.iter().map(|el| el.id.clone()).collect();
+        let moved = crate::edit::with_labels(self.scene.iter_ordered(), &ids);
+        let whole = self
+            .scene
+            .iter_ordered()
+            .filter(|el| crate::edit::is_in_group(el, top))
+            .all(|el| moved.contains(&el.id));
+        (!whole).then(|| editing.clone())
+    }
+
+    /// Where what is being dragged would be let go of, once it has been moved.
+    pub(super) fn landing(&self) -> Option<&Landing> {
+        match &self.interaction {
+            Some(Interaction::Move { landing, .. }) => landing.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Whether `id`, or the shape it is the label of, is being dragged and judged.
+    pub(super) fn lands(&self, id: &str) -> bool {
+        self.landing().is_some_and(|to| {
+            to.frames.contains_key(id)
+                || self
+                    .scene
+                    .get(id)
+                    .and_then(|el| el.container_id.as_ref())
+                    .is_some_and(|shape| to.frames.contains_key(shape))
+        })
+    }
+
+    /// Writes where what was dragged is let go of, `last` being where the last move had it.
+    /// `None`, a press that never moved, changes nothing.
+    ///
+    /// Asked again where the pointer is now: a peer may have moved the frame since. A pointer
+    /// that has left the board was let go of where it was last seen.
+    ///
+    /// What joined a frame goes under it in the stack ([`Self::stack_under_frame`]); what was
+    /// its already, or leaves, keeps its place (`frame.ts@1118751f:598-606`).
+    pub(super) fn settle_drag(&mut self, last: Option<Landing>) {
+        let Some(last) = last else {
+            return;
+        };
+        let landing = match self.pointer_at {
+            Some(at) => self.landing_at(self.screen_to_world(at.x, at.y)),
+            None => last,
+        };
+        // Before the frames are written: which part leaves was told by the frames it was in.
+        if let Some(editing) = &landing.leaves {
+            self.leave_the_edited_group(landing.frames.keys().cloned().collect(), editing);
+        }
+        let mut joined: HashMap<String, HashSet<String>> = HashMap::new();
+        for (id, frame) in landing.frames {
+            if self.scene.get(&id).is_none_or(|el| el.frame_id == frame) {
+                continue;
+            }
+            if let Some(frame) = &frame {
+                joined.entry(frame.clone()).or_default().insert(id.clone());
+            }
+            self.scene.update(&id, |element| element.frame_id = frame);
+        }
+        for (frame, ids) in joined {
+            self.stack_under_frame(&frame, &ids, &ids);
+        }
+    }
+
+    /// A line whose point was dragged leaves its frame when it no longer overlaps it, and every
+    /// group it was in with it; it joins none (`App.tsx@1118751f:11955-11987`). The rest of the group is
+    /// not touched, for a group left with one member is none ([`crate::edit::is_live_group`]).
+    ///
+    /// Its label leaves the groups too, which is ours: a label carries its shape's
+    /// (`edit/group.rs` › `with_labels`), and left behind it kept the group alive as the rest
+    /// plus those words.
+    pub(super) fn let_go_of_a_line(&mut self, id: &str) {
+        let clear = self
+            .scene
+            .get(id)
+            // A press on the point with no drag moved nothing.
+            .filter(|line| self.scene.committed(id).is_some() && !line.is_deleted)
+            .and_then(|line| Some((line, self.scene.get(line.frame_id.as_deref()?)?)))
+            .filter(|(_, frame)| crate::scene::is_frame(frame) && !frame.is_deleted)
+            .is_some_and(|(line, frame)| !crate::scene::element_overlaps_frame(line, frame));
+        if !clear {
+            return;
+        }
+        let label = self
+            .scene
+            .get(id)
+            .and_then(|line| self.live_label(line))
+            .map(|label| label.id.clone());
+        self.scene.update(id, |line| {
+            line.frame_id = None;
+            line.group_ids.clear();
+        });
+        if let Some(label) = label {
+            self.scene.update(&label, |label| label.group_ids.clear());
+        }
     }
 
     /// What `frame` holds once it is drawn or has changed size: what it had and still
@@ -78,12 +360,12 @@ impl DrawEngine {
             return;
         };
         let pending = self.scene.pending_ids();
-        let children: Vec<&crate::scene::DrawElement> = self
+        let children: Vec<&DrawElement> = self
             .scene
             .iter_ordered()
             .filter(|el| !el.is_deleted && el.frame_id.as_deref() == Some(frame))
             .collect();
-        let reached = |el: &crate::scene::DrawElement| {
+        let reached = |el: &DrawElement| {
             crate::scene::element_overlaps_frame(el, area)
                 || el.group_ids.last().is_some_and(|group| {
                     children.iter().any(|other| {
@@ -105,9 +387,9 @@ impl DrawEngine {
     /// What the commit in progress created is judged where it lands — drawn, typed,
     /// pasted, duplicated, dropped in — as the oracle gives a new element the frame it
     /// is created in (`createGenericElementOnPointerDown`, `App.tsx@1118751f:10451-10474`; a
-    /// paste, `App.duplicate.ts@1118751f:124-135`). Nothing else judges it: membership is
-    /// re-judged only for what a commit touches, so a shape drawn inside a frame stayed
-    /// out of it — and was left behind when the frame moved — and a pasted copy kept the
+    /// paste, `App.duplicate.ts@1118751f:124-135`), with the members of the groups it was made in.
+    /// Nothing else judges it: a drag is asked about what it drags alone, so a shape drawn
+    /// inside a frame stayed out of it — and was left behind when the frame moved — and a pasted copy kept the
     /// frame of an original it lay far from.
     ///
     /// A frame among them brings what was created with it, wherever that lies
@@ -118,27 +400,16 @@ impl DrawEngine {
     /// Except `given`, whose creator set the frame the oracle gives it
     /// ([`Self::push_history_keeping_frames`]).
     pub(super) fn judge_created_frame_membership(&mut self, given: &[String]) {
-        let created: std::collections::HashSet<String> = self
+        let created: HashSet<String> = self
             .scene
             .pending_ids()
             .into_iter()
             .filter(|id| self.scene.created_since_commit(id) && !given.contains(id))
             .collect();
-        let came_with = |frame: &str| created.contains(frame);
-        self.judge_frame_membership(&created, came_with);
-    }
-
-    /// Settles membership for `touched` and the members of their groups, by where they are —
-    /// but for the children of a frame that `carried` them here.
-    fn judge_frame_membership(
-        &mut self,
-        touched: &std::collections::HashSet<String>,
-        carried: impl Fn(&str) -> bool,
-    ) {
-        if touched.is_empty() || !self.scene.iter_ordered().any(crate::scene::is_frame) {
+        if created.is_empty() || !self.scene.iter_ordered().any(crate::scene::is_frame) {
             return;
         }
-        let groups: std::collections::HashSet<&String> = touched
+        let groups: HashSet<&String> = created
             .iter()
             .filter_map(|id| self.scene.get(id))
             .flat_map(|el| el.group_ids.iter())
@@ -162,12 +433,16 @@ impl DrawEngine {
             {
                 continue;
             }
-            if !touched.contains(&element.id)
+            if !created.contains(&element.id)
                 && !element.group_ids.iter().any(|id| groups.contains(id))
             {
                 continue;
             }
-            if element.frame_id.as_deref().is_some_and(&carried) {
+            if element
+                .frame_id
+                .as_ref()
+                .is_some_and(|frame| created.contains(frame))
+            {
                 continue;
             }
             let owner = owners.of(element);
@@ -177,7 +452,7 @@ impl DrawEngine {
         }
         // Stamped by the commit, as every change is (`stamp.rs`) — so one created here
         // keeps the stamp it was created with.
-        let mut joined: Vec<(String, std::collections::HashSet<String>)> = Vec::new();
+        let mut joined: Vec<(String, HashSet<String>)> = Vec::new();
         for (id, frame_id) in changes {
             if let Some(frame) = &frame_id {
                 match joined.iter_mut().find(|(f, _)| f == frame) {
@@ -191,7 +466,7 @@ impl DrawEngine {
                 .update(&id, |element| element.frame_id = frame_id);
         }
         for (frame, ids) in joined {
-            self.stack_under_frame(&frame, &ids, touched);
+            self.stack_under_frame(&frame, &ids, &created);
         }
     }
 
@@ -219,12 +494,12 @@ impl DrawEngine {
     pub(super) fn stack_under_frame(
         &mut self,
         frame: &str,
-        joined: &std::collections::HashSet<String>,
-        touched: &std::collections::HashSet<String>,
+        joined: &HashSet<String>,
+        touched: &HashSet<String>,
     ) {
         let whole = touched.contains(frame);
         let carried = if whole {
-            std::collections::HashSet::new()
+            HashSet::new()
         } else {
             self.moving_selection()
         };
@@ -232,7 +507,7 @@ impl DrawEngine {
             .scene
             .iter_ordered()
             .filter(|el| el.container_id.is_none() && el.frame_id.as_deref() == Some(frame));
-        let run: Vec<&crate::scene::DrawElement> = if whole {
+        let run: Vec<&DrawElement> = if whole {
             let (newcomers, had): (Vec<_>, Vec<_>) =
                 members.partition(|el| joined.contains(&el.id));
             had.into_iter().chain(newcomers).collect()
@@ -252,8 +527,7 @@ impl DrawEngine {
             block.extend(label.cloned());
         }
         let anchor = {
-            let moving: std::collections::HashSet<&str> =
-                block.iter().map(String::as_str).collect();
+            let moving: HashSet<&str> = block.iter().map(String::as_str).collect();
             self.scene
                 .iter_ordered()
                 .rev()
@@ -278,64 +552,32 @@ impl DrawEngine {
         }
     }
 
-    /// Part of the edited group dragged into a frame, or out of one, leaves the group:
-    /// `updateGroupIdsAfterEditingGroup` (`App.tsx@1118751f:11949-12075`), through
-    /// [`crate::edit::leave_edited_group`].
+    /// Part of the group being edited, `part`, dragged into a frame or out of one leaves that
+    /// group: `updateGroupIdsAfterEditingGroup` (`App.tsx@1118751f:11999-12069`), through
+    /// [`crate::edit::leave_edited_group`]. The oracle takes a part out that is moved inside its
+    /// own frame as well; here it stays, or a group in a frame could not be edited.
     ///
-    /// Judged as membership always is here, by where the dragged part lies — the oracle
-    /// asks which frame is under the pointer — and only when the part is not a whole
-    /// top-level group, which joins or leaves a frame whole with no surgery at all.
-    ///
-    /// The part goes with its labels. A label carries its shape's groups and is never
-    /// what a drag holds, so read without them it stayed in the group its shape left —
-    /// keeping that group alive as the rest plus those words — and a whole labelled group
-    /// counted its labels as members left behind. The oracle hands its surgery the
-    /// selection without bound text (`App.tsx@1118751f:12009`) and shares the first half of that.
+    /// The part goes with its labels: read without them a label stayed in the group its shape
+    /// left, keeping that group alive as the rest plus those words. The oracle hands its surgery
+    /// the selection without bound text (`App.tsx@1118751f:12009`) and has that.
     ///
     /// What a peer holds is theirs, as it is to `group_selection`: a member left behind
     /// under their hands keeps the group id rather than be rewritten and restamped, and a
     /// group of one is no group ([`crate::edit::is_live_group`]).
-    pub(super) fn leave_edited_group_across_a_frame(&mut self, moved: &[String]) {
-        let Some(editing) = self.editing_group_id.clone() else {
-            return;
-        };
-        let moved =
-            crate::edit::with_labels(self.scene.iter_ordered(), &moved.iter().cloned().collect());
-        let pending = self.scene.pending_ids();
-        let part: Vec<&crate::scene::DrawElement> = moved
-            .iter()
-            .filter(|id| pending.contains(*id))
-            .filter_map(|id| self.scene.get(id))
-            .filter(|el| el.container_id.is_none() && crate::edit::is_in_group(el, &editing))
-            .collect();
-        let Some(top) = part.first().and_then(|el| el.group_ids.last()) else {
-            return;
-        };
-        let whole = self
-            .scene
-            .iter_ordered()
-            .filter(|el| crate::edit::is_in_group(el, top))
-            .all(|el| moved.contains(&el.id));
-        if whole || part.iter().any(|el| crate::scene::is_frame(el)) {
-            return;
-        }
-        let Some(judged) = part
-            .iter()
-            .map(|el| crate::scene::element_rotated_bounds(el))
-            .reduce(crate::scene::frame::union)
-        else {
-            return;
-        };
-        let target =
-            crate::scene::frame::FrameOwners::new(self.scene.iter_ordered()).of_bounds(judged);
-        if part.iter().all(|el| el.frame_id == target) {
-            return;
-        }
-        let mut left = crate::edit::leave_edited_group(self.scene.iter_ordered(), &moved, &editing);
+    fn leave_the_edited_group(&mut self, part: HashSet<String>, editing: &str) {
+        let part = crate::edit::with_labels(self.scene.iter_ordered(), &part);
+        let mut left = crate::edit::leave_edited_group(self.scene.iter_ordered(), &part, editing);
         left.retain(|el| !self.held.contains_key(&el.id));
         for element in left {
             self.scene.put(element);
         }
         self.editing_group_id = None;
     }
+}
+
+/// Whether `at` is in the box of `frame`, its edges included (`isCursorInFrame`,
+/// `frame.ts@1118751f:160-175`).
+fn holds(frame: &DrawElement, at: Point) -> bool {
+    let area = crate::scene::element_rotated_bounds(frame);
+    (area.min_x..=area.max_x).contains(&at.x) && (area.min_y..=area.max_y).contains(&at.y)
 }

@@ -1,8 +1,8 @@
 //! Frames: a named region that owns what is inside it.
 //!
 //! A frame is not a group. A group is a set you chose; a frame is an *area*, and
-//! membership follows from where things are. Drop a shape inside a frame and it belongs
-//! to the frame; drag the frame and the shape goes with it; drag the shape out and it
+//! membership follows from where things are. Drop a shape with the pointer in a frame and it
+//! belongs to the frame; drag the frame and the shape goes with it; drag the shape out and it
 //! stops belonging. Nothing has to be added to anything.
 //!
 //! Transcribed from Excalidraw's `element/frame.ts` at the SHA pinned in
@@ -11,8 +11,9 @@
 //! that answered it slightly differently would produce boards that disagree about what
 //! moves when a frame moves.
 //!
-//! A group is judged as one element: it is inside a frame when all of it is, so it joins
-//! or leaves whole and never straddles the border as two halves ([`frame_for_element`]).
+//! A group is judged as one element, so it joins or leaves whole and never straddles the
+//! border as two halves. Which frame a dragged thing is in is the engine's to say, since the
+//! pointer decides it (`engine/membership.rs`); here is the geometry it asks.
 //!
 //! What this deliberately does not cover yet, and why it is safe to add later: frames
 //! inside frames. It changes only which elements are captured, not how capture is
@@ -23,7 +24,8 @@ use std::collections::{HashMap, HashSet};
 use crate::camera::{Point, WorldBounds};
 use crate::scene::element::{DrawElement, DrawElementType};
 use crate::scene::geometry::{
-    element_outline, element_rotated_bounds, outline_edges, outline_is_closed, segments_cross,
+    element_outline, element_rotated_bounds, outline_edges, outline_is_closed, painted_outline,
+    segments_cross,
 };
 
 /// Excalidraw's `FRAME_STYLE`. A frame is chrome, not a drawing: it is always this grey,
@@ -91,10 +93,12 @@ fn within(inner: WorldBounds, outer: WorldBounds) -> bool {
 /// passes nowhere near, and judging by boxes would capture it. Only a real crossing
 /// counts, as in Excalidraw's `isElementIntersectingFrame`
 /// (`packages/element/src/frame.ts@1118751f:75-91`): a shape resting against the border
-/// from outside does not meet the frame.
+/// from outside does not meet the frame. A curve is judged by the path it is painted along
+/// (`getElementLineSegments`, `bounds.ts@1118751f:310-350`): its bow can cross an edge that the
+/// straight runs between its points stay clear of.
 pub fn element_intersects_frame(element: &DrawElement, frame: &DrawElement) -> bool {
     let frame_edges = outline_edges(&element_outline(frame), true);
-    let element_shape = element_outline(element);
+    let element_shape = painted_outline(element);
     let element_edges = outline_edges(&element_shape, outline_is_closed(element));
 
     element_edges.iter().any(|(a, b)| {
@@ -283,11 +287,10 @@ fn group_boxes<'a>(
 /// The box a frame judges `element` by: its own, or — for a grouped element — its
 /// outermost group's, taken whole.
 ///
-/// So a group joins a frame or leaves it as one, as the oracle's does: a new frame takes
-/// a group only when all of it is inside (`omitPartialGroups`, `packages/element/src/
-/// frame.ts@1118751f:395-434`), and a dragged member is decided by its group, never on its own
-/// (`isElementInFrame`, `frame.ts@1118751f:857-906`). Judged per element, a group straddling the
-/// border was split in two, half of it clipped and carried by a frame the rest ignored.
+/// So a group joins a frame as one, as the oracle's does when a frame is drawn round it
+/// (`omitPartialGroups`, `packages/element/src/frame.ts@1118751f:395-434`). Judged per element, a
+/// group straddling the border was split in two, half of it clipped and carried by a frame the
+/// rest ignored.
 ///
 /// The element's own box is folded in, so one not yet in the scene — a bucket fill
 /// joining its walls' group — is judged by where it will be.
@@ -338,9 +341,8 @@ where
 /// What frame membership is judged against, read from the scene once: its frames,
 /// topmost first, and every group's box taken whole.
 ///
-/// Once, because membership is re-derived across the whole scene after a gesture, and
-/// reading the frames and each group's members again for every element is quadratic in
-/// the size of the board.
+/// Once, because a step can create many things, and reading the frames and each group's
+/// members again for every one of them is quadratic in the size of the board.
 pub(crate) struct FrameOwners<'a> {
     frames: Vec<&'a DrawElement>,
     groups: HashMap<&'a str, Option<WorldBounds>>,
@@ -371,9 +373,8 @@ impl<'a> FrameOwners<'a> {
         self.of_bounds(judged_box(element, &self.groups)?)
     }
 
-    /// The topmost frame a box lies wholly within — for judging part of a group on its
-    /// own, as the edited group's dragged part is (`engine/membership.rs`).
-    pub(crate) fn of_bounds(&self, judged: WorldBounds) -> Option<String> {
+    /// The topmost frame a box lies wholly within.
+    fn of_bounds(&self, judged: WorldBounds) -> Option<String> {
         self.frames
             .iter()
             .find(|frame| within(judged, element_rotated_bounds(frame)))
@@ -424,11 +425,9 @@ where
 /// wholly inside needs no clip because nothing of it sticks out, and clipping it anyway
 /// would cost a path per element for no visible difference.
 ///
-/// Not the oracle's in one case: a **grouped** child wholly outside its frame is clipped
-/// there, and so not seen at all (`frame.ts@1118751f:938-968`), and is painted whole here,
-/// as one in no group is in both. The arrow keys move a group without judging its frame
-/// again (`engine/arrange.rs` › `nudge_selection`), so by that rule a group nudged out of
-/// its frame would go out of sight with nothing to say where.
+/// The element's own answer. One of a group, wholly outside, goes out of sight as well while
+/// some of its group is in the frame: that is asked of the board
+/// (`engine/frame.rs` › `cut_with_its_group`).
 pub fn needs_frame_clip(element: &DrawElement, frame: &DrawElement) -> bool {
     element_intersects_frame(element, frame) || element_contains_frame(element, frame)
 }

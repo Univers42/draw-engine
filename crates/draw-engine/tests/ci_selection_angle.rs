@@ -131,19 +131,28 @@ fn what_does_not_turn_has_no_angle() {
     assert_eq!(element(&engine, "locked").angle, 0.0);
 }
 
-/// What a hand's turn settles on its release: a bar standing half out of a scene is not in
-/// it, laid down inside it is, and stood up again is not.
+/// A turn asks no frame anything (`isElementInFrame` says yes of whatever is not being dragged,
+/// `frame.ts@1118751f:845-855`): a loose bar laid down inside a scene is loose still, and one of the
+/// scene's stood up across its edge is the scene's still.
+///
+/// This pinned the opposite, `a_turn_that_brings_it_into_a_scene_puts_it_there`: containment.
 #[test]
-fn a_turn_that_brings_it_into_a_scene_puts_it_there() {
+fn a_turn_changes_no_scene() {
     let frame = named(frame_at_origin(200.0), "scene");
     let bar = named(box_at(90.0, -60.0, 20.0, 160.0), "bar");
-    let mut engine = holding(vec![frame, bar], &["bar"]);
     let held = |engine: &DrawEngine| element(engine, "bar").frame_id;
-    assert_eq!(held(&engine), None);
+    let mut engine = holding(vec![frame.clone(), bar.clone()], &["bar"]);
     engine.set_selection_angle(90.0);
-    assert_eq!(held(&engine).as_deref(), Some("scene"));
-    engine.set_selection_angle(0.0);
+    let laid = element(&engine, "bar");
+    assert!(element_in_frame_bounds(&laid, &frame), "setup: wholly in");
     assert_eq!(held(&engine), None);
+
+    let mut member = laid;
+    member.frame_id = Some("scene".into());
+    let mut engine = holding(vec![frame, member], &["bar"]);
+    engine.set_selection_angle(0.0);
+    assert_eq!(element(&engine, "bar").angle, 0.0, "setup: stood up");
+    assert_eq!(held(&engine).as_deref(), Some("scene"));
 }
 
 /// Turning an arrow lets go of what it is tied to (`turn_to`). Leaving the field with the

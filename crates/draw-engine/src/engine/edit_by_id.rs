@@ -302,13 +302,11 @@ impl DrawEngine {
             if let Some(degrees) = edit.angle {
                 self.turn_to(&edit.id, degrees.rem_euclid(360.0).to_radians());
             }
-            // What a hand's drag settles on its release: which frame holds it now, and
-            // what a frame holds (`Stats/Dimension.tsx@1118751f:200-216`). Asked of the frame
-            // by name, for one made in this same step has no size before to tell by.
+            // What a hand's resize settles on its release: what a frame holds, and nothing of
+            // which frame a thing is in (`Stats/Dimension.tsx@1118751f:200-216`). Asked of the
+            // frame by name, for one made in this same step has no size before to tell by.
             if framed {
                 self.settle_frame(&edit.id);
-            } else {
-                self.refresh_frame_membership();
             }
         }
         if let Some(style) = &edit.style {
