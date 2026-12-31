@@ -113,3 +113,26 @@ impl InkMemo {
         self.computed
     }
 }
+
+/// Sets a canvas style: `value` of `color` when it is not the one `held` — what the context
+/// is known to have — and `None` when there is nothing to set.
+///
+/// The comparison comes first. `value` turns a string into one of the page's, which the
+/// painter did for every colour of every element it painted, the ones already set too: tens
+/// of thousands of look-ups in a repaint of a large board, to find that nothing changes.
+pub fn restyle<V>(
+    held: &mut Option<String>,
+    color: &str,
+    value: impl FnOnce(&str) -> V,
+) -> Option<V> {
+    match held {
+        Some(held) if held == color => return None,
+        // In the string there is: the fills of a coloured drawing change at every element.
+        Some(held) => {
+            held.clear();
+            held.push_str(color);
+        }
+        None => *held = Some(color.to_string()),
+    }
+    Some(value(color))
+}

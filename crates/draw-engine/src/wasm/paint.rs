@@ -14,6 +14,7 @@ use crate::render::arrowheads::{
 };
 use crate::render::cache::{shape_fingerprint, ShapeCache};
 use crate::render::default_arrowhead;
+use crate::render::ink::restyle;
 use crate::render::opts::{dash_array, generate_rough_options};
 use crate::render::path_data::uncovered_clips;
 use crate::render::reveal::{
@@ -1239,47 +1240,25 @@ fn color_value(color: &str) -> JsValue {
 /// the cache would say "#1e1e1e is already set" and the canvas would still hold whatever
 /// the first element put there. The flag cannot change inside one render today, so the two
 /// agree — and this is the line that keeps them agreeing.
+///
+/// Compared before it is turned into a value of the page's (`render/ink.rs` › `restyle`).
 fn set_fill(ctx: &CanvasRenderingContext2d, color: &str) {
     let color = themed(color);
-    // Before the cache test, and not after it: `color_value` is itself an interned lookup
-    // that used to run on every call whether or not the style had changed, so this is the
-    // cost it already had — and the alternative is a clone on every call of the function
-    // that runs tens of thousands of times a frame.
-    let value = color_value(&color);
-    let changed = STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        if s.fill.as_deref() == Some(color.as_ref()) {
-            return false;
-        }
-        s.fill = Some(color.into_owned());
-        true
-    });
-    if !changed {
-        return;
+    if let Some(value) = STATE.with(|s| restyle(&mut s.borrow_mut().fill, &color, color_value)) {
+        FILL_KEY.with(|key| {
+            let _ = js_sys::Reflect::set(ctx.as_ref(), key, &value);
+        });
     }
-    FILL_KEY.with(|key| {
-        let _ = js_sys::Reflect::set(ctx.as_ref(), key, &value);
-    });
 }
 
 /// The stroke style, filtered as [`set_fill`] is. See it for the cache key and the order.
 fn set_stroke(ctx: &CanvasRenderingContext2d, color: &str) {
     let color = themed(color);
-    let value = color_value(&color);
-    let changed = STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        if s.stroke.as_deref() == Some(color.as_ref()) {
-            return false;
-        }
-        s.stroke = Some(color.into_owned());
-        true
-    });
-    if !changed {
-        return;
+    if let Some(value) = STATE.with(|s| restyle(&mut s.borrow_mut().stroke, &color, color_value)) {
+        STROKE_KEY.with(|key| {
+            let _ = js_sys::Reflect::set(ctx.as_ref(), key, &value);
+        });
     }
-    STROKE_KEY.with(|key| {
-        let _ = js_sys::Reflect::set(ctx.as_ref(), key, &value);
-    });
 }
 
 /// The fill style for a colour that is an element's own: what the picture's theme draws
