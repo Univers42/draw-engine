@@ -81,7 +81,10 @@ pub struct PaintView<'a> {
     /// (`scene/motion.rs` › `Moved`): a matrix to put in front of its own, and its points
     /// when its line changes shape. What is not in it is painted as it always is. Empty
     /// unless a scene is playing, and in an export: at rest nothing moves.
-    pub motion: std::collections::HashMap<String, crate::scene::motion::Moved>,
+    ///
+    /// Of the scenes that can be seen in this view and what carries them, and of no other
+    /// (`engine/seen.rs`). Shared with the engine, which keeps it for the next question.
+    pub motion: std::rc::Rc<std::collections::HashMap<String, crate::scene::motion::Moved>>,
     /// The hand that is drawing the scene being played, when it is in the picture
     /// (`engine/hand.rs`). Painted over everything, as it is over the paper.
     pub hand: Option<super::hand::HandShown>,
@@ -283,7 +286,7 @@ fn without_editor_chrome(view: &mut PaintView<'_>) {
     view.posed = None;
     view.reveal = no_reveal();
     view.showing = false;
-    view.motion = std::collections::HashMap::new();
+    view.motion = std::rc::Rc::default();
     view.hand = None;
     view.scratch = std::collections::HashMap::new();
     view.onion = std::collections::HashMap::new();
@@ -802,6 +805,17 @@ impl DrawEngine {
         view
     }
 
+    /// The part of the world a frame is painted from: what is in the window, and moving, as
+    /// much around it as a repaint drawn for a camera further out than this one shows.
+    pub(super) fn painted_rect(&self) -> WorldBounds {
+        let visible = crate::camera::visible_world_rect(self.camera, self.width, self.height);
+        if self.in_motion() {
+            crate::render::scroll::motion_cull(visible)
+        } else {
+            visible
+        }
+    }
+
     pub fn paint_view(&self) -> PaintView<'_> {
         // The text being typed is the host's editor's to show: painted as well, it showed
         // twice (`Renderer.ts@1118751f:259-267`). Nor is it framed — see `text_session.rs`.
@@ -834,13 +848,7 @@ impl DrawEngine {
         } else {
             self.quality_dpr()
         };
-        let visible = crate::camera::visible_world_rect(self.camera, self.width, self.height);
-        // Moving, a repaint may be drawn for a camera further out than this one.
-        let visible = if self.in_motion() {
-            crate::render::scroll::motion_cull(visible)
-        } else {
-            visible
-        };
+        let visible = self.painted_rect();
         let scene_revision = self.scene.revision();
         let fonts_epoch = self.fonts_epoch;
 
@@ -889,7 +897,7 @@ impl DrawEngine {
             Some(super::Interaction::CornerRadius { corner, .. }) => Some(*corner),
             _ => None,
         };
-        let motion = self.motions_now();
+        let motion = self.motions_shown();
         let joint_marks = self.joint_marks(&motion);
         let hand = self.hand_shown(&motion);
         // A pose that moves what is selected: its frame goes where it is shown, and no

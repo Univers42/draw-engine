@@ -54,6 +54,7 @@ mod rig;
 mod sample;
 mod scene_boxes;
 mod script;
+mod seen;
 mod selection_style;
 mod stamp;
 mod style;
@@ -374,6 +375,9 @@ pub struct DrawEngine {
     /// another picture: a moment that leaves every mover where it was is not painted
     /// again. The painter is not handed this — it asks afresh, of the scene as it is.
     motion_shown: HashMap<String, crate::scene::motion::Moved>,
+    /// What was worked out for the picture on screen, and the film it was worked out from
+    /// (`seen.rs`). Derived, and never needed.
+    seen: seen::SeenKept,
     /// When each element of the scene being played has arrived, in the scene's clock: the
     /// end of its entrance. What its motion is taken up from. Empty at rest.
     arrivals: HashMap<String, f64>,
@@ -583,6 +587,7 @@ impl DrawEngine {
             motion_clock: 0.0,
             moving: false,
             motion_shown: HashMap::new(),
+            seen: seen::SeenKept::default(),
             act_preview: None,
             animation_preview: None,
             arrivals: HashMap::new(),

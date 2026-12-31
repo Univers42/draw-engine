@@ -66,6 +66,13 @@ impl DrawEngine {
         if held.len() != self.held.len() || held.keys().any(|id| !self.held.contains_key(id)) {
             self.touch_style();
         }
+        // What they show is no change to the scene, and what it changes of a show — the edge a
+        // scene's things are cut at, with its frame in somebody's hand — is in the picture
+        // kept while the camera moves. So it is a moment of its own.
+        let show = |peers: &[Peer]| peers.iter().any(|peer| !peer.preview.is_empty());
+        if self.playing && (show(&self.peers) || show(&peers)) {
+            self.reveal_revision = self.reveal_revision.wrapping_add(1);
+        }
         self.peers = peers;
         self.held = held;
         self.release_held_cuts();

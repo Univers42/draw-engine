@@ -52,6 +52,21 @@ pub struct DebugState {
     pub scene: DebugScene,
     pub viewport: DebugViewport,
     pub interaction: DebugInteraction,
+    pub show: DebugShow,
+}
+
+/// What a played picture costs to work out (`engine/seen.rs`): counts, so what says a film
+/// keeps its pace does not depend on the machine it is asked on.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DebugShow {
+    pub playing: bool,
+    /// How many things of a show the last picture has the place of. None at rest.
+    pub things_worked_out: usize,
+    /// Of how many scenes: the ones that can be seen, and what carries them.
+    pub scenes_worked_out: usize,
+    /// How many times anything was worked out, since the board was opened. Once a picture.
+    pub times_worked_out: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -184,6 +199,7 @@ impl DrawEngine {
 
         let view = crate::visible_world_rect(self.camera, self.width, self.height);
         let kind = self.interaction.as_ref().map(interaction_kind);
+        let (things_worked_out, scenes_worked_out, times_worked_out) = self.seen.counts();
 
         DebugState {
             scene: DebugScene {
@@ -241,6 +257,12 @@ impl DrawEngine {
                     .collect(),
                 carves_refused: self.carves_refused(),
                 eraser_ring: self.eraser_ring().map(|(at, r)| [at.x, at.y, r]),
+            },
+            show: DebugShow {
+                playing: self.playing,
+                things_worked_out,
+                scenes_worked_out,
+                times_worked_out,
             },
         }
     }

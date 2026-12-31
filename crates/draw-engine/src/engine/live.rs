@@ -16,7 +16,8 @@
 //! (`playback.rs`, `rig.rs`). What moves and what is still coming in are another picture
 //! at every moment, and everything else on the board is not — so they are in the set,
 //! and one thing bobbing among two thousand costs that one thing. They are worked out at
-//! each moment shown, not at each input step: nothing else changes them. A show writes
+//! each moment shown, and again when the set is: a pan or a zoom changes which scenes can be
+//! seen, and a scene that cannot is not worked out (`seen.rs`). A show writes
 //! nothing, so the scene's `static_revision` cannot give a stale kept picture away as it
 //! does for a gesture; the two things that do change one — a thing beginning or
 //! arriving, and what has not begun — move the set here and the engine's
@@ -29,7 +30,14 @@ use crate::scene::DrawElement;
 
 impl DrawEngine {
     /// Recomputes the live set and hands it to the scene.
+    ///
+    /// What a show has live with it, while one is played: which scenes can be seen is the
+    /// camera's to say, and a frame somebody is dragging's (`seen.rs`).
     pub(crate) fn refresh_live(&mut self) {
+        if self.playing {
+            let moved = self.motions_shown();
+            self.show_live_from(&moved);
+        }
         let live = self.live_ids();
         self.scene.set_live(live);
     }
@@ -108,19 +116,26 @@ impl DrawEngine {
     /// What every motion and every act moves — what is carried along, pinned or as a
     /// label, and what an act has hidden with it — and what is still coming in. **Not**
     /// what has not begun: that is in no picture, and making it live would paint every
-    /// thing of every scene not yet told at every moment. Of the whole board and not of
-    /// the screen, so the camera moving changes nothing here; the painter cuts its
-    /// layers where the first and the last of them on screen are.
+    /// thing of every scene not yet told at every moment.
     ///
-    /// Called wherever the moment changes — `set_playback_at`, `clear_playback`,
-    /// `preview_act`, the end of a preview — and nowhere else: nothing else changes it.
+    /// **Of the scenes that can be seen**, as what moves is worked out (`seen.rs`): so it
+    /// goes by the camera, and is worked out again at the next moment shown when a pan, a
+    /// zoom or a flight has brought another scene into view. Until then the show stands
+    /// still, or is painted whole under the moving camera. What has come into view is in a
+    /// kept picture meanwhile, as it is at that moment, and no kept picture outlives a move
+    /// of the camera; at the next moment it is live, and the layers' cut is elsewhere.
+    ///
+    /// Called wherever the moment changes — `clear_playback`, `preview_act`, the end of a
+    /// preview, and `set_playback_at` through [`Self::refresh_live`], which asks again at
+    /// every step of a gesture and of a peer's.
     pub(crate) fn refresh_show_live(&mut self) {
-        let moved = self.motions_now();
+        let moved = self.motions_shown();
         self.show_live_from(&moved);
+        self.refresh_live();
     }
 
-    /// [`Self::refresh_show_live`], for a caller that has just asked what moves.
-    pub(crate) fn show_live_from(
+    /// Makes `moved`, and what is coming in, what the show has live.
+    fn show_live_from(
         &mut self,
         moved: &std::collections::HashMap<String, crate::scene::motion::Moved>,
     ) {
@@ -140,7 +155,6 @@ impl DrawEngine {
         if !same {
             self.show_live = moved.keys().chain(coming_in).cloned().collect();
         }
-        self.refresh_live();
     }
 
     /// What this engine's own gesture changes — never a peer's preview, which would be

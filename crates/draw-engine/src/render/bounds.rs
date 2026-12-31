@@ -112,7 +112,7 @@ pub fn intersects_viewport(element: &DrawElement, visible: &WorldBounds) -> bool
     overlaps(&render_bounds(element), visible)
 }
 
-fn overlaps(b: &WorldBounds, visible: &WorldBounds) -> bool {
+pub(crate) fn overlaps(b: &WorldBounds, visible: &WorldBounds) -> bool {
     // A NaN coordinate makes every comparison false, which would silently hide the
     // element. Treat a non-finite box as visible so the bug is seen, not swallowed.
     if !b.min_x.is_finite() || !b.min_y.is_finite() || !b.max_x.is_finite() || !b.max_y.is_finite()

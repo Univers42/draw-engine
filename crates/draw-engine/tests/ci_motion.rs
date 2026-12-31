@@ -1521,7 +1521,7 @@ fn nothing_moves_when_no_scene_is_playing() {
     assert_eq!(now.keys().collect::<Vec<_>>(), ["cloud"]);
     assert_matrix(now["cloud"].matrix, shifted(40.0, 0.0), "the cloud");
     // The painter is handed the same.
-    assert_eq!(engine.paint_view().motion, now);
+    assert_eq!(*engine.paint_view().motion, now);
     // It is a way of looking: the cloud is where it was, to everything but the painter.
     let cloud = element_of(&engine, "cloud");
     assert_eq!((cloud.x, cloud.y), (100.0, 200.0));

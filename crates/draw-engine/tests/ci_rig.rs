@@ -3025,7 +3025,7 @@ fn a_pose_is_previewed_at_rest_and_writes_nothing() {
     assert_matrix(pose["fore"].matrix, level, "its own act, done — and no bob");
     assert_matrix(pose["hand"].matrix, level, "and what is pinned to it");
     assert_eq!(
-        engine.paint_view().motion,
+        *engine.paint_view().motion,
         pose,
         "the painter is handed the same"
     );
