@@ -210,7 +210,7 @@ impl<'a> PaintView<'a> {
 /// The edge of its frame for each child that pokes out of it, by child id.
 type FrameClips = std::collections::HashMap<String, WorldBounds>;
 /// What peers are doing right now, by id (`peers.rs`).
-type Previews<'a> = std::collections::HashMap<&'a str, &'a DrawElement>;
+pub(super) type Previews<'a> = std::collections::HashMap<&'a str, &'a DrawElement>;
 /// Whether any of a group overlaps a frame, by the two ids, as far as it has been asked.
 type GroupsInFrames = std::cell::RefCell<std::collections::HashMap<(String, String), bool>>;
 /// Each frame's name anchor, with its label and the frame it belongs to.

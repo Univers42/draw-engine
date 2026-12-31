@@ -2127,3 +2127,42 @@ fn a_peer_sees_part_of_a_group_as_it_will_be_let_go_of() {
     other.set_peers(ana(&["part"], sent));
     assert!(!other.paint_view().frame_clips.contains_key("part"));
 }
+
+/// A frame is where it is shown: while a peer moves one, the pointer is in it where they have it
+/// now, which is where its line and its edge are painted. The oracle's scene has it there
+/// already (`getTopLayerFrameAtSceneCoords`, `App.tsx@1118751f:7643-7720`).
+#[test]
+fn a_frame_a_peer_is_moving_takes_what_is_dropped_where_it_is_seen() {
+    let loose = || thing("loose", [600.0, 400.0, 80.0, 60.0], None);
+    let board = |frame: DrawElement| {
+        let mut moving = frame.clone();
+        moving.x += 300.0;
+        let mut engine = engine_with_scene(vec![frame, loose()]);
+        engine.set_peers(ana(&["scene"], vec![moving]));
+        engine
+    };
+    let mut engine = board(the_scene());
+    drag_to(&mut engine, (640.0, 430.0), (690.0, 130.0));
+    let marked = engine.paint_view().frame_highlight.map(|frame| frame.x);
+    assert_eq!(marked, Some(320.0), "the line is round it there");
+    let edge = engine.paint_view().frame_clips["loose"].max_x;
+    assert_close(edge, 700.0);
+    engine.end_pointer();
+    assert_eq!(child_frame_of(&engine, "loose").as_deref(), Some("scene"));
+
+    // And not where it was.
+    let mut engine = board(the_scene());
+    drag_to(&mut engine, (640.0, 430.0), (200.0, 130.0));
+    assert!(engine.paint_view().frame_highlight.is_none());
+    engine.end_pointer();
+    assert_eq!(child_frame_of(&engine, "loose"), None);
+
+    // The same for a locked one and its own.
+    let child = thing("child", [500.0, 100.0, 80.0, 60.0], Some("scene"));
+    let mut moving = locked(the_scene());
+    moving.x += 300.0;
+    let mut engine = engine_with_scene(vec![child, locked(the_scene())]);
+    engine.set_peers(ana(&["scene"], vec![moving]));
+    drag(&mut engine, (540.0, 130.0), (580.0, 130.0));
+    assert_eq!(child_frame_of(&engine, "child").as_deref(), Some("scene"));
+}

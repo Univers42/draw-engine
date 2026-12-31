@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::camera::Point;
+use crate::engine::frame::Previews;
 use crate::engine::{DrawEngine, Interaction};
 use crate::scene::DrawElement;
 
@@ -62,19 +63,27 @@ impl DrawEngine {
     /// frame; else the frame the cover is in; else none. A tracing picture nobody has in hand
     /// covers nothing, and neither does what a frame cuts off there ([`Self::element_at`]).
     ///
+    /// A frame a peer is moving is where `previews` has it ([`Self::shown_frame`]), which is
+    /// where it is seen and outlined.
+    ///
     /// Not [`crate::scene::frame_at`], which is the scene the hand is in: a stroke in a locked
     /// scene is sized by it and is not in it.
-    pub(super) fn frame_to_join(
+    fn frame_to_join(
         &self,
         at: Point,
         moving: &HashSet<String>,
         current: Option<&str>,
+        previews: &Previews<'_>,
     ) -> Option<String> {
         // First, and by itself: with no frame there the board is not hit-tested at all.
         let under: Vec<&DrawElement> = self
             .scene
             .iter_ordered()
-            .filter(|el| crate::scene::is_frame(el) && !el.locked() && holds(el, at))
+            .filter(|el| crate::scene::is_frame(el) && !el.locked())
+            .filter(|el| {
+                self.shown_frame(&el.id, previews)
+                    .is_some_and(|frame| holds(frame, at))
+            })
             .collect();
         let top = *under.last()?;
         let there = crate::camera::world_to_screen(self.camera, at.x, at.y);
@@ -110,6 +119,7 @@ impl DrawEngine {
     ///
     /// What is judged is what is selected, as there: an arrow a drag only re-routes is not.
     pub(super) fn landing_at(&self, at: Point) -> Landing {
+        let previews = self.previews();
         let selected: Vec<&DrawElement> = self
             .selected_ids
             .iter()
@@ -128,14 +138,11 @@ impl DrawEngine {
                     .iter()
                     .all(|el| el.frame_id.as_deref() == Some(*id))
             });
-            self.frame_to_join(at, &self.selected_ids, common)
+            self.frame_to_join(at, &self.selected_ids, common, &previews)
         } else {
             None
         };
-        let live_frame = |id: Option<&str>| {
-            id.and_then(|id| self.scene.get(id))
-                .filter(|el| crate::scene::is_frame(el) && !el.is_deleted)
-        };
+        let live_frame = |id: Option<&str>| self.shown_frame(id?, &previews);
         // A tracing picture is its scene's until it is taken away, wherever it is put.
         let traced =
             |el: &DrawElement| el.is_underlay() && live_frame(el.frame_id.as_deref()).is_some();
