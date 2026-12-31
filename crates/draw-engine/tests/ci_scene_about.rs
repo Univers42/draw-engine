@@ -91,3 +91,26 @@ fn nobody_writes_what_a_scene_shows_while_somebody_else_holds_it() {
     assert!(!engine.set_scene_about("one", SHOWS));
     assert_eq!(text_of(&engine), None);
 }
+
+#[test]
+fn a_scene_kept_in_the_library_keeps_what_it_shows() {
+    let mut engine = board(vec![scene_with(Some(SHOWS))]);
+    engine.select(vec!["one".to_owned()]);
+    let Some(SelectionItem::Item(item)) = engine.selection_item() else {
+        panic!("a scene is an item");
+    };
+    let mut other = board(vec![]);
+    assert!(other.insert_items(&[&item], (900.0, 700.0)));
+    let put_in = other.get_scene().remove(0);
+    assert_eq!(put_in.text.as_deref(), Some(SHOWS));
+
+    // The board its picture is painted from is one like any other.
+    let pictured = DrawEngine::item_board(&item).expect("it reads");
+    assert_eq!(pictured.scene_boxes().len(), 1);
+    let no_scene = serde_json::json!({
+        "type": "osidraw", "version": 1, "elements": [box_at(5000.0, 5000.0, 40.0, 20.0)],
+    });
+    let plain = DrawEngine::item_board(&no_scene.to_string()).expect("it reads");
+    assert!(plain.scene_boxes().is_empty());
+    assert!(plain.scenes_drawn_beside(6.0, 24.0).is_empty());
+}
