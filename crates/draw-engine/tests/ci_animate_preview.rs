@@ -735,3 +735,26 @@ fn what_a_pose_carries_past_the_edge_is_hit_only_inside_it() {
     assert_eq!(hit(980.0).as_deref(), Some("thing"), "where it is shown");
     assert_eq!(hit(1020.0), None, "cut off");
 }
+
+/// The words on a thing the show moves are cut off with it, by its scene: they are carried by
+/// it and have no scene of their own.
+#[test]
+fn the_label_of_what_a_pose_carries_past_the_edge_is_cut_with_it() {
+    let mut thing = inside(filled(box_at(800.0, 200.0, 100.0, 80.0)), "thing");
+    thing.bound_text_id = Some("label".into());
+    thing.acts = Some(vec![Act {
+        dx: Some(150.0),
+        ..Act::new(0.0)
+    }]);
+    let mut label = named(text_at(820.0, 230.0, 60.0, 20.0), "label");
+    label.text = Some("words".into());
+    label.container_id = Some("thing".into());
+    let mut engine = engine_with_scene(vec![scene_frame(), thing, label]);
+    engine.set_viewport(1600.0, 900.0, 1.0);
+    engine.select(vec!["thing".into()]);
+    assert!(engine.paint_view().frame_clips.is_empty(), "at rest");
+    engine.preview_act(Some(0), None);
+    let clips = engine.paint_view().frame_clips;
+    assert!(clips.contains_key("thing"));
+    assert_eq!(clips.get("label"), clips.get("thing"));
+}

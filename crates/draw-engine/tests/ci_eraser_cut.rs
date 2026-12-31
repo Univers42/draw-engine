@@ -1071,3 +1071,25 @@ fn a_trim_runs_on_past_a_crossing_its_frame_hides() {
         "cut off there"
     );
 }
+
+/// An arrow's label is let go of only when it would come into sight. While the piece it is on
+/// still runs over the edge, the frame hides it as before, and it stays.
+#[test]
+fn a_label_out_of_sight_stays_on_a_piece_still_cut_off() {
+    let mut arrow = connector(100.0, 200.0, 900.0, 200.0, DrawElementType::Arrow);
+    arrow.roundness = None;
+    arrow.bound_text_id = Some("label".into());
+    let mut label = text_at(470.0, 190.0, 60.0, 20.0);
+    label.id = "label".into();
+    label.text = Some("hidden".into());
+    label.container_id = Some(arrow.id.clone());
+    let mut engine = cutter_in_a_frame(vec![arrow, label], EraserMode::Cut);
+    sweep_down(&mut engine, 200.0);
+    let holder = alive(&engine)
+        .into_iter()
+        .find(|el| el.bound_text_id.as_deref() == Some("label"))
+        .expect("the label is on a piece");
+    assert_close(ends(&holder).1.x, 900.0);
+    assert!(alive(&engine).iter().any(|el| el.id == "label"));
+    assert_eq!(painted_past_the_edge(&engine), Vec::<String>::new());
+}

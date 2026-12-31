@@ -489,3 +489,20 @@ fn a_colour_picked_off_their_gesture_is_cut_off_where_the_frame_shows() {
     let clip = ben.sample_view(550.0, 230.0, &under).frame_clips["k"];
     assert_eq!((clip.min_x, clip.max_x), (150.0, 550.0));
 }
+
+/// Nor is it hit past the edge as he sees it: the frame is asked for where she has it now, not
+/// where it is stored. She has the frame and not the child, which is where it was.
+#[test]
+fn what_a_frame_they_move_cuts_off_is_not_hit_where_it_is_shown_cut() {
+    let (_, mut ben) = ana_and_ben(400.0, 300.0);
+    let mut moved = element(&ben, "f");
+    moved.x += 150.0;
+    let mut ana = peer("ana", &["f"]);
+    ana.preview = vec![moved];
+    let hit = |ben: &DrawEngine, x: f64| ben.hit_test(x, 230.0, 4.0).map(|el| el.id);
+    assert_eq!(hit(&ben, 600.0), None, "past the stored edge");
+    ben.set_peers(vec![ana]);
+    assert_eq!(edge(&ben, "k"), Some((250.0, 650.0)), "setup");
+    assert_eq!(hit(&ben, 600.0).as_deref(), Some("k"), "in sight now");
+    assert_eq!(hit(&ben, 680.0), None, "cut off");
+}

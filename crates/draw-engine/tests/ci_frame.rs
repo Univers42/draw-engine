@@ -1146,3 +1146,24 @@ fn the_label_of_a_thing_cut_off_is_cut_with_it() {
     assert!(is_cut_by(&engine, "straddler", "scene"), "setup");
     assert!(is_cut_by(&engine, "label", "scene"));
 }
+
+/// An arrow is taken in with its label: one whose words stick out of the frame is not wholly
+/// inside (`elementsOverlappingBBox`, `bounds.ts@1118751f:1339-1414`).
+#[test]
+fn a_frame_takes_in_an_arrow_only_with_its_label() {
+    let labelled = |id: &str, y: f64| {
+        let mut arrow = connector(100.0, y, 300.0, y, DrawElementType::Arrow);
+        arrow.id = id.into();
+        arrow.bound_text_id = Some(format!("{id} label"));
+        let mut label = text_at(170.0, y - 10.0, 60.0, 20.0);
+        label.id = format!("{id} label");
+        label.text = Some("words".into());
+        label.container_id = Some(id.into());
+        [arrow, label]
+    };
+    let board = [labelled("under the edge", 295.0), labelled("clear", 200.0)].concat();
+    let mut engine = engine_with_scene(board);
+    let frame = draw_frame(&mut engine, 20.0, 20.0, 400.0, 300.0);
+    assert_eq!(child_frame_of(&engine, "under the edge"), None);
+    assert_eq!(child_frame_of(&engine, "clear"), Some(frame));
+}

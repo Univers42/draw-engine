@@ -1255,3 +1255,38 @@ fn a_child_a_peer_holds_leaves_a_frame_that_went_away() {
     assert_eq!(frame_of(&near, "one").as_deref(), Some("scene"));
     assert_eq!(frame_of(&near, "two").as_deref(), Some("scene"));
 }
+
+/// Each member that can be selected is caught with half its stroke round it, as a thing of no
+/// group is (`elementsOverlappingBBox`, `bounds.ts@1118751f:1339-1414`): one whose ink would
+/// be cut keeps the whole group out.
+#[test]
+fn a_frame_takes_a_group_only_with_the_strokes_of_its_members() {
+    for (x, taken) in [(1.0, false), (3.0, true)] {
+        let mut engine = pair_in_a_frame([[x, 50.0, 60.0, 50.0], [200.0, 50.0, 60.0, 50.0]], false);
+        let mut board = engine.get_scene();
+        for member in board.iter_mut().filter(|el| !is_frame(el)) {
+            member.stroke_width = 4.0;
+        }
+        board.retain(|el| !is_frame(el));
+        engine.set_scene(Scene::new(board));
+        let frame = draw_frame(&mut engine, (0.0, 0.0), (400.0, 300.0));
+        for id in ["one", "two"] {
+            let held = frame_of(&engine, id) == Some(frame.clone());
+            assert_eq!(held, taken, "{id}, from {x}");
+        }
+    }
+}
+
+/// A locked member that ends up outside does not take its group out of a shrunk frame while
+/// all the others are inside: the box selection the frame's content is read from counts the
+/// group without it (`selection.ts@1118751f:33-34`, `frame.ts@1118751f:318-336`). Not locked, it does
+/// (`a_shrunk_frame_lets_a_group_go_when_one_is_out_and_none_crosses`).
+#[test]
+fn a_shrunk_frame_keeps_a_group_whose_locked_member_alone_is_out() {
+    let boxes = [[50.0, 50.0, 100.0, 50.0], [300.0, 50.0, 60.0, 50.0]];
+    let mut engine = pair_in_a_frame(boxes, true);
+    lock(&mut engine, &[&"two".to_string()]);
+    drag_right_side(&mut engine, "scene", 400.0, 200.0);
+    assert_eq!(frame_of(&engine, "one").as_deref(), Some("scene"));
+    assert_eq!(frame_of(&engine, "two").as_deref(), Some("scene"));
+}

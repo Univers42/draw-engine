@@ -1380,3 +1380,32 @@ fn one_made_at_another_scale_does_not_change_the_scale_of_an_export() {
     let options = ExportOptions::default();
     assert_eq!(engine.export_frame(&options), bare.export_frame(&options));
 }
+
+/// Put aside by its scene being made smaller, it is what is traced there all the same; a
+/// stroke the smaller scene no longer reaches is let go.
+#[test]
+fn a_scene_shrunk_clear_of_it_keeps_it() {
+    let (mut engine, id) = traced();
+    engine.adjust_underlay(&id);
+    engine.nudge_selection(500.0, 0.0);
+    let mut far = stroke_in("far", 600.0, 100.0, Some("one"));
+    far.locked = None;
+    let mut board = engine.get_scene();
+    board.push(far);
+    engine.set_scene(Scene::new(board));
+    look_at(&mut engine, 0.0, 0.0);
+    engine.select(vec!["one".into()]);
+    let layout = selection_handles(&get(&engine, "one"), engine.paint_view().handle_layout);
+    let side = layout
+        .iter()
+        .find(|point| point.kind == HandleKind::E)
+        .expect("a side");
+    drag(&mut engine, (side.x, side.y), (side.x - 400.0, side.y));
+    let scene = get(&engine, "one");
+    assert!(
+        scene.x + scene.width < get(&engine, &id).x,
+        "setup: clear of it"
+    );
+    assert_eq!(get(&engine, "far").frame_id, None);
+    assert_eq!(get(&engine, &id).frame_id.as_deref(), Some("one"));
+}
