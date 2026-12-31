@@ -2018,3 +2018,91 @@ fn a_copy_made_in_an_entered_group_changes_the_frame_of_nothing_else() {
         .collect();
     assert_eq!(all, [None, None, None, None]);
 }
+
+/// The painter keeps a picture of everything that is not live, good for as long as the scene's
+/// `static_revision` stands (`render/scroll.rs` › `kept_key`). So what goes out of sight or comes
+/// into it by the drag of another must be live, or it stays as it was painted until the release.
+#[test]
+fn what_a_drag_takes_out_of_sight_with_it_is_painted_afresh() {
+    type Step = Box<dyn Fn(&mut DrawEngine)>;
+    /// Plays `steps`, and returns how often something came into sight or went out of it.
+    fn changes(engine: &mut DrawEngine, steps: Vec<Step>) -> usize {
+        let mut count = 0;
+        for step in steps {
+            let before = engine.paint_view();
+            let (kept, cut) = (before.static_revision, before.frame_clips.clone());
+            step(engine);
+            let view = engine.paint_view();
+            let ids = cut.keys().chain(view.frame_clips.keys());
+            for id in ids.filter(|id| cut.get(*id) != view.frame_clips.get(*id)) {
+                count += 1;
+                assert!(
+                    view.live.contains(id) || view.static_revision != kept,
+                    "{id} is in a kept picture as it was"
+                );
+            }
+        }
+        count
+    }
+    let to = |x: f64, y: f64| -> Step {
+        Box::new(move |engine: &mut DrawEngine| engine.move_pointer(x, y, false, false))
+    };
+
+    // Part of an entered group, the rest of which is in the scene by that part alone.
+    let part = || {
+        in_group(
+            thing("part", [350.0, 100.0, 80.0, 60.0], Some("scene")),
+            "g",
+        )
+    };
+    let rest = || {
+        let mut rest = in_group(
+            thing("rest", [500.0, 200.0, 60.0, 60.0], Some("scene")),
+            "g",
+        );
+        rest.bound_text_id = Some("words".into());
+        rest
+    };
+    let words = || {
+        let mut words = in_group(text_at(505.0, 220.0, 50.0, 20.0), "g");
+        words.id = "words".into();
+        words.text = Some("words".into());
+        words.container_id = Some("rest".into());
+        words
+    };
+    let board = || vec![part(), rest(), words(), the_scene()];
+    let mut engine = engine_with_scene(board());
+    engine.handle_double_click(370.0, 130.0);
+    engine.begin_pointer(370.0, 130.0, false, false);
+    let seen = changes(
+        &mut engine,
+        vec![to(380.0, 130.0), to(700.0, 500.0), to(370.0, 130.0)],
+    );
+    assert_eq!(seen, 6, "all three out of the cut, and back in");
+    assert!(
+        engine.gesture_elements().iter().all(|el| el.id == "part"),
+        "and a peer is sent only what is dragged"
+    );
+
+    // A mate that a peer holds, which stays where it is and is given the frame.
+    let near = in_group(thing("near", [600.0, 100.0, 80.0, 60.0], None), "g");
+    let far = in_group(thing("far", [350.0, 200.0, 100.0, 60.0], None), "g");
+    let mut engine = engine_with_scene(vec![near, far, the_scene()]);
+    engine.set_peers(ana(&["far"], Vec::new()));
+    engine.set_tool(DrawTool::Select);
+    engine.begin_pointer(640.0, 130.0, false, false);
+    let seen = changes(&mut engine, vec![to(600.0, 130.0), to(390.0, 130.0)]);
+    assert_eq!(seen, 2);
+
+    // And by a peer's drag.
+    let mut engine = engine_with_scene(board());
+    let shows = |x: f64| -> Step {
+        let mut moving = part();
+        moving.x = x;
+        Box::new(move |engine: &mut DrawEngine| {
+            engine.set_peers(ana(&["part"], vec![moving.clone()]));
+        })
+    };
+    let seen = changes(&mut engine, vec![shows(360.0), shows(700.0)]);
+    assert_eq!(seen, 3);
+}

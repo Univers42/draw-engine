@@ -25,6 +25,7 @@
 use std::collections::HashSet;
 
 use crate::engine::{DrawEngine, Interaction};
+use crate::scene::DrawElement;
 
 impl DrawEngine {
     /// Recomputes the live set and hands it to the scene.
@@ -58,10 +59,43 @@ impl DrawEngine {
                 ids.insert(line.id.clone());
             }
         }
+        ids.extend(self.clipped_with(&ids));
         // What the show has moving or coming in. Here and not in `local_live_ids`: a show
         // is a way of looking, and what that hands out is sent to peers as our gesture.
         ids.extend(self.show_live.iter().cloned());
         ids
+    }
+
+    /// What stands still beside `live`, and may be cut off or shown whole by what those do.
+    ///
+    /// A thing wholly outside its frame is out of sight while one of its group is over that
+    /// frame (`frame.rs` › `cut_with_its_group`), and what is dragged may be that one; and one
+    /// of a dragged group that a peer holds is given the frame the drag would have
+    /// ([`super::membership::Landing::frames`]). Neither changes itself, so nothing else would
+    /// take it out of the kept picture. Here and not in `local_live_ids`: a peer works out its
+    /// own.
+    fn clipped_with(&self, live: &HashSet<String>) -> Vec<String> {
+        let groups: HashSet<&String> = live
+            .iter()
+            .filter_map(|id| self.scene.get(id)?.group_ids.last())
+            .collect();
+        if groups.is_empty() {
+            return Vec::new();
+        }
+        let outside = |element: &DrawElement| {
+            element
+                .frame_id
+                .as_deref()
+                .and_then(|id| self.scene.get(id))
+                .is_some_and(|frame| !crate::scene::element_overlaps_frame(element, frame))
+        };
+        self.scene
+            .iter_ordered()
+            .filter(|el| !live.contains(&el.id) && !el.is_deleted && el.container_id.is_none())
+            .filter(|el| el.group_ids.last().is_some_and(|id| groups.contains(id)))
+            .filter(|el| self.lands(&el.id) || outside(el))
+            .flat_map(|el| std::iter::once(el.id.clone()).chain(el.bound_text_id.clone()))
+            .collect()
     }
 
     /// Works out what the show changes at the moment being shown, and makes it live.
