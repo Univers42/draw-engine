@@ -45,6 +45,21 @@ fn engine_of(n: usize) -> DrawEngine {
     engine
 }
 
+/// A frame of 600 by 400 whose corner is `at`, `at`.
+fn a_scene(at: f64) -> DrawElement {
+    let mut frame = create_element_default(
+        DrawElementType::Frame,
+        Geometry {
+            x: at,
+            y: at,
+            width: 600.0,
+            height: 400.0,
+        },
+    );
+    frame.name = Some("Frame 1".into());
+    frame
+}
+
 fn duplicate(c: &mut Criterion) {
     let mut group = c.benchmark_group("duplicate");
 
@@ -154,6 +169,38 @@ fn erase(c: &mut Criterion) {
         );
     });
 
+    // The same sweep past the edge of a scene that cuts all of it off: each touched thing is
+    // asked whether it is in sight where it is touched (`eraser.rs` › `hits_in_sight`).
+    group.bench_function("sweep_past_a_scenes_edge_of_300", |b| {
+        b.iter_batched_ref(
+            || {
+                let (mut elements, mut frame) = (board_of(300), a_scene(0.0));
+                for element in &mut elements {
+                    // Every one of them begins in the scene and is swept to the right of it.
+                    element.x = 100.0;
+                    element.width = 1000.0;
+                    element.frame_id = Some(frame.id.clone());
+                }
+                (frame.width, frame.height) = (300.0, 800.0);
+                elements.push(frame);
+                let mut engine = DrawEngine::new();
+                engine.set_viewport(1280.0, 800.0, 1.0);
+                engine.set_scene(Scene::new(elements));
+                engine.set_tool(DrawTool::Eraser);
+                engine
+            },
+            |engine| {
+                engine.begin_pointer(600.0, 0.0, false, false);
+                for step in 1..=20 {
+                    engine.move_pointer(600.0, f64::from(step) * 35.0, false, false);
+                }
+                engine.end_pointer();
+                black_box(engine.get_scene().len())
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
     group.finish();
 }
 
@@ -189,6 +236,32 @@ fn moving(c: &mut Criterion) {
             b.iter_batched_ref(
                 || {
                     let mut engine = engine_of(n);
+                    engine.set_tool(DrawTool::Select);
+                    engine.begin_pointer(20.0, 15.0, false, false);
+                    engine
+                },
+                |engine| {
+                    for step in 1..=20 {
+                        engine.move_pointer(20.0 + f64::from(step) * 5.0, 15.0, false, false);
+                    }
+                    black_box(engine.get_selection().len())
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    // The same frames with a scene under the pointer: which scene would take what is dragged
+    // is asked at every move (`membership.rs` › `frame_to_join`), and reads the board.
+    for n in [1000usize, 20000] {
+        group.bench_function(format!("frames_over_a_scene_of_{n}"), |b| {
+            b.iter_batched_ref(
+                || {
+                    let mut elements = board_of(n);
+                    elements.push(a_scene(-10.0));
+                    let mut engine = DrawEngine::new();
+                    engine.set_viewport(1280.0, 800.0, 1.0);
+                    engine.set_scene(Scene::new(elements));
                     engine.set_tool(DrawTool::Select);
                     engine.begin_pointer(20.0, 15.0, false, false);
                     engine
