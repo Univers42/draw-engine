@@ -307,6 +307,52 @@ fn moving(c: &mut Criterion) {
         });
     }
 
+    // A locked scene's own children over a scene that is not locked: which of the two is on top
+    // is asked for each of them, at every move (`membership.rs` › `landing_at`).
+    group.sample_size(10);
+    for children in [100usize, 1000] {
+        let n = 20000;
+        group.bench_function(
+            format!("frames_of_{children}_in_a_locked_scene_of_{n}"),
+            |b| {
+                b.iter_batched_ref(
+                    || {
+                        let mut elements = board_of(n);
+                        let under = a_scene(-10.0);
+                        let mut over = a_scene(-10.0);
+                        over.locked = Some(true);
+                        let mut ids = Vec::new();
+                        for (index, child) in elements.iter_mut().take(children).enumerate() {
+                            child.x = f64::from((index % 25) as u32) * 10.0;
+                            child.y = f64::from((index / 25) as u32) * 5.0;
+                            child.frame_id = Some(over.id.clone());
+                            ids.push(child.id.clone());
+                        }
+                        // The rest of the board is elsewhere, so nothing covers the scenes.
+                        for element in elements.iter_mut().skip(children) {
+                            element.x += 10_000.0;
+                        }
+                        elements.extend([under, over]);
+                        let mut engine = DrawEngine::new();
+                        engine.set_viewport(1280.0, 800.0, 1.0);
+                        engine.set_scene(Scene::new(elements));
+                        engine.set_tool(DrawTool::Select);
+                        engine.select(ids);
+                        engine.begin_pointer(20.0, 15.0, false, false);
+                        engine
+                    },
+                    |engine| {
+                        for step in 1..=20 {
+                            engine.move_pointer(20.0 + f64::from(step) * 5.0, 15.0, false, false);
+                        }
+                        black_box(engine.get_selection().len())
+                    },
+                    BatchSize::SmallInput,
+                );
+            },
+        );
+    }
+
     group.finish();
 }
 

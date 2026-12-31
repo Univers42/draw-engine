@@ -168,9 +168,18 @@ impl DrawEngine {
             .filter(|el| !traced(el))
             .collect();
         let into = target.as_deref().and_then(|id| live_frame(Some(id)));
+        // Read once, and only when a locked frame is there to be compared: asked by each thing
+        // dragged, at every move, it read the board twice for each.
+        let stack = std::cell::OnceCell::<HashMap<&str, usize>>::new();
         let z_of = |frame: &DrawElement| {
-            let at = |el: &DrawElement| el.id == frame.id;
-            self.scene.iter_ordered().position(at)
+            let stack = stack.get_or_init(|| {
+                let places = self.scene.iter_ordered().enumerate();
+                places
+                    .filter(|(_, el)| crate::scene::is_frame(el))
+                    .map(|(z, el)| (el.id.as_str(), z))
+                    .collect()
+            });
+            stack.get(frame.id.as_str()).copied()
         };
         // Ours: a locked frame takes nothing, and the oracle lets go of its own unlocked child
         // with the rest (`App.tsx@1118751f:7656-7664`). There such a child hardly exists; here
