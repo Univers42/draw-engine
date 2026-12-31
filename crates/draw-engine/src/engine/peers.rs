@@ -189,7 +189,9 @@ impl DrawEngine {
     ///
     /// What is dragged goes out in the frame it would be let go of in ([`Self::landing`]), and
     /// in the groups it would keep ([`Self::groups_shown`]), so a peer sees it cut as it is cut
-    /// here. The document has the frame and the groups it was in until then.
+    /// here. The document has the frame and the groups it was in until then. What else of a
+    /// dragged group is given that frame is not sent, being someone else's: who reads this works
+    /// it out ([`Self::frames_peers_give`]).
     pub fn gesture_elements(&self) -> Vec<DrawElement> {
         let live = self.local_live_ids();
         if live.is_empty() {
@@ -231,7 +233,7 @@ impl DrawEngine {
     /// stamps above that. So once the commit has landed here the scene outranks the
     /// preview and is shown instead — whichever of the commit and the end of the preview
     /// arrives first, the shape never jumps back to where it was.
-    fn current_previews(&self) -> impl Iterator<Item = &DrawElement> {
+    pub(super) fn current_previews(&self) -> impl Iterator<Item = &DrawElement> {
         self.peers
             .iter()
             .flat_map(|peer| peer.preview.iter())

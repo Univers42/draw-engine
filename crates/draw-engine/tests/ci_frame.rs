@@ -2358,3 +2358,62 @@ fn a_release_nobody_saw_is_judged_of_the_frames_there_are_by_then() {
     }
     assert_eq!(joined, ["renamed"]);
 }
+
+/// What of a dragged group someone else holds is given the frame with the rest, and everybody
+/// sees it so before the release: the one who drags does not send it, for it is not theirs, and
+/// who is sent the rest works it out (`engine/frame.rs` › `given_by_a_peer`).
+#[test]
+fn one_of_a_group_that_a_peer_drags_is_shown_in_the_frame_the_rest_will_be_in() {
+    let near = |frame| in_group(thing("near", [600.0, 100.0, 80.0, 60.0], frame), "g");
+    let far = |frame| in_group(thing("far", [700.0, 300.0, 80.0, 60.0], frame), "g");
+    let board = vec![near(None), far(None), the_scene()];
+    let mut engine = engine_with_scene(board.clone());
+    engine.set_peers(ana(&["far"], Vec::new()));
+    drag_to(&mut engine, (640.0, 130.0), (390.0, 130.0));
+    assert!(is_cut_by(&engine, "far", "scene"), "setup: here");
+    let sent = engine.gesture_elements();
+    assert!(sent.iter().all(|el| el.id == "near"), "far is another's");
+
+    let mut other = engine_with_scene(board.clone());
+    other.set_peers(ana(&["near"], vec![near(None)]));
+    assert!(other.paint_view().frame_clips.is_empty());
+    let before = other.paint_view().static_revision;
+    other.set_peers(ana(&["near"], sent.clone()));
+    assert!(is_cut_by(&other, "far", "scene"), "and there");
+    let view = other.paint_view();
+    assert!(view.live.contains("far") || view.static_revision != before);
+
+    // Where its holder has it, when they are moving it: only the frame is given.
+    let mut theirs = far(None);
+    theirs.x = 380.0;
+    let mut both = ana(&["near"], sent.clone());
+    both.extend(ana(&["far"], vec![theirs.clone()]));
+    other.set_peers(both.clone());
+    assert!(is_cut_by(&other, "far", "scene"));
+    assert_close(other.paint_view().previews["far"].x, 380.0);
+    // And not when that drag gives it one itself.
+    let mut elsewhere = frame_at(20.0, 500.0, 200.0, 100.0);
+    elsewhere.id = "elsewhere".into();
+    (theirs.x, theirs.y, theirs.frame_id) = (180.0, 520.0, Some("elsewhere".into()));
+    both[1].preview = vec![theirs];
+    let mut other = engine_with_scene([board, vec![elsewhere]].concat());
+    other.set_peers(both);
+    assert!(is_cut_by(&other, "far", "elsewhere"));
+    assert!(is_cut_by(&other, "near", "scene"));
+
+    // Taken out, the whole of it is seen whole; a change of size alone gives nobody a frame.
+    let mut across = far(Some("scene"));
+    (across.x, across.y) = (380.0, 200.0);
+    let mut near = near(Some("scene"));
+    near.x = 100.0;
+    let mut other = engine_with_scene(vec![near.clone(), across, the_scene()]);
+    near.width += 10.0;
+    other.set_peers(ana(&["near"], vec![near.clone()]));
+    assert!(is_cut_by(&other, "far", "scene"));
+    let before = other.paint_view().static_revision;
+    (near.x, near.frame_id) = (600.0, None);
+    other.set_peers(ana(&["near"], vec![near]));
+    let view = other.paint_view();
+    assert!(!view.frame_clips.contains_key("far"));
+    assert!(view.live.contains("far") || view.static_revision != before);
+}

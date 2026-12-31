@@ -71,9 +71,9 @@ impl DrawEngine {
     /// A thing wholly outside its frame is out of sight while one of its group is over that
     /// frame (`frame.rs` › `cut_with_its_group`), and what is dragged may be that one; and one
     /// of a dragged group that a peer holds is given the frame the drag would have
-    /// ([`super::membership::Landing::frames`]). Neither changes itself, so nothing else would
-    /// take it out of the kept picture. Here and not in `local_live_ids`: a peer works out its
-    /// own.
+    /// ([`super::membership::Landing::frames`]), whether the drag is made here or by a peer.
+    /// Neither changes itself, so nothing else would take it out of the kept picture. Here and
+    /// not in `local_live_ids`: a peer works out its own.
     fn clipped_with(&self, live: &HashSet<String>) -> Vec<String> {
         let groups: HashSet<&String> = live
             .iter()
@@ -89,11 +89,16 @@ impl DrawEngine {
                 .and_then(|id| self.scene.get(id))
                 .is_some_and(|frame| !crate::scene::element_overlaps_frame(element, frame))
         };
+        let given = self.frames_peers_give();
+        let is_given = |el: &DrawElement| {
+            let group = el.group_ids.last();
+            group.is_some_and(|id| given.contains_key(id.as_str()))
+        };
         self.scene
             .iter_ordered()
             .filter(|el| !live.contains(&el.id) && el.container_id.is_none())
             .filter(|el| el.group_ids.last().is_some_and(|id| groups.contains(id)))
-            .filter(|el| self.lands(&el.id) || outside(el))
+            .filter(|el| self.lands(&el.id) || is_given(el) || outside(el))
             .flat_map(|el| std::iter::once(el.id.clone()).chain(el.bound_text_id.clone()))
             .collect()
     }

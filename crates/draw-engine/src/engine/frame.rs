@@ -217,6 +217,8 @@ pub(super) type Previews<'a> = std::collections::HashMap<&'a str, &'a DrawElemen
 #[derive(Default)]
 pub(super) struct Sight<'a> {
     pub(super) previews: Previews<'a>,
+    /// [`DrawEngine::frames_peers_give`] of those previews.
+    given: std::cell::OnceCell<std::collections::HashMap<&'a str, Option<&'a str>>>,
     /// Each outermost group with its members, as shown: one pass over the board, made for the
     /// first grouped thing that lies outside its frame, and none for a board without one.
     groups: std::cell::OnceCell<std::collections::HashMap<&'a str, Vec<&'a DrawElement>>>,
@@ -435,13 +437,57 @@ impl DrawEngine {
         let owner = shape.unwrap_or(element);
         let holder = match self.landing().and_then(|to| to.frames.get(&owner.id)) {
             Some(frame) => frame.as_deref(),
-            None => owner.frame_id.as_deref(),
+            None => self
+                .given_by_a_peer(owner, sight)
+                .unwrap_or(owner.frame_id.as_deref()),
         };
         let frame = self.shown_frame(holder?, &sight.previews)?;
         (moved
             || crate::scene::needs_frame_clip(owner, frame)
             || self.cut_with_its_group(owner, frame, sight))
         .then_some(frame)
+    }
+
+    /// The frame `element` will be in, once a peer lets go of others of its group that they drag:
+    /// a group is in one frame, and the release writes it on all of it, with what someone else
+    /// holds ([`super::membership::Landing::frames`]). `None` when no peer's drag says. One whose
+    /// own preview is in another frame than it was goes by that.
+    fn given_by_a_peer<'a>(
+        &'a self,
+        element: &DrawElement,
+        sight: &Sight<'a>,
+    ) -> Option<Option<&'a str>> {
+        if sight.previews.is_empty() {
+            return None;
+        }
+        let group = element.group_ids.last()?;
+        let given = sight.given.get_or_init(|| self.frames_peers_give());
+        let frame = given.get(group.as_str())?;
+        (!self.changes_frame(element)).then_some(*frame)
+    }
+
+    /// Whether `shown`, as a peer has it, is in another frame than it is in here.
+    fn changes_frame(&self, shown: &DrawElement) -> bool {
+        self.scene
+            .get(&shown.id)
+            .is_some_and(|here| here.frame_id != shown.frame_id)
+    }
+
+    /// The frame that what peers drag is about to give each group, by outermost group.
+    ///
+    /// Worked out here and not sent: a member nobody drags is not the dragger's to preview, for a
+    /// preview holds what it shows and is painted in place of its holder's own.
+    ///
+    /// ponytail: read off a member whose frame changes. Of a group that is in two frames already,
+    /// one dragged about inside its own says nothing here of the rest until it is let go of.
+    pub(super) fn frames_peers_give(&self) -> std::collections::HashMap<&str, Option<&str>> {
+        self.current_previews()
+            .filter(|shown| self.changes_frame(shown))
+            .filter_map(|shown| {
+                let group = shown.group_ids.last()?;
+                Some((group.as_str(), shown.frame_id.as_deref()))
+            })
+            .collect()
     }
 
     /// Whether `element`, which `frame` holds and does not reach, goes out of sight for being
