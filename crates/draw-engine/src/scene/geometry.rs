@@ -976,6 +976,30 @@ fn sweep_reach(element: &DrawElement, tolerance: f64) -> f64 {
     }
 }
 
+/// The outline of `element` as it is painted, in world space: a line's or an arrow's is the
+/// path it is drawn along ([`drawn_path`]), turned with it, and anything else's is its
+/// [`element_outline`]. A curve leaves the straight runs between its points by as much as a
+/// person bowed it, and one of the two can be out of a frame with the other in sight.
+fn painted_outline(element: &DrawElement) -> Vec<Point> {
+    let drawn = matches!(element.kind, DrawElementType::Line | DrawElementType::Arrow)
+        && element.points.as_ref().is_some_and(|p| p.len() > 1);
+    if !drawn {
+        return element_outline(element);
+    }
+    let centre = rotation_center(element);
+    let (sin, cos) = element.angle.sin_cos();
+    drawn_path(element)
+        .into_iter()
+        .map(|[x, y]| {
+            let (dx, dy) = (x - centre.x, y - centre.y);
+            Point {
+                x: centre.x + dx * cos - dy * sin,
+                y: centre.y + dx * sin + dy * cos,
+            }
+        })
+        .collect()
+}
+
 /// Whether the swept segment `a -> b` touches what `clip` leaves in sight of `element`. Of
 /// what [`segment_hits_element`] says is touched, what is touched where it can be seen.
 ///
@@ -983,9 +1007,7 @@ fn sweep_reach(element: &DrawElement, tolerance: f64) -> f64 {
 /// is in sight. An open stroke or a hollow shape is the part of its **line** that is: closed
 /// into an area at the edge of the clip, it would be touched where nothing is drawn.
 ///
-/// ponytail: a path is its points, as the hit test has it, so where a curve bulges past them
-/// at the edge of the clip the sweep can be a little early or late, and half its stroke early
-/// at the edge itself.
+/// ponytail: half its stroke early at the edge itself.
 pub(crate) fn segment_hits_clipped(
     element: &DrawElement,
     a: Point,
@@ -994,7 +1016,7 @@ pub(crate) fn segment_hits_clipped(
     clip: &WorldBounds,
 ) -> bool {
     let reach = sweep_reach(element, tolerance);
-    let outline = element_outline(element);
+    let outline = painted_outline(element);
     let paints_inside = if is_point_based(element) {
         encloses_its_interior(element)
     } else {

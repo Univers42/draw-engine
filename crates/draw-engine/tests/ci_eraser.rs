@@ -734,3 +734,74 @@ fn a_sweep_past_the_edge_takes_an_embed_whose_page_is_seen_there() {
     assert_eq!(engine.marked_for_erasure(), ["page"]);
     engine.end_pointer();
 }
+
+/// A stroke through `points` in the world, `width` wide, its corners sharp or `round`.
+fn stroke_through(points: &[[f64; 2]], width: f64, round: bool) -> DrawElement {
+    let [x, y] = points[0];
+    let mut stroke = connector(x, y, x + 1.0, y + 1.0, DrawElementType::Line);
+    stroke.points = Some(points.iter().map(|p| [p[0] - x, p[1] - y]).collect());
+    let b = element_bounds(&stroke);
+    (stroke.width, stroke.height) = (b.max_x - b.min_x, b.max_y - b.min_y);
+    stroke.stroke_width = width;
+    if !round {
+        stroke.roundness = None;
+    }
+    stroke.id = "stroke".into();
+    stroke
+}
+
+/// Whether a dab at `at` marks anything of the scene of [`cut_by_a_frame`] holding `child`.
+fn dab_marks(child: &DrawElement, at: (f64, f64)) -> bool {
+    let mut engine = cut_by_a_frame(vec![child.clone()]);
+    engine.begin_pointer(at.0, at.1, false, false);
+    !engine.marked_for_erasure().is_empty()
+}
+
+/// A rounded line is seen along its curve and not along the straight runs between its points.
+/// Here the run from (100, -2) to (300, -2) is hidden and the curve over it bows down into
+/// sight, to (203, 10); turned with its line, it is where it is turned to.
+#[test]
+fn a_curve_that_bows_into_sight_is_in_reach_where_it_is_seen() {
+    let bowed = stroke_through(
+        &[
+            [0.0, -100.0],
+            [100.0, -2.0],
+            [300.0, -2.0],
+            [350.0, -100.0],
+            [350.0, 100.0],
+        ],
+        2.0,
+        true,
+    );
+    assert!(dab_marks(&bowed, (350.0, 50.0)), "the run in sight");
+    assert!(dab_marks(&bowed, (203.125, 10.25)), "on the bow");
+
+    // The same picture, kept as its points turned a quarter back and an angle of a quarter.
+    let centre = element_bounds(&bowed);
+    let (cx, cy) = (
+        (centre.min_x + centre.max_x) / 2.0,
+        (centre.min_y + centre.max_y) / 2.0,
+    );
+    let back: Vec<[f64; 2]> = selection::linear::world_points(&bowed)
+        .iter()
+        .map(|p| [cx + (p.y - cy), cy - (p.x - cx)])
+        .collect();
+    let mut turned = stroke_through(&back, 2.0, true);
+    turned.angle = std::f64::consts::FRAC_PI_2;
+    assert!(dab_marks(&turned, (203.125, 10.25)), "on the bow, turned");
+
+    // The other way: the runs are in sight and nothing is drawn along them. The curve over
+    // them bows up out of the frame, and its far end is what has the frame cut it off.
+    let away = stroke_through(
+        &[
+            [0.0, 100.0],
+            [100.0, 2.0],
+            [300.0, 2.0],
+            [350.0, 100.0],
+            [450.0, 100.0],
+        ],
+        2.0,
+        true,
+    );
+    assert!(!dab_marks(&away, (200.0, -4.0)), "on the hidden bow");
+}
