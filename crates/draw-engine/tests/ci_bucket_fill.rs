@@ -1965,3 +1965,31 @@ fn a_fill_style_that_was_actually_chosen_is_honoured() {
         .unwrap();
     assert_eq!(shape.fill_style, FillStyle::CrossHatch);
 }
+
+/// The paint of a shape its frame cuts is in that frame, as the shape is
+/// (`App.bucketFill.ts@1118751f:225-231`). The frame's edge is a wall, so paint poured in sight
+/// stops there by itself; but it joins its owner's group, and judged again by that group's box
+/// it was in no frame, and took the whole group out with it.
+#[test]
+fn the_paint_of_a_shape_cut_by_its_frame_is_in_it_too() {
+    let mut frame = frame_at_origin(400.0);
+    frame.id = "scene".into();
+    let mut owner = grouped(stroked_box(300.0, 100.0, 200.0, 120.0), "g");
+    owner.id = "owner".into();
+    let divider = grouped(poly(&[(340.0, 100.0), (340.0, 220.0)]), "g");
+    let mut board = vec![frame, owner, divider];
+    for child in &mut board[1..] {
+        child.frame_id = Some("scene".into());
+    }
+    let mut engine = engine_with_scene(board);
+    engine.set_tool(DrawTool::BucketFill);
+    engine.begin_pointer(370.0, 160.0, false, false);
+    engine.end_pointer();
+
+    let paint = painted(&engine);
+    assert_eq!(paint.group_ids, ["g"], "setup: it is of the group");
+    assert_eq!(paint.frame_id.as_deref(), Some("scene"));
+    let scene = engine.get_scene();
+    let owner = scene.iter().find(|el| el.id == "owner").expect("there");
+    assert_eq!(owner.frame_id.as_deref(), Some("scene"));
+}

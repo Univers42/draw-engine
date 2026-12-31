@@ -72,7 +72,9 @@ impl DrawEngine {
         // fill in it — the paint appeared on the canvas, the autosaver was handed a scene
         // that did not contain it, and the fill was gone on the next load. It also left
         // the history top one state behind, so an undo went back too far.
-        self.push_history();
+        //
+        // The frame it was given stands (`inherit_belonging`), and so does its place.
+        self.push_history_keeping_frames(std::slice::from_ref(&id));
         // A gap she could see was closed to make this region, so she is told: the bucket
         // guessed. Only here, where new paint is laid. Recolouring paint that is already
         // there closes nothing new, and that gap was said when the paint was laid.

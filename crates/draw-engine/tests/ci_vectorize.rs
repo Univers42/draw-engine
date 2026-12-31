@@ -822,3 +822,27 @@ fn a_picture_too_large_or_not_an_svg_is_refused() {
     );
     assert_eq!(live(&engine).len(), 1);
 }
+
+/// A trace takes its picture's place, and its frame, whether or not the frame cuts it: judged
+/// again by where it lay, the trace of a picture across the edge was in no frame, whole.
+#[test]
+fn a_trace_of_a_picture_cut_by_its_frame_is_in_it() {
+    let mut frame = frame_at_origin(400.0);
+    frame.id = "scene".into();
+    let mut image = picture_at(300.0, 100.0, 200.0, 100.0);
+    image.frame_id = Some("scene".into());
+    let image_id = image.id.clone();
+    let mut engine = engine_with_scene(vec![image.clone(), frame.clone()]);
+    let ids = engine
+        .vectorize_to_shapes(&image_id, &trace(), options(false))
+        .unwrap();
+    for id in &ids {
+        assert_eq!(element(&engine, id).frame_id.as_deref(), Some("scene"));
+    }
+
+    let mut engine = engine_with_scene(vec![image, frame]);
+    let id = engine
+        .vectorize_to_picture(&image_id, SVG, options(false))
+        .unwrap();
+    assert_eq!(element(&engine, &id).frame_id.as_deref(), Some("scene"));
+}

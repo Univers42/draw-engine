@@ -748,7 +748,9 @@ impl DrawEngine {
         for id in ids {
             self.made_from(id, super::pieces::MadeFrom::With(image_id.to_owned()));
         }
-        self.push_history();
+        // In the picture's frame, and in its place, which `place_above` has given it: not
+        // judged where it lies, which is across the frame's edge if the picture was.
+        self.push_history_keeping_frames(ids);
         self.request_draw();
     }
 }
