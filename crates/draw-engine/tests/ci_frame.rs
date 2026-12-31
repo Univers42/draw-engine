@@ -987,6 +987,29 @@ fn a_frame_shrunk_clear_of_a_child_lets_it_go() {
     assert_eq!(child_frame_of(&engine, "child"), None);
 }
 
+/// A shape is round a frame by its box, a line as well as a filled one (`isElementContainingFrame`,
+/// `frame.ts@1118751f:106-116`, read by `getElementsInResizingFrame` at `:293-297` and by
+/// `shouldApplyFrameClip` at `:926-936`). So a line whose box holds the shrunk frame stays its
+/// child and is cut off whole, as in the oracle, and is there again when the frame is made
+/// larger. Let go, it would be left behind on the board by a frame that grows back over it.
+#[test]
+fn a_line_whose_box_is_round_the_shrunk_frame_stays_in_it() {
+    let mut frame = frame_at(0.0, 0.0, 200.0, 200.0);
+    frame.id = "scene".into();
+    let mut line = connector(0.0, 100.0, 100.0, 0.0, DrawElementType::Line);
+    line.id = "line".into();
+    line.frame_id = Some("scene".into());
+    let mut engine = engine_with_scene(vec![line, frame]);
+    engine.select(vec!["scene".into()]);
+    resize_by(&mut engine, "scene", HandleKind::Se, (-180.0, -180.0));
+    assert_eq!(child_frame_of(&engine, "line").as_deref(), Some("scene"));
+    assert!(is_cut_by(&engine, "line", "scene"));
+
+    resize_by(&mut engine, "scene", HandleKind::Se, (180.0, 180.0));
+    assert_eq!(child_frame_of(&engine, "line").as_deref(), Some("scene"));
+    assert!(!is_cut_by(&engine, "line", "scene"), "all in sight again");
+}
+
 /// A frame drawn, moved or resized settles itself and no other (`App.tsx@1118751f:11920-11933`,
 /// `:12096-12117`): judged the whole board over, every frame let go of what crossed its edge
 /// each time any other changed.
