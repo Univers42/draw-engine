@@ -10,7 +10,7 @@
 use crate::edit::clipboard::{expand_for_copy_among, materialize_elements};
 use crate::engine::DrawEngine;
 use crate::export::json::scene_to_compact_json;
-use crate::scene::geometry::scene_bounds;
+use crate::scene::geometry::scene_outline_bounds;
 use crate::scene::{DrawElement, DrawElementType, Scene};
 
 /// What the selection comes to as an item of the library.
@@ -27,13 +27,14 @@ const ITEM_GAP: f64 = 50.0;
 
 /// Items side by side: as many to a row as there are rows, or one more; each row as tall as
 /// its tallest and each column as wide as its widest, and an item in the middle of its cell.
+/// Measured as drawn, turned: by its unturned box an arm on end reaches into the next cell.
 /// `distributeLibraryItemsOnSquareGrid`, `packages/excalidraw/data/library.ts@1118751f:405-495`.
 fn on_a_grid(items: Vec<Vec<DrawElement>>) -> Vec<DrawElement> {
     if items.len() < 2 {
         return items.into_iter().flatten().collect();
     }
     let columns = (items.len() as f64).sqrt().ceil() as usize;
-    let boxes: Vec<_> = items.iter().map(scene_bounds).collect();
+    let boxes: Vec<_> = items.iter().map(scene_outline_bounds).collect();
     let mut widths = vec![0.0_f64; columns];
     let mut heights = vec![0.0_f64; items.len().div_ceil(columns)];
     for (index, bounds) in boxes.iter().enumerate() {

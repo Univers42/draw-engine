@@ -255,6 +255,41 @@ fn several_items_land_on_the_oracles_grid() {
     assert_eq!(live(&engine).len(), 0, "one step");
 }
 
+/// The oracle's grid measures what is drawn: `getCommonBoundingBox` folds the *turned*
+/// bounds (`packages/element/src/bounds.ts@1118751f:1005-1027, 1128-1144`). By the unturned
+/// boxes, these bars lie over one another.
+#[test]
+fn turned_items_are_as_far_apart_as_any() {
+    let drawn = |el: &DrawElement| scene_outline_bounds([el]).expect("it is drawn");
+    // On end: 20 wide and 400 high. And one that lies down, 60 by 40.
+    let mut bar = box_at(0.0, 0.0, 400.0, 20.0);
+    bar.angle = std::f64::consts::FRAC_PI_2;
+    let on_end = an_item(&[bar]);
+    let small = an_item(&[box_at(900.0, 900.0, 60.0, 40.0)]);
+    let mut engine = engine_with_scene(vec![]);
+    // Two columns, 20 and 60 wide, and two rows of 400: 130 by 850.
+    assert!(engine.insert_items(&[&on_end, &small, &on_end], (65.0, 425.0)));
+    let mut all: Vec<_> = inserted(&engine).iter().map(drawn).collect();
+    all.sort_by(|one, other| {
+        (one.min_y, one.min_x)
+            .partial_cmp(&(other.min_y, other.min_x))
+            .unwrap()
+    });
+    let at: Vec<_> = all
+        .iter()
+        .map(|b| [b.min_x, b.min_y, b.max_x, b.max_y].map(f64::round))
+        .collect();
+    assert_eq!(
+        at,
+        [
+            [0.0, 0.0, 20.0, 400.0],
+            [70.0, 180.0, 130.0, 220.0],
+            [0.0, 450.0, 20.0, 850.0],
+        ],
+        "50 apart, each in the middle of its cell"
+    );
+}
+
 #[test]
 fn an_item_there_twice_is_two_of_it() {
     let item = an_item(&puppet()[..3]);
