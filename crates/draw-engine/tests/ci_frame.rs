@@ -2326,3 +2326,35 @@ fn a_part_dragged_as_escape_leaves_its_group_is_judged_alone() {
         assert!(!engine.paint_view().frame_clips.contains_key("rest"));
     }
 }
+
+/// A release nobody saw is judged where the pointer was last, of the board as it is then: the
+/// oracle asks for the frame at the release, of what is not deleted and not locked
+/// (`App.tsx@1118751f:7663-7671`, `:11988-11998`). The frame of the last move was written as it
+/// was, when a peer had deleted it, locked it or moved it away since.
+#[test]
+fn a_release_nobody_saw_is_judged_of_the_frames_there_are_by_then() {
+    type Peers = fn(&mut DrawElement);
+    let changes: [(&str, Peers); 4] = [
+        ("renamed", |frame| frame.name = Some("Two".into())),
+        ("deleted", |frame| frame.is_deleted = true),
+        ("locked", |frame| frame.locked = Some(true)),
+        ("moved away", |frame| frame.y += 1000.0),
+    ];
+    let mut joined = Vec::new();
+    for (what, change) in changes {
+        let loose = thing("loose", [600.0, 100.0, 80.0, 60.0], None);
+        let mut engine = engine_with_scene(vec![the_scene(), loose]);
+        drag_to(&mut engine, (640.0, 130.0), (390.0, 130.0));
+        engine.end_hover();
+        let mut theirs = the(&engine, "scene");
+        theirs.version += 1;
+        change(&mut theirs);
+        let patch = serde_json::json!({ "type": "osidraw", "elements": [theirs] });
+        assert!(engine.apply_remote_patch(&patch.to_string()));
+        engine.end_pointer();
+        if child_frame_of(&engine, "loose").is_some() {
+            joined.push(what);
+        }
+    }
+    assert_eq!(joined, ["renamed"]);
+}

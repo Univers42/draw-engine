@@ -29,6 +29,8 @@ pub(crate) struct Hand {
 /// crash or a peer mid-drag leaves nothing of it behind.
 #[derive(Clone, Debug)]
 pub(crate) struct Landing {
+    /// Where the pointer was, in the drawing.
+    at: Point,
     /// The frame under the pointer that would take what overlaps it: the one outlined.
     pub(super) target: Option<String>,
     /// The frame each thing dragged would be in, by id: `None` for none.
@@ -227,6 +229,7 @@ impl DrawEngine {
         }
         let leaves = part.filter(|_| judged.iter().any(|el| frames[&el.id] != el.frame_id));
         Landing {
+            at,
             target,
             frames,
             leaves,
@@ -277,8 +280,9 @@ impl DrawEngine {
     /// Writes where what was dragged is let go of, `last` being where the last move had it.
     /// `None`, a press that never moved, changes nothing.
     ///
-    /// Asked again where the pointer is now: a peer may have moved the frame since. A pointer
-    /// that has left the board was let go of where it was last seen.
+    /// Asked again where the pointer is now: a peer may have moved the frame since, or deleted or
+    /// locked it. A pointer that has left the board was let go of where it was last seen, and is
+    /// asked of the board as it is by then too (`App.tsx@1118751f:7663-7671`, `:11988-11998`).
     ///
     /// What joined a frame goes under it in the stack ([`Self::stack_under_frame`]); what was
     /// its already, or leaves, keeps its place (`frame.ts@1118751f:598-606`).
@@ -286,10 +290,10 @@ impl DrawEngine {
         let Some(last) = last else {
             return;
         };
-        let landing = match self.pointer_at {
-            Some(at) => self.landing_at(self.screen_to_world(at.x, at.y), hand),
-            None => last,
-        };
+        let at = self
+            .pointer_at
+            .map_or(last.at, |at| self.screen_to_world(at.x, at.y));
+        let landing = self.landing_at(at, hand);
         // Before the frames are written: which part leaves was told by the frames it was in.
         if let Some(editing) = &landing.leaves {
             self.leave_the_edited_group(landing.frames.keys().cloned().collect(), editing);
