@@ -18,7 +18,7 @@
 //! inside frames. It changes only which elements are captured, not how capture is
 //! decided.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::camera::{Point, WorldBounds};
 use crate::scene::element::{DrawElement, DrawElementType};
@@ -130,21 +130,136 @@ fn can_belong_to_frame(element: &DrawElement) -> bool {
     !element.is_deleted && !is_frame(element) && element.container_id.is_none()
 }
 
-/// The elements a frame captures: those lying wholly inside it, a group only whole.
+/// The outermost group of every element that has one, with its members.
+fn outermost_groups<'a>(
+    elements: impl Iterator<Item = &'a DrawElement>,
+) -> HashMap<&'a str, Vec<&'a DrawElement>> {
+    let mut groups: HashMap<&str, Vec<&DrawElement>> = HashMap::new();
+    for element in elements.filter(|el| !el.is_deleted) {
+        if let Some(outermost) = element.group_ids.last() {
+            groups.entry(outermost).or_default().push(element);
+        }
+    }
+    groups
+}
+
+/// The ids `frame` takes in when it is drawn or resized: what lies wholly inside it and is
+/// in no frame yet, a group only whole. Not what is its already, which is [`kept_by`]'s to say.
 ///
 /// Wholly inside, not merely overlapping. Excalidraw captures on containment because
 /// capture is silent — nothing asks first — and a rule that swept in everything a frame
 /// merely touched would take neighbouring diagrams with it the moment you drew one.
-pub fn elements_captured_by<'a, I>(elements: I, frame: &DrawElement) -> Vec<String>
+/// And inside with half its stroke round it, and an arrow with its label
+/// (`elementsOverlappingBBox`, `packages/element/src/bounds.ts@1118751f:1339-1414`).
+///
+/// Nothing locked by itself (`selection.ts@1118751f:33-34`), and nothing another frame holds
+/// (`getElementsCompletelyInFrame`, `frame.ts@1118751f:93-104`). A group comes in when every
+/// member that can be selected is caught so and the whole of it, locked members included, is
+/// inside: the rule of a frame being **resized** (`:351-373`). One being drawn leaves a
+/// locked member out there and splits the group (`:380-434`); here both take it whole.
+pub fn taken_in_by<'a, I>(elements: I, frame: &DrawElement) -> Vec<String>
 where
     I: Iterator<Item = &'a DrawElement> + Clone,
 {
-    let groups = group_boxes(elements.clone());
     let area = element_rotated_bounds(frame);
+    let frames: HashSet<&str> = elements
+        .clone()
+        .filter(|el| is_frame(el) && !el.is_deleted)
+        .map(|el| el.id.as_str())
+        .collect();
+    let labels: HashMap<&str, &DrawElement> = elements
+        .clone()
+        .filter(|el| !el.is_deleted)
+        .filter_map(|el| Some((el.container_id.as_deref()?, el)))
+        .collect();
+    let caught = |element: &DrawElement| {
+        let half = element.stroke_width / 2.0;
+        let own = element_rotated_bounds(element);
+        let inked = WorldBounds {
+            min_x: own.min_x - half,
+            min_y: own.min_y - half,
+            max_x: own.max_x + half,
+            max_y: own.max_y + half,
+        };
+        let label = labels
+            .get(element.id.as_str())
+            .filter(|_| element.kind == DrawElementType::Arrow)
+            .map(|label| element_rotated_bounds(label));
+        within(label.map_or(inked, |label| union(inked, label)), area)
+    };
+    let free = |element: &DrawElement| {
+        !element.locked()
+            && element
+                .frame_id
+                .as_deref()
+                .is_none_or(|id| id == frame.id || !frames.contains(id))
+    };
+    let whole: HashSet<&str> = outermost_groups(elements.clone())
+        .into_iter()
+        .filter(|(_, members)| {
+            members.iter().all(|el| {
+                !is_frame(el)
+                    && within(element_rotated_bounds(el), area)
+                    && (el.locked() || el.container_id.is_some() || caught(el))
+            }) && members
+                .iter()
+                .any(|el| el.container_id.is_none() && free(el))
+        })
+        .map(|(id, _)| id)
+        .collect();
     elements
-        .filter(|element| can_belong_to_frame(element) && element.id != frame.id)
-        .filter(|element| judged_box(element, &groups).is_some_and(|b| within(b, area)))
-        .map(|element| element.id.clone())
+        .filter(|el| can_belong_to_frame(el) && el.frame_id.as_deref() != Some(&frame.id))
+        .filter(|el| match el.group_ids.last() {
+            Some(outermost) => whole.contains(outermost.as_str()),
+            None => free(el) && caught(el),
+        })
+        .map(|el| el.id.clone())
+        .collect()
+}
+
+/// The children `frame` keeps when it is resized: each that is still inside it, across its
+/// edge or round it, which is what makes it cut off what sticks out of it
+/// (`getElementsInResizingFrame`, `packages/element/src/frame.ts@1118751f:283-377`).
+///
+/// A group is kept whole or let go whole: kept while one of its members here crosses the
+/// frame or is round it, or every member that can be selected is in it. One inside and one
+/// wholly out, with none across the edge, is a group let go: the oracle reads what is inside
+/// by its box selection, which gives a group back only when all of it is caught.
+///
+/// A locked child wholly inside is kept. The oracle's box selection skips it, and so lets it
+/// go; nobody meant that by making a frame larger.
+pub fn kept_by<'a, I>(elements: I, frame: &DrawElement) -> HashSet<String>
+where
+    I: Iterator<Item = &'a DrawElement> + Clone,
+{
+    let reaches_past = |element: &DrawElement| needs_frame_clip(element, frame);
+    let is_child = |element: &DrawElement| element.frame_id.as_deref() == Some(&frame.id);
+    let kept: HashSet<&str> = outermost_groups(elements.clone())
+        .into_iter()
+        .filter(|(_, members)| {
+            let shapes: Vec<_> = members
+                .iter()
+                .filter(|el| el.container_id.is_none())
+                .collect();
+            if shapes.iter().any(|el| is_frame(el)) {
+                return false;
+            }
+            let selectable = shapes.iter().any(|el| !el.locked());
+            shapes.iter().any(|el| is_child(el) && reaches_past(el))
+                || shapes
+                    .iter()
+                    .filter(|el| !(selectable && el.locked()))
+                    .all(|el| element_in_frame_bounds(el, frame))
+        })
+        .map(|(id, _)| id)
+        .collect();
+    elements
+        .filter(|el| can_belong_to_frame(el) && is_child(el))
+        .filter(|el| match el.group_ids.last() {
+            Some(outermost) => kept.contains(outermost.as_str()),
+            None => element_overlaps_frame(el, frame),
+        })
+        .map(|el| el.id.clone())
         .collect()
 }
 

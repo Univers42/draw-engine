@@ -193,7 +193,7 @@ impl DrawEngine {
             // the tool, and it is why capture is on containment rather than overlap:
             // a frame that swept in everything it merely touched would take the
             // neighbouring diagram with it.
-            self.refresh_frame_membership();
+            self.settle_frame(id);
             // And it is where she is now: a scene is made to be drawn in.
             self.now_drawing_in(Some(id.to_string()));
         }

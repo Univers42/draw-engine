@@ -659,3 +659,23 @@ fn says_how_a_thing_enters_and_how_its_scene_is_played() {
         .expect("its hold is still its own");
     assert_eq!((scene.step, scene.pen), (None, None));
 }
+
+/// A frame given its size by number settles what it holds as one resized by hand does
+/// (`Stats/Dimension.tsx@1118751f:200-216`): it keeps what it crosses, and takes in what it grew
+/// over. The second half is a guard: nothing else settles a frame here.
+#[test]
+fn a_frame_sized_by_number_keeps_a_child_it_crosses() {
+    let frame = named(frame_at_origin(400.0), "scene");
+    let mut child = named(filled(box_at(100.0, 50.0, 100.0, 60.0)), "child");
+    child.frame_id = Some("scene".into());
+    let loose = named(filled(box_at(450.0, 50.0, 60.0, 60.0)), "loose");
+    let mut engine = engine_with_scene(vec![child, loose, frame]);
+
+    engine.edit_elements(&edits(serde_json::json!([{ "id": "scene", "width": 150 }])));
+    assert_close(get(&engine, "scene").width, 150.0);
+    assert_eq!(get(&engine, "child").frame_id.as_deref(), Some("scene"));
+
+    engine.edit_elements(&edits(serde_json::json!([{ "id": "scene", "width": 600 }])));
+    assert_eq!(get(&engine, "child").frame_id.as_deref(), Some("scene"));
+    assert_eq!(get(&engine, "loose").frame_id.as_deref(), Some("scene"));
+}

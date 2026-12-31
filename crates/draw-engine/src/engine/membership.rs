@@ -4,21 +4,102 @@
 use crate::engine::DrawEngine;
 
 impl DrawEngine {
-    /// Re-derive which frame owns what this commit touched.
+    /// Settles which frame holds what this commit touched.
     ///
-    /// Derived rather than remembered, from where things are. What the commit changed —
-    /// and every member of a group it changed, since a group is judged by its whole box
-    /// — is judged again; a frame among them (moved, resized, drawn) judges the whole
-    /// board, since a frame that grew or went elsewhere can take in or let go of
-    /// anything. Nothing else is touched: re-judged by a click somewhere else, stale
-    /// membership anywhere on the board was rewritten, stamped and sent as part of an
-    /// edit that had nothing to do with it — and undone with it.
+    /// A frame that changed size settles what it holds itself ([`Self::settle_frame`]).
+    /// What else the commit changed — and every member of a group it changed, since a group
+    /// is judged by its whole box — is judged by where it is, but not the children of a
+    /// frame that changed: they went with it, and it judges none of them
+    /// (`App.tsx@1118751f:10915-10925`). Nothing else is touched: a frame drawn, moved or resized
+    /// used to have the whole board judged, and each time every other frame let go of what
+    /// crossed its edge.
     pub(crate) fn refresh_frame_membership(&mut self) {
         let touched = self.scene.pending_ids();
-        let everything = touched
+        let (resized, moved): (Vec<_>, Vec<_>) = touched
             .iter()
-            .any(|id| self.scene.get(id).is_some_and(crate::scene::is_frame));
-        self.judge_frame_membership(&touched, everything);
+            .filter_map(|id| self.scene.get(id))
+            .filter(|el| crate::scene::is_frame(el) && !el.is_deleted)
+            .filter_map(|el| {
+                let before = self.scene.committed(&el.id)??;
+                let sized = before.width != el.width || before.height != el.height;
+                Some((el.id.clone(), sized))
+            })
+            .partition(|(_, sized)| *sized);
+        for (frame, _) in &resized {
+            self.settle_frame(frame);
+        }
+        for (frame, _) in &moved {
+            self.let_go_of_who_stayed(frame);
+        }
+        let went = |frame: &str| resized.iter().chain(&moved).any(|(id, _)| id == frame);
+        self.judge_frame_membership(&touched, went);
+    }
+
+    /// What `frame` holds once it is drawn or has changed size: what it had and still
+    /// reaches ([`crate::scene::kept_by`]), and what it takes in
+    /// ([`crate::scene::taken_in_by`]), all of it in one run directly below it
+    /// (`replaceAllElementsInFrame`, `frame.ts@1118751f:684-694`, for a drag at
+    /// `App.tsx@1118751f:12096-12117`, a typed size at `Stats/Dimension.tsx@1118751f:200-216` and a new
+    /// frame at `App.tsx@1118751f:11920-11933`). The run is put back even when nothing joined, which
+    /// also mends a child left above its frame.
+    ///
+    /// A tracing picture is its scene's until it is taken away. Made larger than the scene to
+    /// trace one part of it, or put aside, it is still what is traced there.
+    pub(super) fn settle_frame(&mut self, frame: &str) {
+        let Some(area) = self.scene.get(frame) else {
+            return;
+        };
+        let kept = crate::scene::kept_by(self.scene.iter_ordered(), area);
+        let taken = crate::scene::taken_in_by(self.scene.iter_ordered(), area);
+        let let_go: Vec<String> = self
+            .scene
+            .iter_ordered()
+            .filter(|el| !el.is_deleted && el.frame_id.as_deref() == Some(frame))
+            .filter(|el| !kept.contains(&el.id) && !el.is_underlay())
+            .map(|el| el.id.clone())
+            .collect();
+        for id in let_go {
+            self.scene.update(&id, |element| element.frame_id = None);
+        }
+        for id in &taken {
+            self.scene
+                .update(id, |element| element.frame_id = Some(frame.to_string()));
+        }
+        let joined = taken.into_iter().collect();
+        self.stack_under_frame(frame, &joined, &[frame.to_string()].into());
+    }
+
+    /// A child of `frame` that stayed where it was while the frame moved — someone else holds
+    /// it ([`Self::moving_selection`]) — is let go once the frame has gone clear of it, a group
+    /// once it is clear of all of it. Left a member of a frame that is elsewhere, it would
+    /// jump with that frame's next move. Ours: the oracle has no holds.
+    fn let_go_of_who_stayed(&mut self, frame: &str) {
+        let Some(area) = self.scene.get(frame) else {
+            return;
+        };
+        let pending = self.scene.pending_ids();
+        let children: Vec<&crate::scene::DrawElement> = self
+            .scene
+            .iter_ordered()
+            .filter(|el| !el.is_deleted && el.frame_id.as_deref() == Some(frame))
+            .collect();
+        let reached = |el: &crate::scene::DrawElement| {
+            crate::scene::element_overlaps_frame(el, area)
+                || el.group_ids.last().is_some_and(|group| {
+                    children.iter().any(|other| {
+                        other.group_ids.last() == Some(group)
+                            && crate::scene::element_overlaps_frame(other, area)
+                    })
+                })
+        };
+        let left: Vec<String> = children
+            .iter()
+            .filter(|el| !pending.contains(&el.id) && !el.is_underlay() && !reached(el))
+            .map(|el| el.id.clone())
+            .collect();
+        for id in left {
+            self.scene.update(&id, |element| element.frame_id = None);
+        }
     }
 
     /// What the commit in progress created is judged where it lands — drawn, typed,
@@ -29,10 +110,10 @@ impl DrawEngine {
     /// out of it — and was left behind when the frame moved — and a pasted copy kept the
     /// frame of an original it lay far from.
     ///
-    /// A frame among them takes in only what was created with it: a pasted or duplicated
-    /// frame adopts nothing it lands on, where a frame *drawn* over work does
-    /// (`pointer_end.rs` › `end_draft`). Judged as a moved frame is, the whole board over, a frame
-    /// duplicated a few units over its original took the original's children.
+    /// A frame among them brings what was created with it, wherever that lies
+    /// (`bindElementsToFramesAfterDuplication`, `frame.ts@1118751f:50-73`), in the run its copy
+    /// was placed in, and adopts nothing it lands on, where a frame *drawn* over work does
+    /// ([`Self::settle_frame`]).
     ///
     /// Except `given`, whose creator set the frame the oracle gives it
     /// ([`Self::push_history_keeping_frames`]).
@@ -43,19 +124,18 @@ impl DrawEngine {
             .into_iter()
             .filter(|id| self.scene.created_since_commit(id) && !given.contains(id))
             .collect();
-        if !created.is_empty() {
-            self.judge_frame_membership(&created, false);
-        }
+        let came_with = |frame: &str| created.contains(frame);
+        self.judge_frame_membership(&created, came_with);
     }
 
-    /// Settles membership for `touched` and the members of their groups — or for every
-    /// element, when `everything`.
+    /// Settles membership for `touched` and the members of their groups, by where they are —
+    /// but for the children of a frame that `carried` them here.
     fn judge_frame_membership(
         &mut self,
         touched: &std::collections::HashSet<String>,
-        everything: bool,
+        carried: impl Fn(&str) -> bool,
     ) {
-        if !self.scene.iter_ordered().any(crate::scene::is_frame) {
+        if touched.is_empty() || !self.scene.iter_ordered().any(crate::scene::is_frame) {
             return;
         }
         let groups: std::collections::HashSet<&String> = touched
@@ -82,10 +162,12 @@ impl DrawEngine {
             {
                 continue;
             }
-            if !everything
-                && !touched.contains(&element.id)
+            if !touched.contains(&element.id)
                 && !element.group_ids.iter().any(|id| groups.contains(id))
             {
+                continue;
+            }
+            if element.frame_id.as_deref().is_some_and(&carried) {
                 continue;
             }
             let owner = owners.of(element);
@@ -107,25 +189,6 @@ impl DrawEngine {
             }
             self.scene
                 .update(&id, |element| element.frame_id = frame_id);
-        }
-        // A frame resized puts its children back in one run below it even when none joined:
-        // the oracle takes them all out and adds them back on every resize
-        // (`App.tsx@1118751f:12097-12117`), which also mends a child left above its frame.
-        // Not a frame moved: a drag adds only what it carried (`:12040-12059`).
-        let resized: Vec<String> = touched
-            .iter()
-            .filter_map(|id| self.scene.get(id))
-            .filter(|el| crate::scene::is_frame(el))
-            .filter(|el| {
-                matches!(self.scene.committed(&el.id), Some(Some(before))
-                    if before.width != el.width || before.height != el.height)
-            })
-            .map(|el| el.id.clone())
-            .collect();
-        for frame in resized {
-            if !joined.iter().any(|(f, _)| *f == frame) {
-                joined.push((frame, std::collections::HashSet::new()));
-            }
         }
         for (frame, ids) in joined {
             self.stack_under_frame(&frame, &ids, touched);

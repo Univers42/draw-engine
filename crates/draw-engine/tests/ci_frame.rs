@@ -1,9 +1,9 @@
 //! Frames.
 //!
-//! A frame is an area, not a set. Almost every test here is really asking the same
-//! question — does membership follow from where things are? — because that is the one
-//! property that separates a frame from a group, and the one that breaks quietly if the
-//! engine ever starts remembering membership instead of deriving it.
+//! A frame is an area, not a set: what it takes in is judged by where things are, when it is
+//! drawn or resized and when a thing is dragged, and by nothing else. What it holds is
+//! remembered in between, so a thing that sticks out of it stays its child and is cut off at
+//! its edge, and no other frame's gesture takes it away.
 
 mod common;
 use common::*;
@@ -56,6 +56,8 @@ fn a_frame_takes_what_lies_wholly_inside_it() {
 
     assert!(element_in_frame_bounds(&inside, &frame));
     assert!(!element_in_frame_bounds(&outside, &frame));
+    let taken = taken_in_by([&inside, &outside].into_iter(), &frame);
+    assert_eq!(taken, vec![inside.id.clone()]);
 }
 
 #[test]
@@ -69,6 +71,7 @@ fn an_element_hanging_over_the_edge_is_not_captured() {
     assert!(!element_in_frame_bounds(&straddling, &frame));
     assert!(element_intersects_frame(&straddling, &frame));
     assert!(element_overlaps_frame(&straddling, &frame));
+    assert!(taken_in_by([&straddling].into_iter(), &frame).is_empty());
 }
 
 #[test]
@@ -123,7 +126,7 @@ fn a_frame_never_holds_another_frame() {
     let inner = frame_at(100.0, 100.0, 200.0, 150.0);
     let shape = box_at(120.0, 120.0, 40.0, 40.0);
 
-    let captured = elements_captured_by([&inner, &shape].into_iter(), &outer);
+    let captured = taken_in_by([&inner, &shape].into_iter(), &outer);
     assert_eq!(captured, vec![shape.id.clone()]);
 }
 
@@ -135,7 +138,7 @@ fn a_bound_label_is_not_captured_on_its_own() {
     let mut label = text_at(50.0, 50.0, 60.0, 20.0);
     label.container_id = Some("some-shape".to_string());
 
-    assert!(elements_captured_by([&label].into_iter(), &frame).is_empty());
+    assert!(taken_in_by([&label].into_iter(), &frame).is_empty());
 }
 
 // -------------------------------------------------------------------- the tool
@@ -661,8 +664,7 @@ fn resize_by(engine: &mut DrawEngine, id: &str, kind: HandleKind, by: (f64, f64)
 }
 
 /// A frame's corner reaches as far as a shape's, so a resized frame changes what is inside
-/// it — the property the frame section calls "membership", and the one that cannot be
-/// stored: it is re-derived from where things are.
+/// it: it takes in what it grew over, and keeps what it still reaches.
 ///
 /// The oracle re-derives it through `getElementsInResizingFrame`
 /// (`frame.ts@1118751f:283-378`), and the rule for a child that is not a group is on
@@ -702,15 +704,19 @@ fn resizing_a_frame_takes_in_what_the_grown_bounds_now_hold() {
     );
 }
 
-/// The other direction, and the one that has teeth: shrinking a frame must let go of what
-/// no longer fits, or a frame that was made small would keep a claim on the whole
-/// neighbourhood — invisible, because the claim is not drawn, and permanent, because
-/// moving the shape back inside would find it already home.
+/// The other direction: a frame shrunk so that it crosses its child keeps it, and cuts it off
+/// at the new edge. `getElementsInResizingFrame` lets go only of a child that is not inside
+/// the frame, does not cross it and is not round it (`frame.ts@1118751f:307-316`).
+///
+/// This pinned the opposite, `resizing_a_frame_lets_go_of_what_no_longer_fits`, under a comment
+/// that called the child wholly outside: it spans 60..140 by 60..120, and the frame the corner
+/// is brought to reaches 120 by 100. One that is wholly outside is let go
+/// (`a_frame_shrunk_clear_of_a_child_lets_it_go`).
 #[test]
-fn resizing_a_frame_lets_go_of_what_no_longer_fits() {
+fn resizing_a_frame_keeps_what_its_new_edge_crosses() {
     let child = filled(box_at(60.0, 60.0, 80.0, 60.0));
     let child_id = child.id.clone();
-    let mut engine = engine_with_scene(vec![child]);
+    let mut engine = engine_with_scene(vec![child.clone()]);
     let frame_id = draw_frame(&mut engine, 20.0, 20.0, 400.0, 300.0);
     assert_eq!(
         child_frame_of(&engine, &child_id).as_deref(),
@@ -720,9 +726,6 @@ fn resizing_a_frame_lets_go_of_what_no_longer_fits() {
 
     engine.set_tool(DrawTool::Select);
     engine.select(vec![frame_id.clone()]);
-    // The frame spans 20..400 × 20..300 and the child 60..140 × 60..120. The corner
-    // handle sits 8px outside, at (408, 308); bringing it to (128, 108) leaves a frame of
-    // 20..128 × 20..108, so the child is wholly outside rather than straddling.
     resize_by(&mut engine, &frame_id, HandleKind::Se, (-280.0, -200.0));
 
     let frame = engine
@@ -731,19 +734,14 @@ fn resizing_a_frame_lets_go_of_what_no_longer_fits() {
         .find(|el| el.id == frame_id)
         .expect("the frame is in the scene");
     assert!(
-        !element_in_frame_bounds(&filled(box_at(60.0, 60.0, 80.0, 60.0)), &frame),
-        "setup: the child should now be outside the shrunken frame, whose box is \
-         ({}, {}) {}×{}",
+        element_intersects_frame(&child, &frame),
+        "setup: the child should cross the shrunken frame, whose box is ({}, {}) {}×{}",
         frame.x,
         frame.y,
         frame.width,
         frame.height
     );
-    assert_eq!(
-        child_frame_of(&engine, &child_id),
-        None,
-        "a frame that shrank away from a shape should have let it go"
-    );
+    assert_eq!(child_frame_of(&engine, &child_id), Some(frame_id));
 }
 
 /// A frame's handles are its sides and corners, which is what makes "Resize frame" work at
@@ -919,4 +917,215 @@ fn part_of_a_group_wrapped_leaves_the_group() {
     assert_eq!(child_frame_of(&engine, "a"), Some(made.clone()));
     assert_eq!(child_frame_of(&engine, "b"), Some(made));
     assert_eq!(child_frame_of(&engine, "c"), None);
+}
+
+// ------------------------------------------- what a frame keeps, takes in and leaves alone
+
+/// The scene of these tests: a frame 20..400 across and 20..300 down.
+fn the_scene() -> DrawElement {
+    let mut frame = frame_at(20.0, 20.0, 380.0, 280.0);
+    frame.id = "scene".into();
+    frame
+}
+
+/// A filled box, `id`, in `frame` or in none.
+fn thing(id: &str, at: [f64; 4], frame: Option<&str>) -> DrawElement {
+    let mut element = filled(box_at(at[0], at[1], at[2], at[3]));
+    element.id = id.into();
+    element.frame_id = frame.map(Into::into);
+    element
+}
+
+/// A box of the scene's that lies across its right edge.
+fn straddler() -> DrawElement {
+    thing("straddler", [350.0, 100.0, 100.0, 60.0], Some("scene"))
+}
+
+/// Drags the frame `id` by its left edge, held at `(x, y)`.
+fn move_frame(engine: &mut DrawEngine, id: &str, from: (f64, f64), by: (f64, f64)) {
+    engine.set_tool(DrawTool::Select);
+    engine.select(vec![id.into()]);
+    engine.begin_pointer(from.0, from.1, false, false);
+    engine.move_pointer(from.0 + by.0, from.1 + by.1, false, false);
+    engine.end_pointer();
+}
+
+fn is_cut_by(engine: &DrawEngine, id: &str, frame: &str) -> bool {
+    let frame = engine
+        .get_scene()
+        .into_iter()
+        .find(|el| el.id == frame)
+        .expect("the frame is in the scene");
+    engine.paint_view().frame_clips.get(id) == Some(&frame_clip_bounds(&frame))
+}
+
+/// A child of a frame that shrinks stays its child while any of it is in sight
+/// (`getElementsInResizingFrame`, `frame.ts@1118751f:299-316`: only one that is neither inside,
+/// nor crossing, nor around the frame is let go), and is cut at the new edge.
+#[test]
+fn a_frame_shrunk_across_a_child_keeps_it_and_cuts_it() {
+    let child = thing("child", [60.0, 60.0, 80.0, 60.0], Some("scene"));
+    let mut engine = engine_with_scene(vec![child, the_scene()]);
+    engine.set_viewport(1200.0, 900.0, 1.0);
+    engine.select(vec!["scene".into()]);
+    resize_by(&mut engine, "scene", HandleKind::Se, (-280.0, 0.0));
+
+    assert_eq!(child_frame_of(&engine, "child").as_deref(), Some("scene"));
+    assert!(is_cut_by(&engine, "child", "scene"));
+    engine.undo();
+    assert!(!is_cut_by(&engine, "child", "scene"), "one step back");
+}
+
+/// Guard, green before frames kept what they cross: a child the shrunk frame no longer
+/// touches is let go (`frame.ts@1118751f:311-316`).
+#[test]
+fn a_frame_shrunk_clear_of_a_child_lets_it_go() {
+    let child = thing("child", [200.0, 60.0, 80.0, 60.0], Some("scene"));
+    let mut engine = engine_with_scene(vec![child, the_scene()]);
+    engine.select(vec!["scene".into()]);
+    resize_by(&mut engine, "scene", HandleKind::Se, (-280.0, 0.0));
+    assert_eq!(child_frame_of(&engine, "child"), None);
+}
+
+/// A frame drawn, moved or resized settles itself and no other (`App.tsx@1118751f:11920-11933`,
+/// `:12096-12117`): judged the whole board over, every frame let go of what crossed its edge
+/// each time any other changed.
+#[test]
+fn a_second_frame_drawn_leaves_the_first_ones_straddler_alone() {
+    let mut engine = engine_with_scene(vec![straddler(), the_scene()]);
+    let second = draw_frame(&mut engine, 600.0, 400.0, 800.0, 560.0);
+    assert_eq!(
+        child_frame_of(&engine, "straddler").as_deref(),
+        Some("scene"),
+        "drawn"
+    );
+    engine.select(vec![second.clone()]);
+    resize_by(&mut engine, &second, HandleKind::Se, (40.0, 40.0));
+    assert_eq!(
+        child_frame_of(&engine, "straddler").as_deref(),
+        Some("scene"),
+        "resized"
+    );
+    move_frame(&mut engine, &second, (600.0, 480.0), (20.0, 0.0));
+    assert_eq!(
+        child_frame_of(&engine, "straddler").as_deref(),
+        Some("scene"),
+        "moved"
+    );
+}
+
+/// What a frame takes in is in no frame (`getElementsCompletelyInFrame`,
+/// `frame.ts@1118751f:93-104`): the topmost frame round a thing used to win it.
+#[test]
+fn a_frame_drawn_or_grown_over_another_frames_child_leaves_it_there() {
+    let board = || {
+        let child = thing("child", [60.0, 60.0, 80.0, 60.0], Some("scene"));
+        let mut second = frame_at(500.0, 40.0, 100.0, 200.0);
+        second.id = "second".into();
+        engine_with_scene(vec![child, the_scene(), second])
+    };
+    let mut drawn = board();
+    draw_frame(&mut drawn, 5.0, 5.0, 450.0, 400.0);
+    assert_eq!(child_frame_of(&drawn, "child").as_deref(), Some("scene"));
+
+    let mut grown = board();
+    grown.select(vec!["second".into()]);
+    resize_by(&mut grown, "second", HandleKind::W, (-470.0, 0.0));
+    let second = grown.get_scene().into_iter().find(|el| el.id == "second");
+    assert!(
+        second.expect("there").x < 50.0,
+        "setup: it covers the child"
+    );
+    assert_eq!(child_frame_of(&grown, "child").as_deref(), Some("scene"));
+}
+
+/// Locked things are left out of what a frame selects by its box
+/// (`shouldIgnoreElementFromSelection`, `selection.ts@1118751f:33-34`).
+#[test]
+fn a_frame_does_not_take_a_locked_thing() {
+    let mut fixed = thing("fixed", [60.0, 60.0, 80.0, 60.0], None);
+    fixed.locked = Some(true);
+    let mut drawn = engine_with_scene(vec![fixed.clone()]);
+    draw_frame(&mut drawn, 20.0, 20.0, 400.0, 300.0);
+    assert_eq!(child_frame_of(&drawn, "fixed"), None, "drawn");
+
+    fixed.x = 450.0;
+    let mut grown = engine_with_scene(vec![fixed, the_scene()]);
+    grown.select(vec!["scene".into()]);
+    resize_by(&mut grown, "scene", HandleKind::Se, (300.0, 0.0));
+    assert_eq!(child_frame_of(&grown, "fixed"), None, "grown");
+}
+
+/// What a frame takes in is inside it with half its stroke round it
+/// (`elementsOverlappingBBox`, `bounds.ts@1118751f:1339-1348`): ink that would be cut the
+/// moment it was taken in is not wholly inside.
+#[test]
+fn a_frame_takes_in_what_fits_with_its_stroke() {
+    let mut touching = thing("touching", [21.0, 60.0, 80.0, 60.0], None);
+    touching.stroke_width = 4.0;
+    let mut clear = thing("clear", [22.0, 160.0, 80.0, 60.0], None);
+    clear.stroke_width = 4.0;
+    let mut engine = engine_with_scene(vec![touching, clear]);
+    let frame = draw_frame(&mut engine, 20.0, 20.0, 400.0, 300.0);
+    assert_eq!(child_frame_of(&engine, "touching"), None);
+    assert_eq!(child_frame_of(&engine, "clear"), Some(frame));
+}
+
+/// A frame moved carries its children and judges none of them: only what is dragged itself is
+/// (`dragElements.ts@1118751f:70-87`, `App.tsx@1118751f:10915-10925`).
+#[test]
+fn a_frame_moved_keeps_what_straddles_it() {
+    let mut engine = engine_with_scene(vec![straddler(), the_scene()]);
+    move_frame(&mut engine, "scene", (20.0, 200.0), (100.0, 50.0));
+    let child = engine
+        .get_scene()
+        .into_iter()
+        .find(|el| el.id == "straddler")
+        .expect("there");
+    assert_close(child.x, 450.0);
+    assert_close(child.y, 150.0);
+    assert_eq!(child.frame_id.as_deref(), Some("scene"));
+}
+
+/// Nor does it pick anything up: a drag adds what it carries to the frame under the pointer,
+/// and what lies under a frame set down is not carried (`App.tsx@1118751f:12040-12059`).
+#[test]
+fn a_frame_moved_over_a_shape_takes_nothing() {
+    let shape = thing("shape", [560.0, 80.0, 60.0, 60.0], None);
+    let mut engine = engine_with_scene(vec![shape, the_scene()]);
+    move_frame(&mut engine, "scene", (20.0, 200.0), (480.0, 0.0));
+    assert_eq!(child_frame_of(&engine, "shape"), None);
+}
+
+/// The children of a copied frame are the copy's, wherever they lie
+/// (`bindElementsToFramesAfterDuplication`, `frame.ts@1118751f:50-73`).
+#[test]
+fn a_duplicated_frame_keeps_a_child_that_sticks_out() {
+    let copied = |engine: &DrawEngine| {
+        let scene = engine.get_scene();
+        let copy_of = |id: &str, kind| {
+            scene
+                .iter()
+                .find(|el| el.id != id && el.kind == kind)
+                .cloned()
+                .expect("a copy")
+        };
+        let frame = copy_of("scene", DrawElementType::Frame);
+        let child = copy_of("straddler", DrawElementType::Rectangle);
+        assert_eq!(child.frame_id, Some(frame.id));
+        assert_eq!(
+            child_frame_of(engine, "straddler").as_deref(),
+            Some("scene")
+        );
+    };
+    let mut engine = engine_with_scene(vec![straddler(), the_scene()]);
+    engine.select(vec!["scene".into()]);
+    engine.duplicate_selection(500.0, 0.0);
+    copied(&engine);
+
+    let mut engine = engine_with_scene(vec![straddler(), the_scene()]);
+    engine.select(vec!["scene".into()]);
+    let json = engine.copy_selection();
+    assert!(engine.paste_json(json.as_deref(), Some((900.0, 600.0))));
+    copied(&engine);
 }

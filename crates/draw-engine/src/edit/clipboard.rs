@@ -322,6 +322,12 @@ fn materialize_with(
                     .unwrap_or_else(new_element_id);
                 element.x += offset_x;
                 element.y += offset_y;
+                // What a copied frame holds is its copy's, wherever it lies
+                // (`bindElementsToFramesAfterDuplication`, `frame.ts@1118751f:50-73`). A copy made
+                // without its frame keeps the original's id, for the commit to judge.
+                if let Some(frame) = element.frame_id.as_ref().and_then(|id| id_map.get(id)) {
+                    element.frame_id = Some(frame.clone());
+                }
                 // An end whose shape was not copied lets go, anchor and all.
                 for end in [End::Start, End::End] {
                     let copied = anchor(&element, end).and_then(|a| {

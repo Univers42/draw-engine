@@ -379,7 +379,7 @@ fn a_group_holding_a_frame_is_held_by_no_frame() {
     inner.group_ids = vec!["g".to_string()];
     shape.group_ids = vec!["g".to_string()];
 
-    assert!(elements_captured_by([&inner, &shape].into_iter(), &outer).is_empty());
+    assert!(taken_in_by([&inner, &shape].into_iter(), &outer).is_empty());
 }
 
 /// Grouping an element inside a frame with one outside takes the first out of the frame,
@@ -1133,4 +1133,125 @@ fn a_duplicated_frame_leaves_the_originals_children_alone() {
         frame_of(&engine, &child_id).as_deref(),
         Some(frame.as_str())
     );
+}
+
+// ---------------------------------------------------------------------------
+// What a frame keeps and takes in of a group
+// ---------------------------------------------------------------------------
+
+/// Two boxes of one group, in a frame 0..400 by 0..400 or in none.
+fn pair_in_a_frame(boxes: [[f64; 4]; 2], framed: bool) -> DrawEngine {
+    let mut frame = frame_at_origin(400.0);
+    frame.id = "scene".into();
+    let [one, two] = boxes.map(|[x, y, width, height]| filled(box_at(x, y, width, height)));
+    let member = |mut element: DrawElement, id: &str| {
+        element.id = id.into();
+        element.group_ids = vec!["pair".into()];
+        element.frame_id = framed.then(|| "scene".into());
+        element
+    };
+    engine_with_scene(vec![member(one, "one"), member(two, "two"), frame])
+}
+
+/// Drags the right side of the frame `id`, which is at `from`, to `to`.
+fn drag_right_side(engine: &mut DrawEngine, id: &str, from: f64, to: f64) {
+    engine.set_tool(DrawTool::Select);
+    engine.select(vec![id.into()]);
+    let layout = engine.paint_view().handle_layout;
+    let side = selection_handles(&element(engine, id), layout)
+        .into_iter()
+        .find(|handle| handle.kind == HandleKind::E)
+        .expect("a frame's right side");
+    drag(engine, (side.x, side.y), (side.x + to - from, side.y));
+    assert_close(element(engine, id).width, to);
+}
+
+/// A group is kept whole while one of it crosses the edge, whatever the others do
+/// (`groupsToKeep`, `frame.ts@1118751f:318-336`).
+#[test]
+fn a_shrunk_frame_keeps_a_group_that_crosses_it() {
+    let boxes = [[150.0, 50.0, 100.0, 50.0], [300.0, 50.0, 60.0, 50.0]];
+    let mut engine = pair_in_a_frame(boxes, true);
+    drag_right_side(&mut engine, "scene", 400.0, 200.0);
+    assert_eq!(frame_of(&engine, "one").as_deref(), Some("scene"));
+    assert_eq!(
+        frame_of(&engine, "two").as_deref(),
+        Some("scene"),
+        "wholly outside, and its group is not"
+    );
+}
+
+/// Guard, green before: with one inside, one wholly out and none crossing, the group is let
+/// go whole. The one inside is no reason to keep it, for the box selection it is read from
+/// gives back a group only when all of it is caught (`bounds.ts@1118751f:1521-1537`).
+#[test]
+fn a_shrunk_frame_lets_a_group_go_when_one_is_out_and_none_crosses() {
+    let boxes = [[50.0, 50.0, 100.0, 50.0], [300.0, 50.0, 60.0, 50.0]];
+    let mut engine = pair_in_a_frame(boxes, true);
+    drag_right_side(&mut engine, "scene", 400.0, 200.0);
+    assert_eq!(frame_of(&engine, "one"), None);
+    assert_eq!(frame_of(&engine, "two"), None);
+}
+
+/// Guard, green before: a group with a locked member and all of it inside comes in whole,
+/// the locked one too. The oracle's for a frame that is resized
+/// (`frame.ts@1118751f:351-373`); **ours** for one that is drawn, where the oracle leaves the
+/// locked member out and splits the group (`:380-434`).
+#[test]
+fn a_group_with_a_locked_member_is_taken_whole_by_a_drawn_and_by_a_resized_frame() {
+    let one = filled(box_at(50.0, 50.0, 100.0, 50.0));
+    let two = filled(box_at(200.0, 50.0, 60.0, 50.0));
+    let (one_id, two_id) = (one.id.clone(), two.id.clone());
+    let grouped = |mut element: DrawElement, locked: bool| {
+        element.group_ids = vec!["pair".into()];
+        element.locked = locked.then_some(true);
+        element
+    };
+    let board = vec![grouped(one, false), grouped(two, true)];
+
+    let mut drawn = engine_with_scene(board.clone());
+    let frame = draw_frame(&mut drawn, (-20.0, -20.0), (400.0, 300.0));
+    for id in [&one_id, &two_id] {
+        assert_eq!(frame_of(&drawn, id).as_deref(), Some(frame.as_str()));
+    }
+
+    let mut small = frame_at_origin(150.0);
+    small.id = "scene".into();
+    small.height = 400.0;
+    let mut grown = engine_with_scene([board, vec![small]].concat());
+    drag_right_side(&mut grown, "scene", 150.0, 400.0);
+    for id in [&one_id, &two_id] {
+        assert_eq!(frame_of(&grown, id).as_deref(), Some("scene"));
+    }
+}
+
+/// A child someone else holds stays where they have it when its frame moves. Left clear of
+/// the frame it is let go, or it would be a member of a frame that went elsewhere, and jump
+/// with the next move; still in it or across its edge it stays. Ours: the oracle has no holds.
+/// The first half is a guard, true before through the judge of the whole board.
+#[test]
+fn a_child_a_peer_holds_leaves_a_frame_that_went_away() {
+    let held = || {
+        let boxes = [[50.0, 50.0, 100.0, 50.0], [300.0, 50.0, 60.0, 50.0]];
+        let mut engine = pair_in_a_frame(boxes, true);
+        engine.set_peers(vec![Peer {
+            id: "ana".into(),
+            name: "Ana".into(),
+            color: "#e03131".into(),
+            holds: ["one".to_string(), "two".to_string()].into(),
+            preview: Vec::new(),
+        }]);
+        engine.select(vec!["scene".into()]);
+        engine
+    };
+    let mut away = held();
+    drag(&mut away, (0.0, 300.0), (600.0, 300.0));
+    assert_eq!(frame_of(&away, "one"), None);
+    assert_eq!(frame_of(&away, "two"), None);
+
+    // Clear of the first and across the second: one group, and some of it is in sight.
+    let mut near = held();
+    drag(&mut near, (0.0, 300.0), (330.0, 300.0));
+    assert_eq!(frame_of(&near, "one").as_deref(), Some("scene"));
+    assert_eq!(frame_of(&near, "two").as_deref(), Some("scene"));
 }

@@ -297,3 +297,23 @@ fn the_frame_before_is_ghosted_under_a_cel_shifted_to_where_the_cel_is() {
     engine.set_onion_skin(false);
     assert!(engine.paint_view().onion.is_empty());
 }
+
+/// The copy of what a cel holds is the next cel's, wherever it lies
+/// (`frame.ts@1118751f:50-73`): a thing that sticks out was left in no frame, and stayed in
+/// sight through the whole film.
+#[test]
+fn duplicate_as_next_keeps_a_thing_that_sticks_out() {
+    let mut engine = engine_with_scene(vec![
+        inside(box_at(340.0, 140.0, 100.0, 80.0), "a", "one"),
+        frame("one", 0.0),
+    ]);
+    engine.select(vec!["one".into()]);
+    let made = engine.add_next_frame(true).expect("a frame is selected");
+    let copy = engine
+        .get_scene()
+        .into_iter()
+        .find(|el| el.id != "a" && el.kind == DrawElementType::Rectangle)
+        .expect("a copy");
+    assert_eq!(copy.frame_id, Some(made));
+    assert_eq!(get(&engine, "a").frame_id.as_deref(), Some("one"));
+}
