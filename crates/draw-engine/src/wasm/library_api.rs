@@ -38,7 +38,8 @@ impl WasmEngine {
     }
 
     /// An item's picture: a PNG at most 480 px on its longest side, on light paper. The
-    /// promise of it; `null` while the pictures in it are still being decoded — a poll, as
+    /// promise of it, and of `null` where the browser gives no canvas or cannot encode it;
+    /// top-level `null` while the pictures in it are still being decoded — a poll, as
     /// `picturesReady` is — and `false` for an item that cannot be read. Nothing of this
     /// board is in it, and nothing of this board changes.
     ///
@@ -59,6 +60,9 @@ impl WasmEngine {
         scope.frame = fit_thumbnail(scope.frame);
         let picture = super::export::export_png(&board, &scope, &options);
         super::pictures::release_item();
-        picture.map_or(JsValue::FALSE, JsValue::from)
+        // `false` is said of the item, which is sound: it is the browser that had no canvas.
+        picture
+            .unwrap_or_else(|| js_sys::Promise::resolve(&JsValue::NULL))
+            .into()
     }
 }

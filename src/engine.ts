@@ -841,8 +841,9 @@ export class DrawEngine {
   /**
    * An item's picture, a small PNG on light paper whatever the theme. `null` is "not yet":
    * the pictures in it are being decoded, ask again on a later frame. `"unreadable"` is an
-   * item `insertItems` would refuse. Not to be asked while a scene is played: what it
-   * decodes and paints is time taken from the show.
+   * item `insertItems` would refuse; a browser that has no canvas to give, or cannot encode
+   * it, is a promise of `null`, and says nothing about the item. Not to be asked while a
+   * scene is played: what it decodes and paints is time taken from the show.
    */
   itemThumbnail(item: string): Promise<Blob | null> | null | "unreadable" {
     const pending = this.inner.itemThumbnail(item) as Promise<unknown> | null | false;
