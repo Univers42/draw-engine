@@ -1069,6 +1069,31 @@ fn a_pasted_copy_belongs_to_the_frame_it_lands_in() {
     assert_eq!(frame_of(&engine, &near).as_deref(), Some(frame.as_str()));
 }
 
+/// Taken out of a scene and pasted on a board that has no frame at all, it is in no scene:
+/// a frame that did not come along is let go of (`bindElementsToFramesAfterDuplication`,
+/// `packages/element/src/frame.ts@1118751f:50-73`). It used to keep the id of a frame of
+/// another drawing, because a board with no frame judged nothing.
+#[test]
+fn a_paste_on_a_board_with_no_frame_names_none() {
+    let child = filled(box_at(60.0, 60.0, 80.0, 80.0));
+    let child_id = child.id.clone();
+    let mut film = engine_with_scene(vec![child]);
+    let frame = draw_frame(&mut film, (20.0, 20.0), (300.0, 300.0));
+    assert_eq!(
+        frame_of(&film, &child_id).as_deref(),
+        Some(frame.as_str()),
+        "setup"
+    );
+    film.select(vec![child_id]);
+    let copied = film.copy_selection();
+
+    let mut bare = engine_with_scene(vec![box_at(900.0, 900.0, 10.0, 10.0)]);
+    assert!(bare.paste_json(copied.as_deref(), Some((100.0, 100.0))));
+
+    let pasted = last_drawn(&bare);
+    assert_eq!(frame_of(&bare, &pasted), None);
+}
+
 /// Copying a frame copies what is in it: the oracle's copy takes the selection with
 /// `includeElementsInFrames` (`actionClipboard.tsx@1118751f:29-33`,
 /// `selection.ts@1118751f:196-209`), so the pasted frame arrives with its children in it.
