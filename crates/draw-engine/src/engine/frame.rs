@@ -379,11 +379,36 @@ impl DrawEngine {
         painted
             .iter()
             .filter_map(|child| {
-                let frame = self.shown_frame(child.frame_id.as_deref()?, previews)?;
-                crate::scene::needs_frame_clip(child, frame)
-                    .then(|| (child.id.clone(), crate::scene::frame_clip_bounds(frame)))
+                let frame = self.frame_cutting(child, false, previews)?;
+                Some((child.id.clone(), crate::scene::frame_clip_bounds(frame)))
             })
             .collect()
+    }
+
+    /// The frame that cuts off what sticks out of it of `element`, or `None` when nothing is
+    /// cut: the one answer the painter, a press and the eraser share.
+    ///
+    /// A label is cut by its shape's frame, when its shape is: the oracle paints the two under
+    /// one clip (`renderer/staticScene.ts@1118751f:330-391`), and here a label carries no frame of
+    /// its own (`scene/frame.rs` › `can_belong_to_frame`). `moved` for a thing shown
+    /// somewhere other than where it rests, which is cut whatever its own box says
+    /// ([`Self::clip_what_the_show_moves`]).
+    pub(super) fn frame_cutting<'a>(
+        &'a self,
+        element: &DrawElement,
+        moved: bool,
+        previews: &Previews<'a>,
+    ) -> Option<&'a DrawElement> {
+        let shape = element.container_id.as_deref().and_then(|id| {
+            previews
+                .get(id)
+                .copied()
+                .or_else(|| self.scene.get(id))
+                .filter(|shape| !shape.is_deleted)
+        });
+        let owner = shape.unwrap_or(element);
+        let frame = self.shown_frame(owner.frame_id.as_deref()?, previews)?;
+        (moved || crate::scene::needs_frame_clip(owner, frame)).then_some(frame)
     }
 
     /// The frame `id` as it is on the screen: a peer's preview of it when there is one.
@@ -432,8 +457,7 @@ impl DrawEngine {
             let frame = self
                 .scene
                 .get(id)
-                .and_then(|element| element.frame_id.as_deref())
-                .and_then(|frame| self.shown_frame(frame, previews));
+                .and_then(|element| self.frame_cutting(element, true, previews));
             if let Some(frame) = frame {
                 clips.insert(id.clone(), crate::scene::frame_clip_bounds(frame));
             }

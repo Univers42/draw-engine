@@ -715,3 +715,23 @@ fn an_old_boards_ink_is_what_it_was() {
 const OLD_INK: &str = r##"<rect width="380" height="270" fill="#ffffff"/><g transform="translate(-30 -70)"><rect x="100" y="80" width="120" height="60" rx="0" stroke="#1971c2" stroke-width="4" fill="#ffec99" opacity="1"/>
 <line x1="40" y1="200" x2="240" y2="260" stroke="#e03131" stroke-width="2" stroke-linecap="round" fill="none" opacity="1"/>
 <polyline points="100,300 250,330 400,300" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" opacity="1"/></g></svg>"##;
+
+/// A pose that carries a thing past the edge of its scene is cut off there, as the show would
+/// be, and is hit where it is shown and nowhere else.
+#[test]
+fn what_a_pose_carries_past_the_edge_is_hit_only_inside_it() {
+    let mut thing = inside(filled(box_at(800.0, 200.0, 100.0, 80.0)), "thing");
+    thing.acts = Some(vec![Act {
+        dx: Some(150.0),
+        ..Act::new(0.0)
+    }]);
+    let mut engine = engine_with_scene(vec![scene_frame(), thing]);
+    engine.set_viewport(1600.0, 900.0, 1.0);
+    engine.select(vec!["thing".into()]);
+    engine.preview_act(Some(0), None);
+    assert!(engine.paint_view().frame_clips.contains_key("thing"));
+    let hit = |x: f64| engine.hit_test(x, 240.0, 4.0).map(|el| el.id);
+    assert_eq!(hit(820.0), None, "where it rests");
+    assert_eq!(hit(980.0).as_deref(), Some("thing"), "where it is shown");
+    assert_eq!(hit(1020.0), None, "cut off");
+}

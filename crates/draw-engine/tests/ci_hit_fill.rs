@@ -562,3 +562,38 @@ fn clicking_the_middle_of_a_note_selects_it() {
         "and 60px past its right edge is the canvas"
     );
 }
+
+/// Hitting a frame's element from outside the frame is not a hit
+/// (`getElementsAtPosition`, `App.tsx@1118751f:6738-6757`): nobody sees it there. What lies under
+/// it is hit in its place, and its label is cut off with it.
+///
+/// **Ours**: a child of no group wholly outside its frame is painted whole and is hit
+/// (`needs_frame_clip`). The oracle's could not be picked up by hand again.
+#[test]
+fn what_a_frame_cuts_off_is_not_hit() {
+    let mut frame = frame_at_origin(400.0);
+    frame.id = "scene".into();
+    let child = |id: &str, x: f64, y: f64| {
+        let mut element = filled(box_at(x, y, 200.0, 60.0));
+        element.id = id.into();
+        element.frame_id = Some("scene".into());
+        element
+    };
+    let mut under = filled(box_at(520.0, 90.0, 40.0, 80.0));
+    under.id = "under".into();
+    let mut across = child("across", 350.0, 100.0);
+    across.bound_text_id = Some("label".into());
+    let mut label = text_at(430.0, 120.0, 40.0, 20.0);
+    label.id = "label".into();
+    label.text = Some("sign".into());
+    label.container_id = Some("across".into());
+    let away = child("away", 500.0, 300.0);
+    let engine = engine_with_scene(vec![under, across, label, away, frame]);
+    let hit = |x: f64, y: f64| engine.hit_test(x, y, 4.0).map(|el| el.id);
+
+    assert_eq!(hit(380.0, 130.0).as_deref(), Some("across"), "in sight");
+    assert_eq!(hit(500.0, 130.0), None, "cut off");
+    assert_eq!(hit(450.0, 130.0), None, "and its label with it");
+    assert_eq!(hit(540.0, 130.0).as_deref(), Some("under"));
+    assert_eq!(hit(600.0, 330.0).as_deref(), Some("away"), "painted whole");
+}

@@ -1129,3 +1129,20 @@ fn a_duplicated_frame_keeps_a_child_that_sticks_out() {
     assert!(engine.paste_json(json.as_deref(), Some((900.0, 600.0))));
     copied(&engine);
 }
+
+/// A label is painted under the clip of the shape it is on: one clip for the two
+/// (`renderer/staticScene.ts@1118751f`, the paint loop). It carries no frame of its own here,
+/// and was painted whole past the edge that cut its shape.
+#[test]
+fn the_label_of_a_thing_cut_off_is_cut_with_it() {
+    let mut shape = straddler();
+    shape.bound_text_id = Some("label".into());
+    let mut label = text_at(370.0, 120.0, 60.0, 20.0);
+    label.id = "label".into();
+    label.text = Some("half seen".into());
+    label.container_id = Some("straddler".into());
+    let mut engine = engine_with_scene(vec![shape, label, the_scene()]);
+    engine.set_viewport(1200.0, 900.0, 1.0);
+    assert!(is_cut_by(&engine, "straddler", "scene"), "setup");
+    assert!(is_cut_by(&engine, "label", "scene"));
+}

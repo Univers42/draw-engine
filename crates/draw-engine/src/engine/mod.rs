@@ -1070,6 +1070,12 @@ impl DrawEngine {
     /// `App.tsx@1118751f:6713-6737`, `:6784-6829`), so a press or a right-click on a label
     /// picks up the shape — which a command then acts on whole, as a label on its own
     /// moves only with its shape.
+    ///
+    /// Nor is a thing hit where its frame cuts it off, which nobody sees (`:6738-6757`): the
+    /// press goes to what is under it. Asked by the painter's own answer
+    /// ([`Self::frame_cutting`]), so one painted whole is hit: a child of its frame that lies
+    /// wholly outside it, which the oracle's press never finds, could not be picked up by
+    /// hand again.
     pub(crate) fn element_at(
         &self,
         sx: f64,
@@ -1103,6 +1109,15 @@ impl DrawEngine {
             };
             crate::hit_test_element(element, x, y, reach)
         };
+        let in_sight = |element: &DrawElement| {
+            let moved = posed.contains_key(&element.id);
+            self.frame_cutting(element, moved, &self.previews())
+                .is_none_or(|frame| {
+                    let seen = crate::scene::frame_clip_bounds(frame);
+                    (seen.min_x..=seen.max_x).contains(&at.x)
+                        && (seen.min_y..=seen.max_y).contains(&at.y)
+                })
+        };
         self.scene.iter_ordered().rev().find(|element| {
             if !eligible(element)
                 || self.out_of_reach(element)
@@ -1111,12 +1126,13 @@ impl DrawEngine {
             {
                 return false;
             }
-            hits(element)
+            let hit = hits(element)
                 || element
                     .bound_text_id
                     .as_deref()
                     .and_then(|id| self.scene.get(id))
-                    .is_some_and(|label| !label.is_deleted && hits(label))
+                    .is_some_and(|label| !label.is_deleted && hits(label));
+            hit && in_sight(element)
         })
     }
 
