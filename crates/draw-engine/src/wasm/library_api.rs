@@ -1,10 +1,12 @@
-//! The library, for the host: a selection as an item, and an item on the board. The rules
-//! are `engine/library.rs`.
+//! The library, for the host: a selection as an item, an item on the board, and an item's
+//! picture. The rules are `engine/library.rs`; the picture is the gallery's
+//! (`export/thumbnail.rs`), of a board that holds the item alone.
 
 use wasm_bindgen::prelude::*;
 
-use super::WasmEngine;
-use crate::engine::SelectionItem;
+use super::{measure_font_line, WasmEngine};
+use crate::engine::{DrawEngine, SelectionItem};
+use crate::export::{fit_thumbnail, thumbnail_options};
 
 #[wasm_bindgen(js_class = DrawEngine)]
 impl WasmEngine {
@@ -27,5 +29,29 @@ impl WasmEngine {
     #[wasm_bindgen(js_name = insertItem)]
     pub fn insert_item(&self, json: &str, x: f64, y: f64) -> bool {
         self.with_now_answering(|engine| engine.insert_item(json, (x, y)))
+    }
+
+    /// An item's picture: a PNG at most 480 px on its longest side, on light paper. The
+    /// promise of it; `null` while the pictures in it are still being decoded — a poll, as
+    /// `picturesReady` is — and `false` for an item that cannot be read. Nothing of this
+    /// board is in it, and nothing of this board changes.
+    ///
+    /// Which pictures are kept decoded is one list for the page (`pictures.rs`), so this is
+    /// not to be asked while a scene is played.
+    #[wasm_bindgen(js_name = itemThumbnail)]
+    pub fn item_thumbnail(&self, json: &str) -> JsValue {
+        let Some(mut board) = DrawEngine::item_board(json) else {
+            return JsValue::FALSE;
+        };
+        board.set_measure_line(measure_font_line);
+        if !super::pictures::board_ready(&board) {
+            return JsValue::NULL;
+        }
+        let options = thumbnail_options(false);
+        let mut scope = board.export_scope(false, &options);
+        scope.frame = fit_thumbnail(scope.frame);
+        let picture = super::export::export_png(&board, &scope, &options);
+        super::pictures::release_board();
+        picture.map_or(JsValue::FALSE, JsValue::from)
     }
 }

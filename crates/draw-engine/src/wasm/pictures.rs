@@ -18,6 +18,7 @@ use wasm_bindgen::prelude::*;
 
 use super::paint::{begin_picture, picture_state, pictures_loading_beside};
 use super::WasmEngine;
+use crate::engine::DrawEngine;
 use crate::scene::ready::{pictures_to_start, PICTURES_AT_ONCE};
 use crate::scene::DrawElement;
 
@@ -96,6 +97,12 @@ fn make_ready(now: &[&DrawElement], next: &[&DrawElement], for_board: bool) -> b
     now.iter().all(|one| picture_state(one).is_settled())
 }
 
+/// Whether every picture on `board` is there to be painted, for a picture of the board: the
+/// ones that are not are begun, a few at each call.
+pub(super) fn board_ready(board: &DrawEngine) -> bool {
+    make_ready(&board.board_pictures(), &[], true)
+}
+
 #[wasm_bindgen(js_class = DrawEngine)]
 impl WasmEngine {
     /// Whether the scene `frame_id` can be shown whole: every picture on show in it is
@@ -118,7 +125,6 @@ impl WasmEngine {
     /// are begun at each call, and they are kept until `exportThumbnail` has painted them.
     #[wasm_bindgen(js_name = picturesReady)]
     pub fn pictures_ready(&self) -> bool {
-        let cell = self.cell.borrow();
-        make_ready(&cell.engine.board_pictures(), &[], true)
+        board_ready(&self.cell.borrow().engine)
     }
 }

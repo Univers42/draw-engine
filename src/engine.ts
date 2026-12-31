@@ -838,6 +838,18 @@ export class DrawEngine {
   }
 
   /**
+   * An item's picture, a small PNG on light paper whatever the theme. `null` is "not yet":
+   * the pictures in it are being decoded, ask again on a later frame. `"unreadable"` is an
+   * item `insertItem` would refuse. Not to be asked while a scene is played: it would let go
+   * of the pictures the show has ready.
+   */
+  itemThumbnail(item: string): Promise<Blob | null> | null | "unreadable" {
+    const pending = this.inner.itemThumbnail(item) as Promise<unknown> | null | false;
+    if (pending === false) return "unreadable";
+    return pending === null ? null : pending.then(encodedBlob);
+  }
+
+  /**
    * A scene drawn by a program that has read this board — an AI, through the host's
    * link — placed exactly where its own coordinates say, in **world** units, and attached
    * to what is already there: an arrow's end that names an element on the board is bound

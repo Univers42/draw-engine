@@ -1,5 +1,5 @@
-//! The library's half of the engine: a selection taken as an item, and an item put on
-//! the board.
+//! The library's half of the engine: a selection taken as an item, an item put on the
+//! board, and the board of its own an item is pictured on.
 //!
 //! The library itself is the host's: a list of items kept in the browser. An item is the
 //! text a copy makes, so everything a paste keeps, an item keeps, and there is one way in
@@ -10,7 +10,7 @@
 use crate::edit::clipboard::expand_for_copy_among;
 use crate::engine::DrawEngine;
 use crate::export::json::scene_to_compact_json;
-use crate::scene::DrawElementType;
+use crate::scene::{DrawElementType, Scene};
 
 /// What the selection comes to as an item of the library.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,5 +47,17 @@ impl DrawEngine {
     /// changed, for what does not read as a scene or holds nothing.
     pub fn insert_item(&mut self, json: &str, at: (f64, f64)) -> bool {
         self.place_json(json, Some(at), false)
+    }
+
+    /// A board that holds an item and nothing else, to paint its picture from: the painter
+    /// takes a frame's name and edge off the board it is given, and a frame of this drawing
+    /// can lie just where the item was drawn in another. Light, whatever this board is.
+    /// `None` for what [`Self::insert_item`] would not put in.
+    pub fn item_board(json: &str) -> Option<DrawEngine> {
+        let elements = crate::elements_from_json(json)?;
+        elements.iter().find(|element| !element.is_deleted)?;
+        let mut board = DrawEngine::new();
+        board.set_scene(Scene::new(elements));
+        Some(board)
     }
 }

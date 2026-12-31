@@ -260,6 +260,10 @@ fn what_cannot_be_read_changes_nothing() {
             !engine.insert_item(not_an_item, (0.0, 0.0)),
             "{not_an_item}"
         );
+        assert!(
+            DrawEngine::item_board(not_an_item).is_none(),
+            "{not_an_item}"
+        );
     }
     assert_eq!(engine.scene_revision(), revision);
     assert_eq!(engine.get_selection(), ["there"]);
@@ -418,4 +422,26 @@ fn flipping_one_leaves_the_other() {
         })
         .collect();
     assert_eq!(turn(&first), Some(40.0));
+}
+
+// ---------------------------------------------------------------------------------------
+// Its picture
+// ---------------------------------------------------------------------------------------
+
+/// Painted on a board that holds the item and nothing else, on light paper: the painter
+/// takes frame names and edges off the board it is given (`export_frame_chrome`), and one
+/// scene of this drawing lies where another drawing's did.
+#[test]
+fn an_items_picture_is_of_a_board_of_its_own() {
+    let board =
+        DrawEngine::item_board(&an_item(&[box_at(5000.0, 5000.0, 40.0, 20.0)])).expect("it reads");
+    assert_eq!(board.get_scene().len(), 1);
+    assert_eq!(*board.theme(), light_theme());
+    let scope = board.export_scope(false, &thumbnail_options(false));
+    assert_eq!(scope.elements.len(), 1);
+    assert_eq!(
+        (scope.frame.width, scope.frame.height),
+        (60.0, 40.0),
+        "the item and the padding of an export round it"
+    );
 }
