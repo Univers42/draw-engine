@@ -613,6 +613,15 @@ export class DrawEngine {
     return parseJson<SceneBox[]>(this.inner.sceneBoxes(), []);
   }
 
+  /**
+   * The scenes with something drawn where a button beside their name goes, `size` pixels square
+   * and `gap` after the name: the button would take the press that is for the drawing. What it
+   * says changes with the scene and the zoom, and not with a pan.
+   */
+  scenesDrawnBeside(gap: number, size: number): string[] {
+    return parseJson<string[]>(this.inner.scenesDrawnBeside(gap, size), []);
+  }
+
   insertImage(
     dataUrl: string,
     naturalWidth: number,

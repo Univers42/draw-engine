@@ -187,3 +187,60 @@ fn the_sheet_of_a_scene_gone_close_to_is_the_part_of_it_that_is_seen() {
     assert_close(y + height, 300.0);
     assert!(!box_of(&engine, "one").clear);
 }
+
+/// The scenes with no room for a button of 22 pixels beside their name.
+fn drawn_beside(engine: &DrawEngine) -> Vec<String> {
+    engine.scenes_drawn_beside(6.0, 22.0)
+}
+
+/// A line straight down, 100 long, that crosses the height the names are painted at.
+fn upright(id: &str, x: f64) -> DrawElement {
+    let mut line = connector(x, 150.0, x, 250.0, DrawElementType::Line);
+    line.id = id.to_owned();
+    line
+}
+
+#[test]
+fn a_line_drawn_beside_a_scene_s_name_is_where_its_button_goes() {
+    let mut engine = board(vec![scene_at("one", 100.0, 200.0, 400.0, 200.0)]);
+    let name = box_of(&engine, "one").name_width;
+    let at = |engine: &mut DrawEngine, x: f64| {
+        let frame = scene_at("one", 100.0, 200.0, 400.0, 200.0);
+        engine.set_scene(Scene::new(vec![frame, upright("line", x)]));
+        drawn_beside(engine)
+    };
+    assert_eq!(at(&mut engine, 100.0 + name + 17.0), ["one"]);
+    assert!(at(&mut engine, 100.0 + name + 60.0).is_empty(), "past it");
+    assert!(
+        at(&mut engine, 100.0 + name - 12.0).is_empty(),
+        "on the name"
+    );
+    // The name and the button keep their size: gone close to, the line is further from them.
+    assert!(at(&mut engine, 100.0 + (name + 17.0) / 2.0).is_empty());
+    engine.zoom_at(100.0, 200.0, 2.0);
+    assert_eq!(drawn_beside(&engine), ["one"]);
+}
+
+#[test]
+fn what_is_not_seen_beside_a_name_or_is_laid_under_the_scene_is_not_in_its_button_s_way() {
+    let frame = || scene_at("one", 100.0, 200.0, 400.0, 200.0);
+    let mut engine = board(vec![frame()]);
+    let x = 100.0 + box_of(&engine, "one").name_width + 17.0;
+    let mut with = |others: Vec<DrawElement>, over: Vec<DrawElement>| {
+        engine.set_scene(Scene::new([others, vec![frame()], over].concat()));
+        drawn_beside(&engine)
+    };
+    let mut gone = upright("gone", x);
+    gone.is_deleted = true;
+    assert!(with(vec![], vec![gone]).is_empty());
+    let mut cut = upright("its own, cut off at its edge", x);
+    cut.frame_id = Some("one".to_owned());
+    assert!(with(vec![], vec![cut]).is_empty());
+    let mut locked = upright("no press is for it", x);
+    locked.locked = Some(true);
+    assert!(with(vec![], vec![locked]).is_empty());
+
+    let sheet = filled(box_at(0.0, 0.0, 900.0, 700.0));
+    assert!(with(vec![sheet.clone()], vec![]).is_empty(), "a backdrop");
+    assert_eq!(with(vec![], vec![sheet]), ["one"], "laid over it");
+}

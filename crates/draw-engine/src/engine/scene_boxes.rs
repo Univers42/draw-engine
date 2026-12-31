@@ -5,8 +5,10 @@
 //! looks like at this instant: a host that worked either out would drift from the rectangle
 //! painted under it, as an embed's page would ([`super::image::EmbedFrame`]).
 
+use crate::camera::{Point, WorldBounds};
 use crate::engine::DrawEngine;
 use crate::render::bounds::intersects_viewport;
+use crate::scene::geometry::{element_outline_bounds, segment_hits_clipped, segment_hits_element};
 use crate::scene::{frame_clip_bounds, frame_display_name, is_frame, scene_order, DrawElement};
 use std::collections::HashMap;
 
@@ -62,6 +64,22 @@ fn room_between(from: f64, to: f64, length: f64) -> (f64, f64) {
 fn sheet_along(at: f64, length: f64, from: f64, to: f64) -> (f64, f64) {
     let size = length.min(to - from);
     ((from - at).clamp(0.0, length - size), size)
+}
+
+/// Where the button beside a scene's name goes: the middle of it, on the board.
+struct ButtonPlace<'a> {
+    id: &'a str,
+    layer: usize,
+    at: Point,
+    drawn: bool,
+}
+
+/// Whether all of `inner` is in `outer`.
+fn holds(outer: WorldBounds, inner: WorldBounds) -> bool {
+    outer.min_x <= inner.min_x
+        && outer.min_y <= inner.min_y
+        && outer.max_x >= inner.max_x
+        && outer.max_y >= inner.max_y
 }
 
 impl DrawEngine {
@@ -121,6 +139,74 @@ impl DrawEngine {
                     clear,
                 }
             })
+            .collect()
+    }
+
+    /// The scenes in sight with something drawn where a button beside their name goes: a
+    /// square `size` pixels wide, `gap` after the name.
+    ///
+    /// What a press there would be for: neither what is cut off at the edge of its own scene,
+    /// nor what is locked, nor a sheet the whole scene is laid on.
+    ///
+    /// Every drawing is looked at, so not for every frame of a pan: which only the scene and
+    /// the zoom change, and not where the camera is, but for what comes into sight.
+    pub fn scenes_drawn_beside(&self, gap: f64, size: f64) -> Vec<String> {
+        let view = crate::camera::visible_world_rect(self.camera, self.width, self.height);
+        let previews = self.previews();
+        let half = size / 2.0 / self.camera.scale;
+        let frames: HashMap<&str, WorldBounds> = self
+            .scene
+            .iter_ordered()
+            .filter(|element| !element.is_deleted && is_frame(element))
+            .map(|frame| {
+                let bounds = frame_clip_bounds(Self::as_shown(frame, &previews));
+                (frame.id.as_str(), bounds)
+            })
+            .collect();
+        let mut places: Vec<ButtonPlace> = self
+            .scene
+            .iter_ordered()
+            .enumerate()
+            .filter(|(_, element)| !element.is_deleted && is_frame(element))
+            .filter(|(_, frame)| intersects_viewport(Self::as_shown(frame, &previews), &view))
+            .map(|(layer, element)| {
+                let (x, y, width, height) = self.frame_name_box(Self::as_shown(element, &previews));
+                let left = x + width + gap;
+                let middle = y + height - size / 2.0;
+                ButtonPlace {
+                    id: &element.id,
+                    layer,
+                    at: self.screen_to_world(left + size / 2.0, middle),
+                    drawn: false,
+                }
+            })
+            .collect();
+        for (layer, element) in self.scene.iter_ordered().enumerate() {
+            if element.is_deleted || element.locked == Some(true) || is_frame(element) {
+                continue;
+            }
+            let shown = Self::as_shown(element, &previews);
+            let owner = element.frame_id.as_deref();
+            let bounds = std::cell::OnceCell::new();
+            for place in places.iter_mut().filter(|place| !place.drawn) {
+                if owner == Some(place.id) {
+                    continue;
+                }
+                let at = place.at;
+                place.drawn = match owner.and_then(|id| frames.get(id)) {
+                    Some(clip) => segment_hits_clipped(shown, at, at, half, clip),
+                    None => segment_hits_element(shown, at, at, half),
+                } && !(layer < place.layer
+                    && holds(
+                        *bounds.get_or_init(|| element_outline_bounds(shown)),
+                        frames[place.id],
+                    ));
+            }
+        }
+        places
+            .into_iter()
+            .filter(|place| place.drawn)
+            .map(|place| place.id.to_owned())
             .collect()
     }
 
