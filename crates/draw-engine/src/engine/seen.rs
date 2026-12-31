@@ -278,15 +278,14 @@ impl DrawEngine {
 
     /// Whether which frame cuts what may not be what the scene says: something dragged here
     /// would land somewhere, or a peer has hold of a frame, or of a thing that is changing
-    /// frames, changing shapes or going.
+    /// frames — which takes the rest of its group, of whatever scene, with it (`frame.rs` ›
+    /// `given_by_a_peer`). One that is only going, or changing shapes, changes nothing but
+    /// what is of its own scene, and that is asked for already.
     fn frames_in_hand(&self) -> bool {
         self.landing().is_some()
             || self.current_previews().any(|shown| {
                 self.scene.get(&shown.id).is_some_and(|here| {
-                    crate::scene::is_frame(here)
-                        || shown.is_deleted
-                        || shown.frame_id != here.frame_id
-                        || shown.container_id != here.container_id
+                    crate::scene::is_frame(here) || shown.frame_id != here.frame_id
                 })
             })
     }

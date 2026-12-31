@@ -1636,6 +1636,24 @@ fn a_mover_that_lies_outside_its_far_frame_is_still_cut_away() {
     assert!(shown.iter().all(|(id, ..)| id != "stray" && id != "word"));
 }
 
+/// What cuts a label is its shape's word: one that reaches out of the frame its shape is
+/// wholly inside is cut while its shape moves, and only then.
+#[test]
+fn a_label_that_reaches_out_of_its_far_frame_is_still_cut_away() {
+    let mut film = long_film(4);
+    let mut sign = bobbing(held(box_at(900.0, 200.0, 60.0, 60.0), "sign", "s0"));
+    sign.bound_text_id = Some("word".into());
+    let mut word = held(text_at(880.0, 220.0, 400.0, 20.0), "word", "s0");
+    word.container_id = Some("sign".into());
+    film.extend([sign, word]);
+    let mut engine = film_engine(film);
+    // Between the first scene and the second: neither's frame, and the end of the word.
+    engine.set_camera(camera_on(1100.0, 0.0, 700.0));
+    engine.set_playback_at("s3", 1100.0, Some(9130.0));
+    assert_same_picture(&engine, "s3", 1100.0, 9130.0, "the end of a word");
+    assert!(!shows(&engine, "word"), "cut at the frame of its scene");
+}
+
 /// The film being made has a window and a camera of its own: what is worked out is for
 /// its picture, wherever the screen's camera was left.
 #[test]
@@ -2166,6 +2184,40 @@ fn whatever_is_done_a_picture_not_painted_again_is_the_one_on_the_canvas() {
 fn pick(engine: &DrawEngine, dice: &mut impl FnMut(usize) -> usize) -> DrawElement {
     let mut scene = engine.get_scene();
     scene.swap_remove(dice(scene.len()))
+}
+
+/// Two of one group, of two scenes. Somebody drags one of them into the scene on screen, and
+/// the other goes with it: seen there, where an act of its own has taken it, though its scene
+/// is out of sight and nobody has a thing of that in hand.
+#[test]
+fn a_group_somebody_drags_into_a_scene_is_seen_there_whatever_scene_each_is_of() {
+    let paired = |id: &str, scene: usize| {
+        let at = scene as f64 * APART + 300.0;
+        let mut element = held(box_at(at, 100.0, 40.0, 40.0), id, &format!("s{scene}"));
+        element.group_ids = vec!["pair".into()];
+        element
+    };
+    let mut far = paired("far", 0);
+    far.acts = Some(vec![Act {
+        over: Some(500.0),
+        dx: Some(3.0 * APART),
+        ..Act::new(0.0)
+    }]);
+    let mut film = long_film(4);
+    film.extend([far, paired("dragged", 1)]);
+    let mut dragged = film.last().expect("just added").clone();
+    let mut engine = film_engine(film);
+    look_at_scene(&mut engine, 3);
+    engine.set_playback_at("s3", 1000.0, Some(9000.0));
+    assert!(!shows(&engine, "far"), "cut at its own frame");
+    dragged.x = 3.0 * APART + 500.0;
+    dragged.frame_id = Some("s3".into());
+    engine.set_peers(preview_of(vec![dragged]));
+    let (shown, _) = painted(&engine);
+    let far = shown.iter().find(|(id, ..)| id == "far");
+    let (_, moved, cut) = far.expect("seen in the scene it is taken to");
+    assert!(moved.is_some());
+    assert_eq!(cut.map(|[left, ..]| left), Some(3.0 * APART));
 }
 
 /// What somebody else shows is no change to the scene, and is one to the picture kept while
