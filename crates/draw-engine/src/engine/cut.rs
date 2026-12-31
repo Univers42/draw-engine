@@ -23,8 +23,8 @@ use crate::engine::DrawEngine;
 use crate::scene::clip::{carve, CarveOptions, Region};
 use crate::scene::element::{new_element_id, rand_int, DrawElement};
 use crate::scene::path_cut::{
-    crossings, cut_path, self_crossings, split_ranges, swept_ranges, trimmed_ranges, Boundary,
-    Capsule, PathPiece,
+    crossings, cut_path, point_at, self_crossings, split_ranges, swept_ranges, trimmed_ranges,
+    Boundary, Capsule, PathPiece,
 };
 use crate::scene::shape_path::{
     area_elements, cut_class, has_visible_stroke, piece_element, pieces_of, regions_of,
@@ -466,6 +466,8 @@ impl DrawEngine {
     /// **What bounds is not what is trimmed.** Anything drawn can stop a trim — a locked
     /// line, one a peer holds, the edge of a fill — and only strokes and the outlines of
     /// hollow shapes are trimmed. A fill is not: it has no stretch between crossings.
+    /// Nothing stops one where its frame hides it: a trim that stopped there would stop short at nothing
+    /// anybody sees ([`Self::in_sight_at`]).
     ///
     /// **A junction is where the ink meets.** A line drawn up to another ends on its ink,
     /// short of its centre line, so the end of a stroke within the two half-widths and a
@@ -531,6 +533,7 @@ impl DrawEngine {
                     left.push(piece.clone());
                     continue;
                 };
+                let (flat, _) = piece.flattened();
                 let mut met = self_crossings(piece);
                 for (other, bounding) in board.iter().enumerate() {
                     let other_half = bounding.element.stroke_width / 2.0;
@@ -551,7 +554,10 @@ impl DrawEngine {
                             half_width: 0.0,
                         }));
                     for boundary in paths {
-                        met.extend(crossings(piece, &boundary, near));
+                        met.extend(crossings(piece, &boundary, near).into_iter().filter(|at| {
+                            let at = point_at(&flat, *at);
+                            self.in_sight_at(bounding.element, at, false, &previews)
+                        }));
                     }
                 }
                 let kept = trimmed_ranges(piece, (start + end) / 2.0, &met);

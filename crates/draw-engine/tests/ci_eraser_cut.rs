@@ -1028,3 +1028,46 @@ fn a_stroke_painted_whole_past_its_frame_keeps_every_piece() {
     sweep_down(&mut engine, 550.0);
     assert_eq!(kinds(&engine, DrawElementType::Line).len(), 2);
 }
+
+/// A trim stops at the strokes that are seen to cross, and runs on past one a frame hides
+/// there: short of it, it would stop at nothing anybody sees.
+#[test]
+fn a_trim_runs_on_past_a_crossing_its_frame_hides() {
+    let mut frame = frame_at_origin(400.0);
+    frame.id = "scene".into();
+    frame.locked = Some(true);
+    let post = line(500.0, 100.0, 500.0, 300.0);
+    let id = post.id.clone();
+    let seen = line(450.0, 260.0, 550.0, 260.0);
+    let mut hidden = line(300.0, 200.0, 600.0, 200.0);
+    let trimmed_to = |board: Vec<DrawElement>| {
+        let mut engine = cutter(board);
+        engine.set_viewport(1200.0, 900.0, 1.0);
+        engine.set_eraser_mode(EraserMode::Trim);
+        engine.begin_pointer(500.0, 230.0, false, false);
+        engine.end_pointer();
+        let pieces = alive(&engine);
+        let mut tips: Vec<f64> = pieces
+            .iter()
+            .filter(|el| element_rotated_bounds(el).width() < 1.0)
+            .flat_map(|el| <[Point; 2]>::from(ends(el)))
+            .map(|tip| tip.y.round())
+            .collect();
+        tips.sort_by(f64::total_cmp);
+        assert!(pieces.iter().any(|el| el.id == id));
+        tips
+    };
+    let board = [post.clone(), seen, hidden.clone(), frame.clone()];
+    assert_eq!(
+        trimmed_to(board.to_vec()),
+        [100.0, 200.0, 260.0, 300.0],
+        "of no frame, it is seen, and stops the trim"
+    );
+    hidden.frame_id = Some("scene".into());
+    let [post, seen, _, frame] = board;
+    assert_eq!(
+        trimmed_to(vec![post, seen, hidden, frame]),
+        [260.0, 300.0],
+        "cut off there"
+    );
+}
