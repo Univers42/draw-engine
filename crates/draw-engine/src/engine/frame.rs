@@ -144,6 +144,11 @@ pub struct PaintView<'a> {
     /// The side midpoint of `binding_highlight` the pointer is near, and whether an end
     /// let go there would snap onto it. See [`crate::scene::binding::midpoint_mark`].
     pub binding_midpoint: Option<(crate::camera::Point, bool)>,
+    /// The frame that would take what is being dragged, were it let go of here
+    /// (`membership.rs` › `landing_at`): outlined, so it is seen before the release, and seen
+    /// **not** to be when a scene that is locked or covered will take nothing. `None` between
+    /// drags, with a frame among what is dragged, and in an export.
+    pub frame_highlight: Option<&'a DrawElement>,
     /// Point handles for a selected line or arrow, **or** for one being placed.
     ///
     /// Non-empty when exactly one linear element is selected, and while a path is being
@@ -254,6 +259,7 @@ fn without_editor_chrome(view: &mut PaintView<'_>) {
     view.previews = std::collections::HashMap::new();
     view.binding_highlight = None;
     view.binding_midpoint = None;
+    view.frame_highlight = None;
     view.erasing = no_marks();
     view.eraser_ring = None;
     view.joint_marks = Vec::new();
@@ -946,6 +952,9 @@ impl DrawEngine {
             handle_layout: self.handle_layout(),
             binding_highlight: self.binding_shape(),
             binding_midpoint: self.binding_midpoint(),
+            frame_highlight: self
+                .landing()
+                .and_then(|to| self.shown_frame(to.target.as_deref()?, &previews)),
             linear_handles,
             linear_handles_framed,
             active_handle,

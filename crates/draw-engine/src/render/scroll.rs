@@ -332,7 +332,7 @@ pub fn scroll_is_worth_it(intersecting: usize, visible: usize) -> bool {
 /// Whether anything is drawn on top of the static layer this frame.
 ///
 /// Selection chrome, what other people hold, a marquee, a lasso, snap guides, a binding
-/// halo, the laser, the eraser's ring. When
+/// halo or a frame about to take what is dragged, the laser, the eraser's ring. When
 /// none of them is there, a frame whose static layer is unchanged has nothing new to show
 /// at all — the canvas already holds exactly the right pixels — and the whole frame can be
 /// skipped, blit included.
@@ -350,7 +350,7 @@ pub fn overlay_is_empty(
     lasso_points: usize,
     pointer_marks: usize,
     snap_guides: usize,
-    has_binding_highlight: bool,
+    has_highlight: bool,
     linear_handles: usize,
 ) -> bool {
     outlined == 0
@@ -358,7 +358,7 @@ pub fn overlay_is_empty(
         && lasso_points == 0
         && pointer_marks == 0
         && snap_guides == 0
-        && !has_binding_highlight
+        && !has_highlight
         && linear_handles == 0
 }
 

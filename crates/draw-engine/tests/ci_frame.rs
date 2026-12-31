@@ -1492,6 +1492,7 @@ fn a_loose_thing_dragged_with_a_frame_joins_none() {
     let all = ["scene", "straddler", "loose"].map(String::from);
     engine.select(all.to_vec());
     drag_to(&mut engine, (475.0, 130.0), (1075.0, 130.0));
+    assert!(engine.paint_view().frame_highlight.is_none());
     engine.end_pointer();
     assert_close(the(&engine, "loose").x, 1050.0);
     assert_eq!(child_frame_of(&engine, "loose"), None);
@@ -1686,6 +1687,39 @@ fn what_is_dragged_is_cut_by_the_frame_under_the_pointer() {
     assert_eq!(child_frame_of(&engine, "loose"), None);
 }
 
+/// The frame that would take what is dragged is the one outlined (`App.tsx@1118751f:10915-10925`).
+/// Guards, green while nothing was marked: none in a frame that is locked, with the pointer
+/// outside, once let go of, and in an export.
+#[test]
+fn the_frame_that_would_take_what_is_dragged_is_marked() {
+    let marked = |engine: &DrawEngine| {
+        let view = engine.paint_view();
+        view.frame_highlight.map(|frame| frame.id.clone())
+    };
+    let loose = || thing("loose", [600.0, 100.0, 80.0, 60.0], None);
+    let mut engine = engine_with_scene(vec![the_scene(), loose()]);
+    engine.set_tool(DrawTool::Select);
+    engine.begin_pointer(640.0, 130.0, false, false);
+    assert_eq!(marked(&engine), None, "a press is no drag");
+    engine.move_pointer(410.0, 130.0, false, false);
+    assert_eq!(marked(&engine), None, "it overlaps, the pointer is out");
+    engine.move_pointer(390.0, 130.0, false, false);
+    assert_eq!(marked(&engine).as_deref(), Some("scene"));
+    let options = ExportOptions::default();
+    let bounds = element_rotated_bounds(&the_scene());
+    let picture = engine.export_view(&ExportFrame::for_bounds(bounds, &options));
+    assert!(picture.frame_highlight.is_none());
+    engine.begin_film(400, 300);
+    assert!(engine.paint_view().frame_highlight.is_none(), "in a film");
+    engine.end_film();
+    engine.end_pointer();
+    assert_eq!(marked(&engine), None);
+
+    let mut engine = engine_with_scene(vec![locked(the_scene()), loose()]);
+    drag_to(&mut engine, (640.0, 130.0), (200.0, 130.0));
+    assert_eq!(marked(&engine), None, "locked");
+}
+
 /// Escape leaves a drag where it is, and settles it as a release does.
 #[test]
 fn a_drag_ended_by_escape_joins_as_one_let_go_of() {
@@ -1694,6 +1728,7 @@ fn a_drag_ended_by_escape_joins_as_one_let_go_of() {
     drag_to(&mut engine, (640.0, 130.0), (390.0, 130.0));
     engine.cancel_pointer();
     assert_eq!(child_frame_of(&engine, "loose").as_deref(), Some("scene"));
+    assert!(engine.paint_view().frame_highlight.is_none());
 }
 
 /// The pointer that left the canvas mid-drag was last seen in the frame: that is where it let go.

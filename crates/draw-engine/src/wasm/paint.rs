@@ -2170,7 +2170,7 @@ impl Painter for CanvasPainter<'_> {
                 view.lasso.len(),
                 view.laser.len() + view.peer_lasers.len() + usize::from(view.eraser_ring.is_some()),
                 view.snap_guides.len(),
-                view.binding_highlight.is_some(),
+                view.binding_highlight.is_some() || view.frame_highlight.is_some(),
                 view.linear_handles.len(),
             );
 
@@ -3222,6 +3222,7 @@ fn paint_overlay(ctx: &CanvasRenderingContext2d, view: &PaintView) {
 
     paint_lasso(ctx, view);
     paint_binding_highlight(ctx, view);
+    paint_frame_highlight(ctx, view);
 
     // A pose that moves what is selected: its frame where it is shown, and no handle.
     if let Some(posed) = view.posed {
@@ -3811,6 +3812,28 @@ fn paint_linear_handles(ctx: &CanvasRenderingContext2d, view: &PaintView) {
         }
         ctx.stroke();
     }
+}
+
+/// Outlines the frame that would take what is being dragged, over the frame's own line
+/// (`renderFrameHighlight`, `renderer/interactiveScene.ts@1118751f:1009-1037`): never thinner than
+/// that line, or than two pixels of the screen.
+fn paint_frame_highlight(ctx: &CanvasRenderingContext2d, view: &PaintView) {
+    let Some(frame) = view.frame_highlight else {
+        return;
+    };
+    let area = crate::scene::frame_clip_bounds(frame);
+    let scale = view.camera.scale;
+    let from = crate::world_to_screen(view.camera, area.min_x, area.min_y);
+    let (width, height) = (area.max_x - area.min_x, area.max_y - area.min_y);
+    let radius = crate::render::shape::corner_radius(width.min(height), frame) * scale;
+    ctx.save();
+    set_stroke(ctx, &view.theme.ink(crate::scene::FRAME_HIGHLIGHT));
+    ctx.set_line_width(crate::scene::FRAME_STROKE_WIDTH * scale.max(1.0));
+    let _ = ctx.set_line_dash(&EMPTY_DASH.with(Clone::clone));
+    ctx.begin_path();
+    let _ = ctx.round_rect_with_f64(from.x, from.y, width * scale, height * scale, radius);
+    ctx.stroke();
+    ctx.restore();
 }
 
 /// Outlines the shape a dragged arrow endpoint would attach to.

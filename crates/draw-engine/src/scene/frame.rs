@@ -33,6 +33,10 @@ use crate::scene::geometry::{
 pub const FRAME_STROKE: &str = "#bbbbbb";
 pub const FRAME_STROKE_WIDTH: f64 = 2.0;
 pub const FRAME_RADIUS: f64 = 8.0;
+/// What the frame that would take what is dragged is outlined in (`renderFrameHighlight`,
+/// `renderer/interactiveScene.ts@1118751f:1009-1037`). An ink, so a dark sheet has it through the
+/// dark-mode filter, as there.
+pub const FRAME_HIGHLIGHT: &str = "rgb(0, 118, 255)";
 /// Gap between the frame's top edge and the baseline of its name.
 pub const FRAME_NAME_OFFSET_Y: f64 = 3.0;
 pub const FRAME_NAME_FONT_SIZE: f64 = 14.0;

@@ -295,6 +295,7 @@ impl DrawEngine {
         view.joint_marks.clear();
         view.binding_highlight = None;
         view.binding_midpoint = None;
+        view.frame_highlight = None;
         view.eraser_ring = None;
         view.pinned_to.clear();
         view.posed = None;

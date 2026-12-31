@@ -17,6 +17,8 @@ use crate::scene::DrawElement;
 /// crash or a peer mid-drag leaves nothing of it behind.
 #[derive(Clone, Debug)]
 pub(crate) struct Landing {
+    /// The frame under the pointer that would take what overlaps it: the one outlined.
+    pub(super) target: Option<String>,
     /// The frame each thing dragged would be in, by id: `None` for none.
     pub(super) frames: HashMap<String, Option<String>>,
     /// The group being edited, when what is dragged is a part of it that would leave it.
@@ -205,7 +207,11 @@ impl DrawEngine {
             frames.extend(whole.map(|el| (el.id.clone(), frame.clone())));
         }
         let leaves = part.filter(|_| judged.iter().any(|el| frames[&el.id] != el.frame_id));
-        Landing { frames, leaves }
+        Landing {
+            target,
+            frames,
+            leaves,
+        }
     }
 
     /// The group being edited, when what is dragged is a part of it and not a whole top-level
