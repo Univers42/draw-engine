@@ -227,7 +227,8 @@ impl DrawEngine {
     }
 
     /// Remembers that the sweep went over something it takes no part of, `whole` saying of
-    /// which kinds that is. Not what is locked or held: neither is the eraser's at all.
+    /// which kinds that is. Not what is locked or held: neither is the eraser's at all. Nor
+    /// what its frame cuts off there: nobody sees it, and to them it is bare paper.
     fn note_passed(&mut self, from: Point, to: Point, whole: impl Fn(Option<CutClass>) -> bool) {
         if self.cutting.passed {
             return;
@@ -238,7 +239,18 @@ impl DrawEngine {
                 && whole(cut_class(element))
                 && !self.untouchable(element)
                 && crate::segment_hits_element(element, from, to, reach)
+                && self.hits_in_sight(element, from, to, reach)
         });
+    }
+
+    /// Whether the sweep touches `element` where it is painted, for one that paints its
+    /// inside: clipped as the painter clips it ([`Self::clips_of`]), or not at all.
+    fn hits_in_sight(&self, element: &DrawElement, from: Point, to: Point, reach: f64) -> bool {
+        self.clips_of(&[element], &self.previews())
+            .get(&element.id)
+            .is_none_or(|clip| {
+                crate::scene::geometry::segment_hits_clipped(element, from, to, reach, clip)
+            })
     }
 
     /// Cuts everything the sweep from `from` to `to` passes over — in the session, not in

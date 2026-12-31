@@ -776,3 +776,66 @@ fn a_cut_over_what_it_takes_no_part_of_says_so_and_only_then() {
     let left = alive(&engine);
     assert!(left.iter().any(|e| e.id == text.id), "the text is whole");
 }
+
+/// A frame hides what sticks out of it, and what nobody sees is not what the eraser went
+/// over: bare paper says nothing, though a text or a fill of the frame's reaches under it.
+#[test]
+fn what_a_frame_cuts_off_is_not_said_to_be_left_alone() {
+    let said = |engine: &mut DrawEngine, from: (f64, f64), to: (f64, f64)| {
+        engine.drain_events();
+        engine.begin_pointer(from.0, from.1, false, false);
+        engine.move_pointer(to.0, to.1, false, false);
+        engine.end_pointer();
+        engine.drain_events().notice
+    };
+    let told = Some(Notice::EraseTakesNoPart);
+    let board = |mut child: DrawElement, mode: EraserMode, framed: bool| {
+        // Locked, so what is said is of the child and never of the frame's own border.
+        let mut frame = frame_at_origin(400.0);
+        frame.locked = Some(true);
+        child.frame_id = framed.then(|| frame.id.clone());
+        let mut engine = cutter(vec![frame, child]);
+        engine.set_eraser_mode(mode);
+        engine
+    };
+    let text = || text_at(350.0, 150.0, 200.0, 40.0);
+    let fill = || filled(box_at(350.0, 150.0, 200.0, 40.0));
+    for (child, mode) in [
+        (text(), EraserMode::Cut),
+        (text(), EraserMode::Trim),
+        (fill(), EraserMode::Trim),
+    ] {
+        let kind = child.kind;
+        let mut engine = board(child.clone(), mode, true);
+        let mut at = |from, to| said(&mut engine, from, to);
+        let (hidden, seen) = ((500.0, 170.0), (380.0, 170.0));
+        assert_eq!(at(hidden, hidden), None, "{kind:?} {mode:?}: cut off");
+        assert_eq!(at(seen, seen), told, "{kind:?} {mode:?}: in sight");
+        // The ring reaches ten past its middle: over the edge, and not that far.
+        assert_eq!(
+            at((405.0, 170.0), (405.0, 170.0)),
+            told,
+            "{mode:?}: reached"
+        );
+        assert_eq!(at((415.0, 170.0), (415.0, 170.0)), None, "{mode:?}: short");
+        // Across what is cut off and on into the frame, clear of what is seen of it.
+        assert_eq!(at((500.0, 100.0), (390.0, 390.0)), None, "{mode:?}: past");
+        assert_eq!(
+            at((500.0, 170.0), (380.0, 170.0)),
+            told,
+            "{mode:?}: onto it"
+        );
+
+        let mut loose = board(child, mode, false);
+        assert_eq!(said(&mut loose, hidden, hidden), told, "of no frame");
+    }
+
+    // Wholly outside its frame a thing is painted whole, in a group or in none.
+    for groups in [vec![], vec!["g".to_owned()]] {
+        let mut away = text_at(600.0, 150.0, 100.0, 40.0);
+        away.group_ids = groups;
+        let mut engine = board(away, EraserMode::Cut, true);
+        let on_it = (650.0, 170.0);
+        assert_eq!(said(&mut engine, on_it, on_it), told, "painted whole");
+    }
+}

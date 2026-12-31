@@ -934,13 +934,7 @@ pub fn segment_intersection_point(
 /// a scribble erased it from a hundred pixels away. Excalidraw's eraser tests the stroke
 /// itself, and only a filled loop by its inside (`eraserTest`, `shouldTestInside`).
 pub fn segment_hits_element(element: &DrawElement, a: Point, b: Point, tolerance: f64) -> bool {
-    // A path carries half its stroke either side of it, which is genuinely part of it;
-    // the tolerance is the aiming margin on top, as `hit_linear` has it.
-    let reach = if is_point_based(element) {
-        tolerance + element.stroke_width / 2.0
-    } else {
-        tolerance
-    };
+    let reach = sweep_reach(element, tolerance);
     // Boxes first. The tests below build an outline — a fresh allocation per element —
     // and a sweep asks this of every element on the board on every frame, so almost all
     // of that work is for elements the segment comes nowhere near.
@@ -969,6 +963,53 @@ pub fn segment_hits_element(element: &DrawElement, a: Point, b: Point, tolerance
     outline_edges(&outline, outline_is_closed(element))
         .into_iter()
         .any(|(from, to)| segment_distance(a, b, from, to) <= reach)
+}
+
+/// How far from its outline a sweep touches `element`. A path carries half its stroke
+/// either side of it, which is genuinely part of it; the tolerance is the aiming margin on
+/// top, as `hit_linear` has it.
+fn sweep_reach(element: &DrawElement, tolerance: f64) -> f64 {
+    if is_point_based(element) {
+        tolerance + element.stroke_width / 2.0
+    } else {
+        tolerance
+    }
+}
+
+/// Whether the swept segment `a -> b` touches what `clip` leaves in sight of `element`,
+/// which paints its inside: a text, a picture, a filled shape. Of what
+/// [`segment_hits_element`] says is touched, what is touched where it can be seen.
+///
+/// ponytail: a filled path is its points, as the hit test has it, so where a curve bulges
+/// past them at the edge of the clip the sweep can be a little early or late, and half its
+/// stroke early at the edge itself.
+pub(crate) fn segment_hits_clipped(
+    element: &DrawElement,
+    a: Point,
+    b: Point,
+    tolerance: f64,
+    clip: &WorldBounds,
+) -> bool {
+    let reach = sweep_reach(element, tolerance);
+    let outline: Vec<[f64; 2]> = element_outline(element)
+        .into_iter()
+        .map(|p| [p.x, p.y])
+        .collect();
+    let window = crate::render::deep::Rect {
+        min_x: clip.min_x,
+        min_y: clip.min_y,
+        max_x: clip.max_x,
+        max_y: clip.max_y,
+    };
+    let seen: Vec<Point> = crate::render::deep::clip_polygon(&outline, window)
+        .into_iter()
+        .map(|[x, y]| Point { x, y })
+        .collect();
+    polygon_includes_point_non_zero(a, &seen)
+        || polygon_includes_point_non_zero(b, &seen)
+        || outline_edges(&seen, true)
+            .into_iter()
+            .any(|(from, to)| segment_distance(a, b, from, to) <= reach)
 }
 
 /// The shortest distance between two segments: zero when they cross, otherwise the
