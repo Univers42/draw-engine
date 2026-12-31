@@ -15,7 +15,7 @@ use crate::render::arrowheads::{
 use crate::render::cache::{shape_fingerprint, ShapeCache};
 use crate::render::default_arrowhead;
 use crate::render::ink::{restyle, stroke_is_painted, PaintedFor};
-use crate::render::kept_paths::Kept;
+use crate::render::kept_paths::{Kept, PathRoom};
 use crate::render::opts::{dash_array, generate_rough_options};
 use crate::render::path_data::uncovered_clips;
 use crate::render::reveal::{
@@ -907,17 +907,18 @@ fn replay_traced(ctx: &CanvasRenderingContext2d, element: &DrawElement, progress
 /// Swept by *use* rather than by element id: a shape now belongs to no single element —
 /// that is the point of keying on geometry — so the only thing that can be asked about it
 /// is whether anything still draws it.
-fn evict_paths(live: &[&DrawElement]) {
-    // Both caches keep a budget's worth before evicting anything. Sweeping eagerly costs
-    // far more than it reclaims: during a pan the visible set changes every frame, so
-    // dropping what the last frame missed regenerates each shape as it crosses the edge.
-    let budget = live.len().saturating_mul(2).max(64);
+fn evict_paths(view: &PaintView) {
+    // Nothing is let go of before there is a budget's worth. Sweeping eagerly costs far more
+    // than it reclaims: during a pan the visible set changes every frame, so dropping what
+    // the last frame missed regenerates each shape as it crosses the edge.
+    let budget = view.elements.len().saturating_mul(2).max(64);
     SHAPES.with(|shapes| shapes.borrow_mut().sweep(budget));
+    let room = PathRoom::of(view.scene);
     PATHS.with(|cache| {
         let mut cache = cache.borrow_mut();
-        cache.shapes.sweep(budget);
-        cache.strokes.sweep(budget);
-        cache.notes.sweep(budget);
+        cache.shapes.sweep(room.shapes);
+        cache.strokes.sweep(room.strokes);
+        cache.notes.sweep(room.shapes);
     });
 }
 
@@ -2281,7 +2282,7 @@ impl Painter for CanvasPainter<'_> {
         // scroll only the strip was — so "what this frame used" is not the set to keep.
         self.whole = drew_everything;
         if drew_everything {
-            evict_paths(&view.elements);
+            evict_paths(view);
             evict_images(&view.elements);
         }
 

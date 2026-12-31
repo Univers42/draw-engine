@@ -1,6 +1,10 @@
 //! Which paths an engine keeps from one repaint to the next.
 
-use draw_engine::render::kept_paths::Kept;
+mod common;
+
+use common::{box_at, connector};
+use draw_engine::render::kept_paths::{Kept, PathRoom};
+use draw_engine::*;
 
 /// Paints `keys` from `kept` and says which of them had to be made.
 fn painted(kept: &mut Kept<u64>, keys: impl IntoIterator<Item = u64>, room: usize) -> Vec<u64> {
@@ -39,4 +43,36 @@ fn past_its_room_only_what_the_last_repaint_painted_stays() {
     );
     painted(&mut kept, [1, 2, 3, 4], 0);
     assert_eq!(kept.len(), 4, "even when there is none");
+}
+
+/// A board of `shapes` rectangles and `strokes` freehand lines.
+fn board(shapes: usize, strokes: usize) -> Scene {
+    let line = |at| connector(at, 0.0, at + 10.0, 10.0, DrawElementType::Freedraw);
+    let shapes = (0..shapes).map(|at| box_at(at as f64, 0.0, 10.0, 10.0));
+    Scene::new(shapes.chain((0..strokes).map(|at| line(at as f64))))
+}
+
+#[test]
+fn there_is_room_for_twice_the_shapes_and_four_times_the_strokes() {
+    let scene = board(300, 200);
+    let room = PathRoom {
+        shapes: 600,
+        strokes: 800,
+    };
+    assert_eq!(PathRoom::of(&scene), room);
+}
+
+#[test]
+fn a_shape_that_is_gone_has_no_room() {
+    let mut scene = board(300, 200);
+    let gone: Vec<String> = scene
+        .iter_ordered()
+        .skip(100)
+        .map(|e| e.id.clone())
+        .collect();
+    for id in &gone {
+        scene.remove(id, 1.0);
+    }
+    let left = PathRoom::of(&scene);
+    assert_eq!((left.shapes, left.strokes), (200, 64), "never less than 64");
 }
