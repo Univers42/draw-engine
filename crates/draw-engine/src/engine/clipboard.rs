@@ -6,7 +6,7 @@ use crate::engine::bound_text::{as_label, holds_text};
 use crate::engine::DrawEngine;
 use crate::export::scene_to_json;
 use crate::interaction::DrawTool;
-use crate::scene::geometry::scene_bounds;
+use crate::scene::geometry::scene_outline_bounds;
 use crate::scene::{DrawElement, DrawElementType};
 use crate::text::layout::{self, Laid};
 
@@ -601,12 +601,13 @@ impl DrawEngine {
     ) -> bool {
         let mut offset_x = super::PASTE_OFFSET * self.unit();
         let mut offset_y = super::PASTE_OFFSET * self.unit();
-        if let (Some((x, y)), Some(bounds)) = (at, scene_bounds(&source)) {
+        if let (Some((x, y)), Some(bounds)) = (at, scene_outline_bounds(&source)) {
             // The oracle's `duplicateAtSceneCoords`: half-width/height off the
             // pointer gives the bounding box's new left/top edge, snapped to the
             // grid before it lands — not the pointer itself, and not this box's
             // true centre (`App.duplicate.ts@1118751f:87-99`). Read the shape once
             // more, not once per test, at `ci_paste.rs`.
+            // The box is of what is drawn, turned parts as they stand (`getCommonBounds`).
             let half_width = (bounds.max_x - bounds.min_x) / 2.0;
             let half_height = (bounds.max_y - bounds.min_y) / 2.0;
             let snapped = self.snap(Point {

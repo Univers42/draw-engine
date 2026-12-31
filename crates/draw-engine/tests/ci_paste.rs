@@ -59,6 +59,22 @@ fn paste_at_cursor_centers_the_bounding_box_on_the_pointer() {
     assert_close(element.y + element.height / 2.0, 300.0);
 }
 
+/// What is centred is what is drawn: `duplicateAtSceneCoords` measures by `getCommonBounds`
+/// (`App.duplicate.ts@1118751f:87-90`), which folds the *turned* bounds
+/// (`packages/element/src/bounds.ts@1118751f:1005-1027`). A body with an arm hanging down —
+/// drawn lying, and turned — is not where its unturned boxes are.
+#[test]
+fn a_paste_with_a_turned_part_is_centred_as_it_is_drawn() {
+    let mut arm = box_at(100.0, 40.0, 400.0, 20.0);
+    arm.angle = std::f64::consts::FRAC_PI_2;
+    let puppet = scene_to_json(&[box_at(0.0, 0.0, 100.0, 100.0), arm]);
+    let mut engine = engine_with(vec![]);
+    assert!(engine.paste_json(Some(&puppet), Some((600.0, 400.0))));
+    let drawn = scene_outline_bounds(&engine.get_scene()).expect("it is drawn");
+    assert_close((drawn.min_x + drawn.max_x) / 2.0, 600.0);
+    assert_close((drawn.min_y + drawn.max_y) / 2.0, 400.0);
+}
+
 /// Pasting twice at two different points lands two different places, each centred on its
 /// own point — the bug this guards against pasted every time at a single fixed offset from
 /// the original, wherever the pointer was.
