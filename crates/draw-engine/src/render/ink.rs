@@ -136,3 +136,28 @@ pub fn restyle<V>(
     }
     Some(value(color))
 }
+
+/// What a picture is painted for: the board as it is looked at, or something that is kept
+/// or sent — an export, the gallery's picture, a colour picked off the board, a film.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaintedFor {
+    Board,
+    File,
+}
+
+/// Whether a stroke in `color` is painted at all.
+///
+/// A line in no colour leaves every pixel as it was, and costs what any line does. An
+/// element with no outline has one all the same, stored as `transparent`: on a board of
+/// filled shapes that was 9,000 strokes a repaint.
+///
+/// **The one place this is decided**, for every element's line on every canvas. The answer
+/// is the same for the board and for a file; to paint files as they were before it, add
+/// `|| picture == PaintedFor::File`.
+///
+/// Caveat: `color` is read by [`crate::scene::is_transparent`], so a clear colour written
+/// another way — `rgba(0, 0, 0, 0)` — is still stroked, and paints nothing as ever.
+pub fn stroke_is_painted(color: &str, picture: PaintedFor) -> bool {
+    let _ = picture;
+    !crate::scene::is_transparent(color)
+}

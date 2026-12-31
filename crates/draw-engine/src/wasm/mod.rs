@@ -8,6 +8,7 @@ use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 use crate::engine::{DrawEngine, Painter};
+use crate::render::ink::PaintedFor;
 use crate::render::ruler::{FrameWork, Ruler};
 
 mod camera_api;
@@ -479,6 +480,11 @@ fn paint_frame(cell: &Rc<RefCell<EngineCell>>) {
     let mut painter = CanvasPainter {
         ctx: &surface.ctx,
         whole: false,
+        picture: if cell.engine.filming() {
+            PaintedFor::File
+        } else {
+            PaintedFor::Board
+        },
     };
     painter.paint(&view);
     let whole = painter.whole;

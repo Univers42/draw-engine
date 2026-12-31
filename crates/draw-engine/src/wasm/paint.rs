@@ -14,7 +14,7 @@ use crate::render::arrowheads::{
 };
 use crate::render::cache::{shape_fingerprint, ShapeCache};
 use crate::render::default_arrowhead;
-use crate::render::ink::restyle;
+use crate::render::ink::{restyle, stroke_is_painted, PaintedFor};
 use crate::render::opts::{dash_array, generate_rough_options};
 use crate::render::path_data::uncovered_clips;
 use crate::render::reveal::{
@@ -35,6 +35,8 @@ pub struct CanvasPainter<'a> {
     pub ctx: &'a CanvasRenderingContext2d,
     /// Whether the last picture had everything that is kept painted again.
     pub whole: bool,
+    /// The board as it is looked at, or a film of it.
+    pub picture: PaintedFor,
 }
 
 thread_local! {
@@ -610,13 +612,21 @@ fn issues_filled_stroke() -> bool {
     STATE.with(|s| issues_stroke(s.borrow().fill.as_deref()))
 }
 
-/// Whether a stroke in `color`, as it is on the context, is issued. Counts the ones that
-/// are and paint nothing.
+/// Whether a stroke in `color`, as it is on the context, is issued
+/// ([`stroke_is_painted`]). Counts the ones that are and paint nothing: none, while that
+/// is the answer everywhere.
+///
+/// Asked once everything the stroke needs is set, and only the stroke left out: what the
+/// context is left with is what it always was, for whatever is painted next and sets less.
 fn issues_stroke(color: Option<&str>) -> bool {
-    if color.is_some_and(crate::scene::is_transparent) {
+    let Some(color) = color else {
+        return true;
+    };
+    let painted = stroke_is_painted(color, PICTURE.with(std::cell::Cell::get));
+    if painted && crate::scene::is_transparent(color) {
         CLEAR_STROKES.with(|clear| clear.set(clear.get() + 1));
     }
-    true
+    painted
 }
 
 /// [`replay`] for a line a motion has changed the shape of (`scene/motion.rs` ›
@@ -1103,6 +1113,11 @@ thread_local! {
     /// (`scene/motion.rs` › `Moved::deformed`). Its geometry is this moment's alone, so
     /// it is generated afresh and no cache is asked or told: see [`replay_fresh`].
     static FRESH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+
+    /// What the picture being painted is for. A file, unless a frame says otherwise for as
+    /// long as it is painted: every export comes through [`paint_static`] without one.
+    static PICTURE: std::cell::Cell<PaintedFor> =
+        const { std::cell::Cell::new(PaintedFor::File) };
 
     /// Whether every colour set on the context goes through the dark-mode filter first.
     ///
@@ -2073,6 +2088,7 @@ impl Painter for CanvasPainter<'_> {
         use crate::render::scroll::{plan_layer, LayerPlan};
 
         follow_ink(&view.theme, true);
+        PICTURE.with(|picture| picture.set(self.picture));
         let ctx = self.ctx;
         let dpr = view.dpr;
         let device = (
@@ -2293,6 +2309,7 @@ impl Painter for CanvasPainter<'_> {
         // pointing at the board, so nothing on the board should cover it.
         paint_laser(ctx, view);
         paint_eraser_ring(ctx, view);
+        PICTURE.with(|picture| picture.set(PaintedFor::File));
     }
 }
 
