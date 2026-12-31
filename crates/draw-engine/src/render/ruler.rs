@@ -17,8 +17,8 @@ pub struct FrameWork {
     pub painted: u64,
     /// Whether everything that is kept was painted again, rather than moved or copied.
     pub whole: bool,
-    /// Strokes issued in a colour that paints nothing: a canvas stroke, or the ink of a
-    /// freehand line, which is a fill.
+    /// Lines issued in a colour that paints nothing: a canvas stroke, or the ink of a
+    /// freehand line, which is a fill. Not the letters of a text, nor what is round them.
     pub clear_strokes: u64,
     /// Paths handed to the browser to be made, whether they are then kept or not.
     pub paths_made: u64,

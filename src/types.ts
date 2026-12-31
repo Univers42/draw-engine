@@ -1062,7 +1062,10 @@ export interface DebugSnapshot {
     mostElementsPainted: number;
     /** Frames that painted the whole board again, rather than move or copy its picture. */
     wholeRepaints: number;
-    /** Strokes issued in a colour that paints nothing, the ink of a freehand line included. */
+    /**
+     * Strokes issued in a colour that paints nothing, the ink of a freehand line included and
+     * a text's letters not. None on a board; a film's pictures have them, as every file does.
+     */
     clearStrokes: number;
     /** Paths handed to the browser to be made, whether kept afterwards or not. */
     pathsMade: number;
