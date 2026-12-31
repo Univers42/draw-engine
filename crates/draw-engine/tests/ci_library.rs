@@ -545,3 +545,32 @@ fn an_items_picture_is_of_a_board_of_its_own() {
         "the item and the padding of an export round it"
     );
 }
+
+/// The browser's decoded pictures are kept by the id of the element that shows them, for the
+/// whole page (`wasm/paint.rs` › `IMAGES`), and an item keeps the ids it was drawn with: two
+/// files that began as one drawing have one id for two pictures. The same at every asking, or
+/// a poll would begin the decoding again each time.
+#[test]
+fn the_pictures_of_two_items_are_never_one() {
+    let picture = |data_url: &str| {
+        let mut image = named(box_at(0.0, 0.0, 40.0, 40.0), "pic");
+        image.kind = DrawElementType::Image;
+        image.data_url = Some(data_url.into());
+        an_item(&[named(box_at(60.0, 0.0, 40.0, 40.0), "box"), image])
+    };
+    let shown = |item: &str| {
+        let board = DrawEngine::item_board(item).expect("it reads");
+        let shown = board.board_pictures().into_iter();
+        shown.map(|el| el.id.clone()).collect::<Vec<_>>()
+    };
+    let (red, blue) = (
+        picture("data:image/png;base64,cmVk"),
+        picture("data:image/png;base64,Ymx1"),
+    );
+    assert_eq!(shown(&red).len(), 1);
+    assert_ne!(shown(&red), shown(&blue));
+    assert_ne!(shown(&red), ["pic"], "nor is it the open board's");
+    assert_eq!(shown(&red), shown(&red));
+    // What is put on a board is the item as it was kept.
+    assert_eq!(ids_of(&red), ["box", "pic"]);
+}

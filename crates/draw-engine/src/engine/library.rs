@@ -11,7 +11,9 @@ use crate::edit::clipboard::{expand_for_copy_among, materialize_elements};
 use crate::engine::DrawEngine;
 use crate::export::json::scene_to_compact_json;
 use crate::scene::geometry::scene_outline_bounds;
+use crate::scene::image::is_image;
 use crate::scene::{DrawElement, DrawElementType, Scene};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// What the selection comes to as an item of the library.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +65,18 @@ fn on_a_grid(items: Vec<Vec<DrawElement>>) -> Vec<DrawElement> {
     placed
 }
 
+/// What an item's picture element is called on the board of its thumbnail: its own id and what
+/// is in the picture. Decoded pictures are kept by id for the whole page (`wasm/paint.rs` ›
+/// `IMAGES`), and an item has the ids it was drawn with: by those alone it was shown with the
+/// picture of another item, or of the open board. The same at every asking, so a poll finds
+/// what the one before it began. One with no picture in it is named so too, or it would be
+/// given the board's.
+fn thumbnail_id(image: &DrawElement) -> String {
+    let mut content = DefaultHasher::new();
+    image.data_url.hash(&mut content);
+    format!("{} {:016x}", image.id, content.finish())
+}
+
 impl DrawEngine {
     /// The selection as an item: with its labels and what a selected frame holds
     /// (`packages/excalidraw/actions/actionAddToLibrary.ts@1118751f:14-18`), and without a
@@ -103,9 +117,15 @@ impl DrawEngine {
     /// takes a frame's name and edge off the board it is given, and a frame of this drawing
     /// can lie just where the item was drawn in another. Light, whatever this board is.
     /// `None` for what [`Self::insert_items`] would not put in.
+    ///
+    /// Its pictures go by [`thumbnail_id`], and what names one of them by its old id — an
+    /// arrow's end, a joint — is left as it was: nothing painted follows such a name.
     pub fn item_board(json: &str) -> Option<DrawEngine> {
-        let elements = crate::elements_from_json(json)?;
+        let mut elements = crate::elements_from_json(json)?;
         elements.iter().find(|element| !element.is_deleted)?;
+        for image in elements.iter_mut().filter(|element| is_image(element)) {
+            image.id = thumbnail_id(image);
+        }
         let mut board = DrawEngine::new();
         board.set_scene(Scene::new(elements));
         Some(board)
