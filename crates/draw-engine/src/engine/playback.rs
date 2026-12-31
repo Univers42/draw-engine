@@ -221,6 +221,9 @@ impl DrawEngine {
     pub fn set_playback_at(&mut self, frame_id: &str, t_ms: f64, show_ms: Option<f64>) {
         // A pose shown at rest gives way to the show.
         self.end_act_preview();
+        // What is on the canvas may have been painted since the last moment was told, and
+        // of the board as it was by then: panned over while paused, edited, held by a peer.
+        let on_canvas = self.moving_on_canvas();
         let cues = scene_cues(self.scene.iter_ordered(), frame_id);
         // A stepped scene is the same picture all through a step: what has come in is
         // asked of the moment the step began. Only that — what moves once it has arrived
@@ -282,18 +285,18 @@ impl DrawEngine {
         self.seen.another_moment();
         // What has arrived can still be moving (`scene/motion.rs`), and then the same
         // reveal at another moment can be another picture. It is one exactly when what
-        // moves on screen is somewhere else than it was in the picture before — so what
-        // each mover is doing is worked out here and compared, and a moment that leaves
-        // every one of them where it was is not painted again. A scene of still things is
-        // painted once and kept, as it always was; so is the same moment asked for twice;
-        // and so is a boil for the 150 ms it holds one set, which at sixty moments a
-        // second is nine moments of one picture.
+        // moves on screen is somewhere else than it was in the picture before — at the last
+        // moment told, and on the canvas now — so what each mover is doing is worked out
+        // here and compared, and a moment that leaves every one of them where it was is not
+        // painted again. A scene of still things is painted once and kept, as it always was;
+        // so is the same moment asked for twice; and so is a boil for the 150 ms it holds
+        // one set, which at sixty moments a second is nine moments of one picture.
         let worked_out = self.motions_shown();
         // And what moves, with what is coming in, is live for the painter: drawn afresh
         // at each moment over kept pictures of everything else (`live.rs`).
         self.refresh_live();
         let moving = self.on_screen(&worked_out);
-        let moved = moving != self.motion_shown;
+        let moved = moving != self.motion_shown || moving != on_canvas;
         self.moving = !moving.is_empty();
         self.motion_shown = moving;
         if moved && !shown {
@@ -339,14 +342,28 @@ impl DrawEngine {
         self.moving
     }
 
+    /// What a repaint owed since the last moment told has moving in it: that moment, through
+    /// the window and of the board as they are now. A thing it brought on screen may have
+    /// left again at the next moment, which nothing in [`Self::motion_shown`] would tell.
+    /// Kept already when there was such a repaint, for it asked the same.
+    fn moving_on_canvas(&self) -> HashMap<String, Moved> {
+        if !self.playing {
+            return HashMap::new();
+        }
+        self.on_screen(&self.motions_shown())
+    }
+
     /// `moving` — [`Self::motions_shown`] — cut down to what is on screen: what the picture
     /// of this moment has moving in it. On screen **where the show has it**, as the
     /// painter culls it (`render/bounds.rs` › `intersects_viewport_shown`): what moves
-    /// out of sight is nobody's picture, and what an act carries into sight is one.
+    /// out of sight is nobody's picture, and what an act carries into sight is one. And
+    /// where a peer has it, while they hold it.
     fn on_screen(&self, moving: &HashMap<String, Moved>) -> HashMap<String, Moved> {
         let visible = crate::camera::visible_world_rect(self.camera, self.width, self.height);
+        let previews = self.previews();
         let in_window = |id: &String, moved: &Moved| {
             self.scene.get(id).is_some_and(|element| {
+                let element = Self::as_shown(element, &previews);
                 crate::render::bounds::intersects_viewport_shown(element, Some(moved), &visible)
             })
         };

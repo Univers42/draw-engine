@@ -1235,7 +1235,7 @@ fn a_smooth_scene_is_laid_end_to_end_on_its_own_clock_to_the_last_bit() {
 
 use draw_engine::render::bounds::intersects_viewport_shown;
 use draw_engine::render::reveal::travels;
-use draw_engine::render::scroll::{kept_key, live_span, motion_cull, KeptPart};
+use draw_engine::render::scroll::{kept_key, layer_key, live_span, motion_cull, KeptPart};
 use draw_engine::scene::frame::{frame_clip_bounds, needs_frame_clip};
 use draw_engine::scene::motion::{scene_motion_arriving, Motion, MotionKind, Moved};
 use draw_engine::scene::rig::Joint;
@@ -1796,13 +1796,6 @@ fn a_moving_camera_is_handed_the_scene_just_past_the_edge() {
 /// it holds where it is **shown**.
 #[test]
 fn what_somebody_else_is_moving_is_worked_out_wherever_its_frame_was() {
-    let peer = |preview: Vec<DrawElement>| Peer {
-        id: "p".into(),
-        name: "P".into(),
-        color: "#f00".into(),
-        holds: Vec::new(),
-        preview,
-    };
     let mut engine = film_engine(long_film(4));
     look_at_scene(&mut engine, 3);
     engine.set_playback_at("s3", 1000.0, Some(9000.0));
@@ -1813,12 +1806,12 @@ fn what_somebody_else_is_moving_is_worked_out_wherever_its_frame_was() {
     // The first scene's frame, brought beside the one being played.
     let mut frame = get(&engine, "s0");
     frame.x = 3.0 * APART + 500.0;
-    engine.set_peers(vec![peer(vec![frame])]);
+    engine.set_peers(preview_of(vec![frame]));
     assert!(engine.motions_now().contains_key("body0"));
     // Its body alone, out of its frame and on this screen: cut away, as it was.
     let mut body = get(&engine, "body0");
     body.x = 3.0 * APART + 500.0;
-    engine.set_peers(vec![peer(vec![body])]);
+    engine.set_peers(preview_of(vec![body]));
     let view = engine.paint_view();
     assert!(view.elements.iter().any(|el| el.id == "body0"), "on screen");
     assert_eq!(view.frame_clips["body0"].min_x, 0.0, "cut at its own frame");
@@ -1982,4 +1975,195 @@ fn whatever_the_film_a_picture_is_the_one_with_every_scene_worked_out() {
     }
     assert!(moving > 1000, "things moved in them: {moving}");
     assert!(left_out > 1000, "and things were left out: {left_out}");
+}
+
+// ---------------------------------------------------------------------------
+// Whether a frame is owed: what is on the canvas is the last picture painted, and it may have
+// been painted since the last moment told — of the board through another camera.
+// ---------------------------------------------------------------------------
+
+/// Something in the second scene walks right across it, and so out of the left half of it.
+/// With `cloud`, a thing of the first is carried over the second, where its own frame hides it.
+fn walker_leaving(cloud: bool) -> Vec<DrawElement> {
+    let walks = |id: &str, scene: usize, dx: f64| {
+        let at = scene as f64 * APART + 100.0;
+        let mut element = held(box_at(at, 300.0, 50.0, 90.0), id, &format!("s{scene}"));
+        element.acts = Some(vec![Act {
+            over: Some(4000.0),
+            dx: Some(dx),
+            ..Act::new(0.0)
+        }]);
+        element
+    };
+    let mut film = vec![film_frame(0), film_frame(1), walks("walker", 1, 800.0)];
+    if cloud {
+        film.push(walks("cloud", 0, APART + 100.0));
+    }
+    film
+}
+
+fn shows(engine: &DrawEngine, id: &str) -> bool {
+    painted(engine).0.iter().any(|(shown, ..)| shown == id)
+}
+
+fn preview_of(preview: Vec<DrawElement>) -> Vec<Peer> {
+    vec![Peer {
+        id: "p".into(),
+        name: "P".into(),
+        color: "#f00".into(),
+        holds: Vec::new(),
+        preview,
+    }]
+}
+
+/// Paused, the camera taken to where something is, and the slider moved on until it has left:
+/// it was painted since the last moment, so the moment it is gone is owed a frame.
+#[test]
+fn what_a_pan_brought_on_screen_and_the_next_moment_takes_off_it_is_painted_away() {
+    for cloud in [false, true] {
+        let mut engine = film_engine(walker_leaving(cloud));
+        engine.set_camera(camera_on(APART + 500.0, 0.0, 500.0));
+        engine.set_playback_at("s1", 1000.0, Some(9000.0));
+        assert!(engine.take_dirty() && !shows(&engine, "walker"));
+        engine.set_camera(camera_on(APART, 0.0, 500.0));
+        assert!(engine.take_dirty() && shows(&engine, "walker"));
+        engine.set_playback_at("s1", 3500.0, Some(11_500.0));
+        assert!(!shows(&engine, "walker"));
+        assert!(engine.is_dirty(), "a frame is owed, cloud {cloud}");
+    }
+}
+
+/// The same of a window made wider, of a thing somebody else put on screen, and of one they
+/// are only holding there.
+#[test]
+fn what_anything_else_brought_on_screen_is_painted_away_too() {
+    type Bring = fn(&mut DrawEngine);
+    fn moved_left(engine: &DrawEngine) -> DrawElement {
+        let scene = engine.get_scene();
+        let mut walker = scene.into_iter().find(|el| el.id == "walker").expect("it");
+        walker.x -= 500.0;
+        walker
+    }
+    let wider: Bring = |engine| engine.set_viewport(1500.0, 600.0, 1.0);
+    let edited: Bring = |engine| {
+        let mut walker = moved_left(engine);
+        walker.version += 1;
+        assert!(engine.apply_remote_patch(&scene_to_json(&[walker])));
+    };
+    let held_there: Bring = |engine| engine.set_peers(preview_of(vec![moved_left(engine)]));
+    for (why, bring) in [
+        ("a wider window", wider),
+        ("an edit", edited),
+        ("a peer's hold", held_there),
+    ] {
+        // It sets off just right of the window, which is the left half of its scene.
+        let mut film = walker_leaving(false);
+        film[2].x += 450.0;
+        let mut engine = film_engine(film);
+        engine.set_camera(camera_on(APART, 0.0, 500.0));
+        engine.set_playback_at("s1", 1000.0, Some(9000.0));
+        assert!(engine.take_dirty() && !shows(&engine, "walker"), "{why}");
+        bring(&mut engine);
+        assert!(engine.take_dirty() && shows(&engine, "walker"), "{why}");
+        engine.set_playback_at("s1", 3900.0, Some(11_900.0));
+        assert!(!shows(&engine, "walker"), "{why}: it has left");
+        assert!(engine.is_dirty(), "{why}: a frame is owed");
+    }
+}
+
+/// Looked away from and back with nothing painted between, while the thing got where it was
+/// going: the picture kept from before is not taken for the one there is now.
+#[test]
+fn a_look_elsewhere_between_two_moments_does_not_bring_an_old_picture_back() {
+    let mut engine = film_engine(walker_leaving(false));
+    look_at_scene(&mut engine, 1);
+    engine.set_playback_at("s1", 1000.0, Some(9000.0));
+    assert!(engine.take_dirty() && shows(&engine, "walker"));
+    let kept = layer_key(&engine.paint_view());
+    look_at_scene(&mut engine, 0);
+    engine.set_playback_at("s1", 5000.0, Some(13_000.0));
+    look_at_scene(&mut engine, 1);
+    engine.set_playback_at("s1", 5016.0, Some(13_016.0));
+    assert!(shows(&engine, "walker"), "stands where it got to");
+    assert_ne!(layer_key(&engine.paint_view()), kept);
+}
+
+/// And it is only what moves: looked at from elsewhere, a scene of still things is not
+/// painted again for being told its next moment.
+#[test]
+fn a_still_scene_is_painted_once_wherever_it_is_looked_at_from() {
+    let still = held(box_at(100.0, 300.0, 50.0, 90.0), "still", "s0");
+    let mut engine = film_engine(vec![film_frame(0), still]);
+    look_at_scene(&mut engine, 0);
+    engine.set_playback_at("s0", 1000.0, Some(1000.0));
+    engine.set_camera(camera_on(50.0, 0.0, 700.0));
+    let _ = engine.take_dirty();
+    let kept = engine.paint_view().reveal_revision;
+    engine.set_playback_at("s0", 1016.0, Some(1016.0));
+    assert!(!engine.is_dirty());
+    assert_eq!(engine.paint_view().reveal_revision, kept);
+}
+
+/// Whatever is done to a film between two moments, what is on the canvas is the picture there
+/// is: painted when a frame is owed and at no other time.
+#[test]
+fn whatever_is_done_a_picture_not_painted_again_is_the_one_on_the_canvas() {
+    let mut seed: u64 = 31_122_026;
+    let mut dice = move |sides: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        ((seed >> 33) as usize) % sides
+    };
+    let (mut kept, mut moving) = (0, 0);
+    for film in 0..300 {
+        let elements = film_by_dice(&mut dice);
+        let scenes = elements.iter().filter(|el| is_frame(el)).count();
+        let mut engine = film_engine(elements);
+        let (mut t, mut show) = (500.0, 3000.0);
+        engine.set_playback_at("s0", t, Some(show));
+        let mut canvas = painted(&engine).0;
+        for step in 0..24 {
+            let done = dice(8);
+            match done {
+                0 | 1 => {
+                    let (x, y) = (dice(4500) as f64 - 300.0, dice(1700) as f64 - 200.0);
+                    engine.set_camera(camera_on(x, y, 200.0 + dice(2500) as f64));
+                }
+                2 => engine.set_viewport(300.0 + dice(2000) as f64, 600.0, 1.0),
+                3 => {
+                    let mut thing = pick(&engine, &mut dice);
+                    thing.x += dice(3000) as f64 - 1500.0;
+                    if dice(2) == 0 {
+                        thing.version += 1;
+                        engine.apply_remote_patch(&scene_to_json(&[thing]));
+                    } else {
+                        engine.set_peers(preview_of(vec![thing]));
+                    }
+                }
+                4 => engine.set_peers(Vec::new()),
+                _ => {
+                    (t, show) = (t + dice(900) as f64, show + 40.0);
+                    let playing = format!("s{}", scenes - 1);
+                    engine.set_playback_at(&playing, t, Some(show));
+                }
+            }
+            let now = painted(&engine).0;
+            if engine.take_dirty() {
+                canvas = now;
+            } else {
+                kept += 1;
+                assert_eq!(canvas, now, "film {film}, step {step}, did {done}");
+            }
+            moving += canvas
+                .iter()
+                .filter(|(_, moved, _)| moved.is_some())
+                .count();
+        }
+    }
+    assert!(kept > 300, "some are not painted again: {kept}");
+    assert!(moving > 1000, "and things move in them: {moving}");
+}
+
+fn pick(engine: &DrawEngine, dice: &mut impl FnMut(usize) -> usize) -> DrawElement {
+    let mut scene = engine.get_scene();
+    scene.swap_remove(dice(scene.len()))
 }
