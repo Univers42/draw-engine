@@ -2166,3 +2166,77 @@ fn a_frame_a_peer_is_moving_takes_what_is_dropped_where_it_is_seen() {
     drag(&mut engine, (540.0, 130.0), (580.0, 130.0));
     assert_eq!(child_frame_of(&engine, "child").as_deref(), Some("scene"));
 }
+
+/// A group is in one frame, so what of it a peer holds is given the frame with the rest, though
+/// it does not move: left as it was, half the group would be cut off and half float whole.
+#[test]
+fn one_of_a_group_that_a_peer_holds_is_given_the_frame_with_the_rest() {
+    let near = in_group(thing("near", [600.0, 100.0, 80.0, 60.0], None), "g");
+    let far = in_group(thing("far", [700.0, 100.0, 80.0, 60.0], None), "g");
+    let mut engine = engine_with_scene(vec![near, far, the_scene()]);
+    engine.set_peers(ana(&["far"], Vec::new()));
+    drag(&mut engine, (640.0, 130.0), (390.0, 130.0));
+    assert_close(the(&engine, "near").x, 350.0);
+    assert_close(the(&engine, "far").x, 700.0);
+    for id in ["near", "far"] {
+        let frame = child_frame_of(&engine, id);
+        assert_eq!(frame.as_deref(), Some("scene"), "{id}");
+    }
+}
+
+/// D11 for part of a group too: moved about in the locked scene it is in, it is still in it, and
+/// so still in its group. Ours, as for a single one
+/// ([`a_locked_frame_takes_nothing_dropped_in_it_and_keeps_its_own`]).
+#[test]
+fn part_of_a_group_moved_about_in_a_locked_frame_stays_in_both() {
+    let boxed = |id: &str, x: f64| in_group(thing(id, [x, 100.0, 80.0, 60.0], Some("scene")), "g");
+    let board = vec![boxed("a", 100.0), boxed("b", 250.0), locked(the_scene())];
+    let mut engine = engine_with_scene(board);
+    engine.handle_double_click(140.0, 130.0);
+    assert!(engine.editing_group_id().is_some(), "setup: entered");
+    drag(&mut engine, (140.0, 130.0), (140.0, 200.0));
+    let a = the(&engine, "a");
+    assert_close(a.y, 170.0);
+    assert_eq!(a.frame_id.as_deref(), Some("scene"));
+    assert_eq!(a.group_ids, ["g"]);
+}
+
+/// A locked thing selected with what is dragged stays where it is, and in the frame it is in.
+#[test]
+fn a_locked_thing_selected_with_what_is_dragged_keeps_its_frame() {
+    let fixed = locked(thing("fixed", [100.0, 100.0, 60.0, 60.0], Some("scene")));
+    let loose = thing("loose", [600.0, 100.0, 60.0, 60.0], Some("scene"));
+    let mut engine = engine_with_scene(vec![fixed, loose, the_scene()]);
+    engine.select(vec!["fixed".into(), "loose".into()]);
+    assert_eq!(engine.get_selection().len(), 2, "setup: both are held");
+    drag(&mut engine, (630.0, 130.0), (630.0, 400.0));
+    assert_eq!(child_frame_of(&engine, "loose"), None);
+    assert_close(the(&engine, "fixed").y, 100.0);
+    assert_eq!(child_frame_of(&engine, "fixed").as_deref(), Some("scene"));
+}
+
+/// Whether some of a group is over the frame is asked of where each of it is shown, and of that
+/// frame: not of another that others of the group are in.
+#[test]
+fn a_group_is_cut_by_where_its_members_are_shown() {
+    let near = in_group(straddler(), "g");
+    let far = in_group(thing("far", [500.0, 100.0, 60.0, 60.0], Some("scene")), "g");
+    let mut other = frame_at(20.0, 500.0, 200.0, 100.0);
+    other.id = "other".into();
+    let astray = in_group(
+        thing("astray", [500.0, 300.0, 60.0, 60.0], Some("other")),
+        "g",
+    );
+    let mut engine = engine_with_scene(vec![near.clone(), far, astray, the_scene(), other]);
+    let cut = |engine: &DrawEngine| {
+        let mut ids: Vec<_> = engine.paint_view().frame_clips.into_keys().collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(cut(&engine), ["far", "straddler"]);
+    // Ana makes it narrower from the left: clear of the scene, and still its own.
+    let mut shown = near;
+    (shown.x, shown.width) = (420.0, 30.0);
+    engine.set_peers(ana(&["straddler"], vec![shown]));
+    assert!(cut(&engine).is_empty(), "none of it is in now");
+}
