@@ -147,17 +147,17 @@ pub enum PaintedFor {
 
 /// Whether a stroke in `color` is painted at all.
 ///
-/// A line in no colour leaves every pixel as it was, and costs what any line does. An
-/// element with no outline has one all the same, stored as `transparent`: on a board of
-/// filled shapes that was 9,000 strokes a repaint.
+/// A line in no colour paints nothing, and costs what any line does. An element with no
+/// outline has one all the same, stored as `transparent`: on a board of filled shapes that
+/// was 9,000 strokes a repaint. So the board leaves them out.
 ///
-/// **The one place this is decided**, for every element's line on every canvas. The answer
-/// is the same for the board and for a file; to paint files as they were before it, add
-/// `|| picture == PaintedFor::File`.
+/// **A file does not.** WebKit rounds what is under such a stroke, now and then, by 1 or 2 of
+/// 255, and a picture that is kept or sent is the one it always was, value for value.
+///
+/// **The one place this is decided**, for every element's line on every canvas.
 ///
 /// Caveat: `color` is read by [`crate::scene::is_transparent`], so a clear colour written
-/// another way — `rgba(0, 0, 0, 0)` — is still stroked, and paints nothing as ever.
+/// another way — `rgba(0, 0, 0, 0)` — is stroked on the board too.
 pub fn stroke_is_painted(color: &str, picture: PaintedFor) -> bool {
-    let _ = picture;
-    !crate::scene::is_transparent(color)
+    picture == PaintedFor::File || !crate::scene::is_transparent(color)
 }

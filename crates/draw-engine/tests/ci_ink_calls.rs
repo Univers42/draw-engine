@@ -35,11 +35,12 @@ const CLEAR: [&str; 7] = [
 ];
 
 #[test]
-fn a_stroke_in_no_colour_is_not_painted_on_the_board_or_in_a_file() {
+fn a_stroke_in_no_colour_is_left_out_of_the_board_and_of_no_file() {
+    for color in CLEAR {
+        assert!(!stroke_is_painted(color, PaintedFor::Board), "{color:?}");
+        assert!(stroke_is_painted(color, PaintedFor::File), "{color:?}");
+    }
     for picture in [PaintedFor::Board, PaintedFor::File] {
-        for color in CLEAR {
-            assert!(!stroke_is_painted(color, picture), "{color:?} {picture:?}");
-        }
         for color in [
             "#1e1e1e",
             "#00000001",
