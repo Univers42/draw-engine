@@ -106,7 +106,12 @@ fn a_tracing_picture_is_in_no_item() {
         "traced",
     );
     picture.underlay = Some(true);
-    let mut engine = engine_with_scene(vec![picture, named(box_at(0.0, 0.0, 9.0, 9.0), "drawn")]);
+    picture.frame_id = Some("scene".into());
+    let mut engine = engine_with_scene(vec![
+        picture,
+        named(box_at(0.0, 0.0, 9.0, 9.0), "drawn"),
+        named(frame_at_origin(400.0), "scene"),
+    ]);
     assert!(
         engine
             .get_scene()
@@ -117,6 +122,10 @@ fn a_tracing_picture_is_in_no_item() {
 
     engine.select(vec!["traced".into(), "drawn".into()]);
     assert_eq!(ids_of(&item_of(&engine)), ["drawn"]);
+
+    // A scene brings what it holds, but for what it is only drawn over.
+    engine.select(vec!["scene".into()]);
+    assert_eq!(ids_of(&item_of(&engine)), ["scene"]);
 
     engine.select(vec!["traced".into()]);
     assert_eq!(
