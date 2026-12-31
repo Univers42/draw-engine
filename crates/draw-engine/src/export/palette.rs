@@ -282,7 +282,11 @@ pub(crate) fn parse_css_color(color: &str) -> Option<(u8, u8, u8, f64)> {
 
 /// `#RGB`, `#RGBA`, `#RRGGBB` and `#RRGGBBAA` — the four hex shapes the oracle's own tests
 /// pin (`colors.test.ts@1118751f:78-81, 85-99`).
-fn parse_hex(hex: &str) -> Option<(u8, u8, u8, f64)> {
+pub(super) fn parse_hex(hex: &str) -> Option<(u8, u8, u8, f64)> {
+    // `from_str_radix` reads `+f` as a number, and no browser does.
+    if !hex.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+        return None;
+    }
     let nibble = |i: usize| u8::from_str_radix(hex.get(i..i + 1)?, 16).ok();
     let byte = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
     let alpha = |a: u8| f64::from(a) / 255.0;

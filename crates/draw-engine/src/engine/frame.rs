@@ -202,12 +202,12 @@ impl<'a> PaintView<'a> {
     }
 }
 
-/// Where the frames go: the clip box for each child that pokes out of its frame, by child
-/// id, and each frame's name anchor with its label and the frame it belongs to.
-type FrameChrome = (
-    std::collections::HashMap<String, WorldBounds>,
-    Vec<(crate::camera::Point, String, String)>,
-);
+/// The edge of its frame for each child that pokes out of it, by child id.
+type FrameClips = std::collections::HashMap<String, WorldBounds>;
+/// What peers are doing right now, by id (`peers.rs`).
+type Previews<'a> = std::collections::HashMap<&'a str, &'a DrawElement>;
+/// Each frame's name anchor, with its label and the frame it belongs to.
+type FrameNames = Vec<(crate::camera::Point, String, String)>;
 
 /// A mark set with nothing in it, for a view that must not inherit the editor's.
 ///
@@ -335,47 +335,75 @@ impl DrawEngine {
             .is_some_and(|m| (m.x - focus.x).hypot(m.y - focus.y) < 0.01 / self.camera.scale)
     }
 
-    /// Where the frame chrome goes: every frame `visible` reaches, its name anchor and
-    /// label, and the clip box for each child that pokes out of it.
-    ///
-    /// Frame chrome, decided here so every host paints the same boundaries and clips the
-    /// same children. A host is handed boxes and labels, not rules.
-    fn frame_chrome(&self, visible: &WorldBounds) -> FrameChrome {
-        let mut frame_clips = std::collections::HashMap::new();
-        let mut frame_names = Vec::new();
-        for frame in self.scene.iter_ordered().filter(|el| {
-            crate::scene::is_frame(el)
-                && !el.is_deleted
-                && crate::render::bounds::intersects_viewport(el, visible)
-        }) {
+    /// The names to paint: of every frame `visible` reaches. Decided here, as the clips
+    /// are, so every host paints the same ones.
+    fn frame_names(&self, visible: &WorldBounds) -> FrameNames {
+        // Not while a scene is played: a frame is the camera's, and its name would be
+        // a caption nobody wrote (`engine/playback.rs` › `set_playback`).
+        if self.playing {
+            return Vec::new();
+        }
+        self.scene
+            .iter_ordered()
+            .filter(|el| {
+                crate::scene::is_frame(el)
+                    && !el.is_deleted
+                    && crate::render::bounds::intersects_viewport(el, visible)
+            })
             // Never blank: a rename emptied to nothing shows the generic default, exactly
             // as the oracle's `getFrameLikeTitle` does.
-            // Not while a scene is played: a frame is the camera's, and its name would be
-            // a caption nobody wrote (`engine/playback.rs` › `set_playback`).
-            if !self.playing {
-                frame_names.push((
+            .map(|frame| {
+                (
                     crate::scene::frame_name_anchor(frame),
                     crate::scene::frame_display_name(frame),
                     frame.id.clone(),
-                ));
-            }
-            let clip = crate::scene::frame_clip_bounds(frame);
-            for child_id in crate::scene::frame_children(self.scene.iter_ordered(), &frame.id) {
-                if let Some(child) = self.scene.get(&child_id) {
-                    if crate::scene::needs_frame_clip(child, frame) {
-                        frame_clips.insert(child_id, clip);
-                    }
-                }
-            }
-        }
-        (frame_clips, frame_names)
+                )
+            })
+            .collect()
+    }
+
+    /// The edge of its frame for each of `painted` that pokes out of it, wherever that frame
+    /// is: a window onto a region hides what is past its edge when the edge itself is out of
+    /// sight too.
+    ///
+    /// Asked of what is painted, one parent looked up for each, and never of the frames in
+    /// view, as the oracle does it: every visible element, its containing frame out of the
+    /// whole scene, a clip if it needs one
+    /// (`packages/excalidraw/renderer/staticScene.ts@1118751f:330-391`,
+    /// `packages/element/src/frame.ts@1118751f:790-813`).
+    ///
+    /// `previews` is what of it a peer is changing, as `painted` has it: a frame is where it
+    /// is **shown**, as its children are (`staticScene.ts@1118751f:361-365`). Empty for a
+    /// picture of the committed scene.
+    pub(super) fn clips_of(&self, painted: &[&DrawElement], previews: &Previews<'_>) -> FrameClips {
+        painted
+            .iter()
+            .filter_map(|child| {
+                let frame = self.shown_frame(child.frame_id.as_deref()?, previews)?;
+                crate::scene::needs_frame_clip(child, frame)
+                    .then(|| (child.id.clone(), crate::scene::frame_clip_bounds(frame)))
+            })
+            .collect()
+    }
+
+    /// The frame `id` as it is on the screen: a peer's preview of it when there is one.
+    pub(super) fn shown_frame<'a>(
+        &'a self,
+        id: &str,
+        previews: &Previews<'a>,
+    ) -> Option<&'a DrawElement> {
+        previews
+            .get(id)
+            .copied()
+            .or_else(|| self.scene.get(id))
+            .filter(|frame| crate::scene::is_frame(frame) && !frame.is_deleted)
     }
 
     /// Adds to `clips` the edge of its scene for everything the show has moved from where
     /// it rests: what is in `motion`, and what is travelling in — built, dropped, slid or
     /// grown (`render/reveal.rs` › `travels`).
     ///
-    /// [`Self::frame_chrome`] clips a child only when it pokes out of its frame **as it
+    /// [`Self::clips_of`] clips a child only when it pokes out of its frame **as it
     /// is stored**, and that is the one thing the show changes: a cloud wholly inside its
     /// scene drifts past the edge, and a sign that slides in starts outside the window it
     /// slides into. A frame is a window onto a region, moving or not, so each of them is
@@ -386,8 +414,9 @@ impl DrawEngine {
     /// show is in it.
     fn clip_what_the_show_moves(
         &self,
-        clips: &mut std::collections::HashMap<String, WorldBounds>,
+        clips: &mut FrameClips,
         motion: &std::collections::HashMap<String, crate::scene::motion::Moved>,
+        previews: &Previews<'_>,
     ) {
         let travelling = self
             .reveal
@@ -404,8 +433,7 @@ impl DrawEngine {
                 .scene
                 .get(id)
                 .and_then(|element| element.frame_id.as_deref())
-                .and_then(|frame| self.scene.get(frame))
-                .filter(|frame| crate::scene::is_frame(frame) && !frame.is_deleted);
+                .and_then(|frame| self.shown_frame(frame, previews));
             if let Some(frame) = frame {
                 clips.insert(id.clone(), crate::scene::frame_clip_bounds(frame));
             }
@@ -444,13 +472,14 @@ impl DrawEngine {
     ) -> PaintView<'a> {
         let camera = frame.camera();
         let visible = crate::camera::visible_world_rect(camera, frame.width, frame.height);
-        let (frame_clips, frame_names) = self.export_frame_chrome(&visible, frame);
+        let elements = self.export_elements(elements);
+        let (frame_clips, frame_names) = self.export_frame_chrome(&visible, &elements, frame);
         let mut view = self.paint_view();
         view.camera = camera;
         view.width = frame.width;
         view.height = frame.height;
         self.set_export_view_scale(&mut view, frame);
-        view.elements = self.export_elements(elements);
+        view.elements = elements;
         view.frame_clips = frame_clips;
         view.frame_names = frame_names;
         without_editor_chrome(&mut view);
@@ -512,25 +541,28 @@ impl DrawEngine {
     fn export_frame_chrome(
         &self,
         visible: &WorldBounds,
+        painted: &[&DrawElement],
         frame: &crate::export::ExportFrame,
-    ) -> FrameChrome {
-        let (mut clips, mut names) = self.frame_chrome(visible);
-        if !frame.frame_labels {
-            names.clear();
-        }
-        if !frame.frame_clip {
-            clips.clear();
-        }
+    ) -> (FrameClips, FrameNames) {
+        let clips = if frame.frame_clip {
+            self.clips_of(painted, &Previews::new())
+        } else {
+            FrameClips::new()
+        };
+        let names = if frame.frame_labels {
+            self.frame_names(visible)
+        } else {
+            Vec::new()
+        };
         (clips, names)
     }
 
     /// The board through `camera` onto a square of `side` pixels, one to one, with none of
     /// the editor's furniture and **no element in it**: what a colour is sampled by
     /// (`sample.rs`), which puts one in at a time. Cut off at the edge of its frame, as on
-    /// screen.
+    /// screen: the clips are the ones the screen has, and what is only past its edge has none
+    /// yet ([`Self::sample_view`]).
     pub(super) fn bare_view(&self, camera: Camera, side: f64) -> PaintView<'_> {
-        let visible = crate::camera::visible_world_rect(camera, side, side);
-        let (frame_clips, _) = self.frame_chrome(&visible);
         let mut view = self.paint_view();
         view.camera = camera;
         view.width = side;
@@ -540,7 +572,6 @@ impl DrawEngine {
         view.in_motion = false;
         view.grid.enabled = false;
         view.elements = Vec::new();
-        view.frame_clips = frame_clips;
         view.frame_names = Vec::new();
         without_editor_chrome(&mut view);
         view
@@ -633,9 +664,7 @@ impl DrawEngine {
             Some(super::Interaction::CornerRadius { corner, .. }) => Some(*corner),
             _ => None,
         };
-        let (mut frame_clips, frame_names) = self.frame_chrome(&visible);
         let motion = self.motions_now();
-        self.clip_what_the_show_moves(&mut frame_clips, &motion);
         let joint_marks = self.joint_marks(&motion);
         let hand = self.hand_shown(&motion);
         // A pose that moves what is selected: its frame goes where it is shown, and no
@@ -704,6 +733,8 @@ impl DrawEngine {
                 }
             }
         }
+        let mut frame_clips = self.clips_of(&elements, &previews);
+        self.clip_what_the_show_moves(&mut frame_clips, &motion, &previews);
         // The flowchart cluster being previewed while Ctrl/Cmd is held: not in the scene
         // either, until the commit adds it. See `engine/flowchart.rs`.
         let flowchart_pending: Vec<&DrawElement> = self
@@ -773,7 +804,7 @@ impl DrawEngine {
             marquee,
             lasso,
             frame_clips,
-            frame_names,
+            frame_names: self.frame_names(&visible),
             laser: self.laser.outlines(self.now_ms, self.camera.scale),
             laser_color: crate::interaction::DEFAULT_LASER_COLOR.to_string(),
             peer_lasers: self.peer_laser_outlines(),

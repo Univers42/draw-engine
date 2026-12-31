@@ -130,7 +130,7 @@ fn the_square_is_the_boards_own_pixels_round_the_point() {
         scale: 3.0,
     };
     let at = engine.screen_to_world(140.0, 90.0);
-    let view = engine.sample_view(140.0, 90.0);
+    let view = engine.sample_view(140.0, 90.0, &[]);
     let middle = f64::from(SAMPLE_SIDE) / 2.0;
     let shown = world_to_screen(view.camera, at.x, at.y);
     assert_close(shown.x, middle);
@@ -193,7 +193,213 @@ fn what_its_scene_cuts_off_is_not_under_the_point() {
     // At the edge itself both are there, and the painter has the edge to cut it off at.
     assert!(under(&engine, 100.0).contains(&"child".to_owned()));
     assert!(engine
-        .sample_view(100.0, 50.0)
+        .sample_view(100.0, 50.0, &engine.sampled_at(100.0, 50.0))
         .frame_clips
         .contains_key("child"));
+}
+
+/// Every way of writing a colour a board can hold: nothing checks one on its way in, and a
+/// canvas paints them all.
+#[test]
+fn a_line_is_picked_whatever_way_its_colour_is_written() {
+    let red = square(|_, _| [255, 0, 0, 255]);
+    for own in [
+        "red",
+        "RED",
+        "rgb(255 0 0)",
+        "RGB(100%, 0%, 0%)",
+        "rgba(255, 0, 0, 80%)",
+        "hsl(0, 100%, 50%)",
+        "hsla(1turn 100% 50% / 0.5)",
+        "hwb(0 0% 0%)",
+        "lab(54.29% 80.8 69.9)",
+        "lch(54.29 106.8 40.86)",
+        "oklab(62.8% 0.2249 0.1258)",
+        "oklch(0.628 0.2577 29.23)",
+    ] {
+        assert_eq!(
+            sampled_colour(&red, &[own, "#ffffff"]).as_deref(),
+            Some(own),
+            "{own}"
+        );
+    }
+    let purple = square(|_, _| [102, 51, 153, 255]);
+    assert_eq!(
+        sampled_colour(&purple, &["darkslateblue", "rebeccapurple"]).as_deref(),
+        Some("rebeccapurple")
+    );
+    // And one of those that paints nothing is no answer.
+    for clear in ["rgba(255, 0, 0, 0%)", "hsl(0 100% 50% / 0)"] {
+        assert_eq!(
+            sampled_colour(&red, &[clear, "crimson"]).as_deref(),
+            Some("crimson"),
+            "{clear}"
+        );
+    }
+}
+
+#[test]
+fn a_see_through_mark_is_painted_solid_whatever_way_its_colour_is_written() {
+    let mut mark = filled(box_at(20.0, 20.0, 100.0, 100.0));
+    mark.background_color = "hsl(0 100% 50% / 0.3)".into();
+    let mut engine = engine_with_scene(vec![mark]);
+    engine.set_viewport(800.0, 600.0, 2.0);
+    let under = engine.sampled_at(60.0, 60.0);
+    assert_eq!(under[0].0.background_color, "#ff0000");
+    assert_eq!(under[0].1[1], "hsl(0 100% 50% / 0.3)");
+}
+
+#[test]
+fn paper_named_by_a_word_is_that_paper() {
+    let mut engine = engine_with_scene(vec![]);
+    let mut theme = light_theme();
+    theme.background = "ivory".into();
+    engine.set_theme(theme);
+    assert_eq!(engine.paper_colour(), "#fffff0");
+}
+
+/// A canvas paints more ways of writing a colour than the engine reads. One of a thing's
+/// colours unread, the other is the answer only where it is what is there.
+#[test]
+fn a_colour_that_cannot_be_read_never_gives_the_other_one_for_it() {
+    let red = square(|_, _| [255, 0, 0, 255]);
+    let white = square(|_, _| [254, 255, 255, 255]);
+    for unread in ["currentColor", "color(srgb 1 0 0)", "rgb(calc(255) 0 0)"] {
+        for own in [[unread, "#ffffff"], ["#ffffff", unread]] {
+            assert_eq!(
+                sampled_colour(&red, &own).as_deref(),
+                Some("#ff0000"),
+                "{own:?}: the colour that is seen"
+            );
+            assert_eq!(
+                sampled_colour(&white, &own).as_deref(),
+                Some("#ffffff"),
+                "{own:?}"
+            );
+        }
+        // Nothing read at all: the pixel under the point, and no mean with what is round it.
+        let edge = square(|x, _| {
+            if x <= 2 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            }
+        });
+        assert_eq!(sampled_colour(&edge, &[unread]).as_deref(), Some("#ff0000"));
+    }
+}
+
+/// The square reaches 2.5 pixels past the window. A thing painted only there is not on the
+/// screen, so the screen has no edge to cut it off at, and its ink within a pixel of the
+/// point answers.
+#[test]
+fn what_sticks_out_of_its_scene_just_past_the_window_is_cut_off_too() {
+    let mut frame = create_element_default(
+        DrawElementType::Frame,
+        Geometry {
+            x: -1000.0,
+            y: 0.0,
+            width: 982.0,
+            height: 1000.0,
+        },
+    );
+    frame.id = "scene".into();
+    // Its ink ends 0.6 pixels left of the window, and its scene 1.8.
+    let mut child = filled(box_at(-500.0, 200.0, 494.0, 600.0));
+    child.id = "child".into();
+    child.frame_id = Some("scene".into());
+    let mut engine = engine_with_scene(vec![child, frame.clone()]);
+    engine.set_viewport(300.0, 300.0, 1.0);
+    engine.camera = Camera {
+        x: 0.0,
+        y: 0.0,
+        scale: 0.1,
+    };
+    assert!(engine.paint_view().elements.is_empty(), "out of the window");
+    let under = engine.sampled_at(0.0, 50.0);
+    assert!(under.iter().any(|(el, _)| el.id == "child"));
+    let view = engine.sample_view(0.0, 50.0, &under);
+    assert_eq!(
+        view.frame_clips.get("child"),
+        Some(&frame_clip_bounds(&frame))
+    );
+}
+
+/// What a browser does not paint is not answered as a colour: CSS Color 4, sections 4 to 9.
+/// Commas are the old way of `rgb()` and `hsl()` alone, and it is stricter than the new one.
+#[test]
+fn what_a_browser_would_not_paint_is_no_colour() {
+    let red = square(|_, _| [255, 0, 0, 255]);
+    let answered: Vec<&str> = [
+        // Never with commas.
+        "hwb(0,0%,0%,0.5)",
+        "hwb(0, 0%, 0%)",
+        "lab(54.29%, 80.8, 69.9)",
+        "lch(54.29, 106.8, 40.86)",
+        "oklab(62.8%, 0.2249, 0.1258)",
+        "oklch(0.628, 0.2577, 29.23)",
+        // Commas and spaces mixed, and the slash with commas.
+        "rgb(255, 0 0)",
+        "rgb(255 0, 0)",
+        "rgb(255 0 0, 0.5)",
+        "rgba(255, 0, 0 / 0.5)",
+        "hsla(0, 100%, 50% / 0.5)",
+        // No slash, two, or one with nothing after it.
+        "rgb(255 0 0 0.5)",
+        "hwb(0 0% 0% 0.5)",
+        "rgb(255 / 0 0)",
+        "rgb(255 0 0 / 0.5 / 0.5)",
+        "rgb(255 0 0 /)",
+        // One missing between commas, or one too many.
+        "rgb(255,,0,0)",
+        "rgb(255, 0, 0,)",
+        "rgb(,255, 0, 0)",
+        "rgb(255, 0, 0, 1, 1)",
+        "rgb(255 0)",
+        // With commas: numbers or percentages and not both, no `none`, and `hsl` in percent.
+        "rgb(100%, 0, 0)",
+        "rgb(255, none, 0)",
+        "rgba(255, 0, 0, none)",
+        "hsl(none, 100%, 50%)",
+        "hsl(0, 100, 50)",
+        // A hue is an angle, and `none` has no unit.
+        "hsl(0% 100% 50%)",
+        "hsl(nonedeg 100% 50%)",
+        "rgb(255 none% 0)",
+        // No number of CSS, and no hex.
+        "rgb(255. 0 0)",
+        "rgb(255\u{a0}0 0)",
+        "#ff0000\u{a0}",
+        "#ff+0+0",
+    ]
+    .into_iter()
+    .filter(|own| sampled_colour(&red, &[own, "#ffffff"]).as_deref() != Some("#ff0000"))
+    .collect();
+    assert_eq!(answered, Vec::<&str>::new());
+}
+
+/// The other side of it: all of these are painted.
+#[test]
+fn both_ways_of_writing_a_colour_function_are_read() {
+    let red = square(|_, _| [255, 0, 0, 255]);
+    for own in [
+        "rgb(255,0,0)",
+        "rgb( 255 , 0 , 0 , .8 )",
+        "rgba(100%,0%,0%,80%)",
+        "rgb(255 0 0/80%)",
+        "rgb(100% 0 none)",
+        "rgba(+255\t-0\n0e3 / 1)",
+        "hsl(0deg,100%,50%,0.5)",
+        "hsl(0 100 50)",
+        "hsla(none 100% 50%)",
+        "hsl(400grad 100% 50%)",
+        "hwb(0 0 0 / 50%)",
+        "oklch(62.8% 0.2577 29.23deg / 0.5)",
+    ] {
+        assert_eq!(
+            sampled_colour(&red, &[own, "#ffffff"]).as_deref(),
+            Some(own),
+            "{own}"
+        );
+    }
 }

@@ -356,3 +356,136 @@ fn an_abandoned_drag_takes_what_they_sent_meanwhile() {
     assert_close(element(&engine, &a).x, 600.0);
     assert_eq!(element(&engine, &a).version, before.version + 1);
 }
+
+// ── A frame somebody else has hold of, 2026-12-30 ───────────────────────────────────
+
+/// Two people on one board: a frame `f` over (100, 100)–(500, 400) and `k` in it, from
+/// `x` and `width` wide. Ana takes the frame by its edge.
+fn ana_and_ben(x: f64, width: f64) -> (DrawEngine, DrawEngine) {
+    let mut frame = create_element_default(
+        DrawElementType::Frame,
+        Geometry {
+            x: 100.0,
+            y: 100.0,
+            width: 400.0,
+            height: 300.0,
+        },
+    );
+    frame.id = "f".into();
+    let mut child = filled(box_at(x, 200.0, width, 60.0));
+    child.id = "k".into();
+    child.frame_id = Some("f".into());
+    let board = || {
+        let mut engine = engine_with_scene(vec![child.clone(), frame.clone()]);
+        engine.set_viewport(1600.0, 900.0, 1.0);
+        engine
+    };
+    let mut ana = board();
+    ana.select(vec!["f".into()]);
+    (ana, board())
+}
+
+/// Ana's gesture as it is now, on Ben's screen.
+fn shown_to(ben: &mut DrawEngine, ana: &DrawEngine) {
+    let mut peer = peer("ana", &["f"]);
+    peer.preview = ana.gesture_elements();
+    assert!(
+        peer.preview.iter().any(|e| e.id == "f") && peer.preview.iter().any(|e| e.id == "k"),
+        "she has the frame, and what is in it goes with it"
+    );
+    ben.set_peers(vec![peer]);
+}
+
+fn edge(engine: &DrawEngine, id: &str) -> Option<(f64, f64)> {
+    let clip = engine.paint_view().frame_clips.get(id).copied()?;
+    Some((clip.min_x, clip.max_x))
+}
+
+/// `dx` further, by the frame's left edge.
+fn drags_the_frame(ana: &mut DrawEngine, dx: f64) {
+    ana.begin_pointer(100.0, 330.0, false, false);
+    ana.move_pointer(100.0 + dx, 330.0, false, false);
+}
+
+#[test]
+fn what_is_inside_a_frame_they_drag_is_not_cut_off_where_the_frame_was() {
+    let (mut ana, mut ben) = ana_and_ben(400.0, 80.0);
+    drags_the_frame(&mut ana, 50.0);
+    shown_to(&mut ben, &ana);
+    assert_eq!(edge(&ana, "k"), None);
+    assert_eq!(
+        edge(&ben, "k"),
+        None,
+        "it is wholly inside, on both screens"
+    );
+}
+
+#[test]
+fn what_sticks_out_of_a_frame_they_drag_is_cut_off_where_the_frame_is_now() {
+    for dx in [50.0, 700.0] {
+        let (mut ana, mut ben) = ana_and_ben(400.0, 300.0);
+        drags_the_frame(&mut ana, dx);
+        shown_to(&mut ben, &ana);
+        assert_eq!(edge(&ana, "k"), Some((100.0 + dx, 500.0 + dx)), "hers");
+        assert_eq!(edge(&ben, "k"), edge(&ana, "k"), "and his, {dx}");
+        // Never let go of: what is committed is what is shown again.
+        ben.set_peers(Vec::new());
+        assert_eq!(edge(&ben, "k"), Some((100.0, 500.0)));
+    }
+}
+
+/// Resizing one makes what is in it live as moving it does, so no kept picture holds the old
+/// edge until she lets go.
+#[test]
+fn what_sticks_out_of_a_frame_they_resize_is_cut_off_at_its_new_edge() {
+    let (mut ana, mut ben) = ana_and_ben(400.0, 300.0);
+    let handles = selection_handles(&element(&ana, "f"), ana.paint_view().handle_layout);
+    let corner = handles.iter().find(|h| h.kind == HandleKind::Se).unwrap();
+    ana.begin_pointer(corner.x, corner.y, false, false);
+    ana.move_pointer(corner.x + 100.0, corner.y + 50.0, false, false);
+    shown_to(&mut ben, &ana);
+    assert_eq!(edge(&ana, "k"), Some((100.0, 600.0)), "she did resize it");
+    assert_eq!(edge(&ben, "k"), Some((100.0, 600.0)));
+    assert!(ben.paint_view().live.contains("k"));
+}
+
+/// An export is of the committed scene: neither the child nor its edge is where she has them.
+#[test]
+fn an_export_cuts_off_at_the_frame_as_it_is_stored_while_they_drag_it() {
+    let (mut ana, mut ben) = ana_and_ben(400.0, 300.0);
+    drags_the_frame(&mut ana, 700.0);
+    shown_to(&mut ben, &ana);
+    let frame = ben.export_frame(&ExportOptions::default());
+    let clip = ben.export_view(&frame).frame_clips["k"];
+    assert_eq!((clip.min_x, clip.max_x), (100.0, 500.0));
+}
+
+/// A colour is picked off what is on the screen, where she has it now.
+#[test]
+fn a_colour_is_picked_off_their_gesture_where_it_shows() {
+    let (mut ana, mut ben) = ana_and_ben(400.0, 300.0);
+    drags_the_frame(&mut ana, 700.0);
+    shown_to(&mut ben, &ana);
+    let under = |x: f64| -> Vec<String> {
+        let found = ben.sampled_at(x, 230.0);
+        found.into_iter().map(|(el, _)| el.id).collect()
+    };
+    assert!(under(1150.0).contains(&"k".to_owned()), "where it is shown");
+    assert!(!under(450.0).contains(&"k".to_owned()), "not where it was");
+    assert!(
+        !under(1300.0).contains(&"k".to_owned()),
+        "nor past the edge"
+    );
+}
+
+/// And cut off where she has the frame now, as the screen cuts it.
+#[test]
+fn a_colour_picked_off_their_gesture_is_cut_off_where_the_frame_shows() {
+    let (mut ana, mut ben) = ana_and_ben(400.0, 300.0);
+    drags_the_frame(&mut ana, 50.0);
+    shown_to(&mut ben, &ana);
+    let under = ben.sampled_at(550.0, 230.0);
+    assert!(under.iter().any(|(el, _)| el.id == "k"));
+    let clip = ben.sample_view(550.0, 230.0, &under).frame_clips["k"];
+    assert_eq!((clip.min_x, clip.max_x), (150.0, 550.0));
+}

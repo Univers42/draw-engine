@@ -256,7 +256,7 @@ pub fn sample_colour(engine: &DrawEngine, sx: f64, sy: f64) -> Option<Sampled> {
         kept.clone()
     })?;
     let under = engine.sampled_at(sx, sy);
-    let mut view = engine.sample_view(sx, sy);
+    let mut view = engine.sample_view(sx, sy, &under);
     for (element, own) in &under {
         view.elements = vec![element];
         // On nothing: its colours are the stored ones, and what it does not cover is clear.

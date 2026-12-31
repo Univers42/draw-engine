@@ -1,5 +1,6 @@
 pub mod base64;
 pub mod clipboard;
+pub(crate) mod css_color;
 pub mod font_face;
 pub mod json;
 pub mod palette;
