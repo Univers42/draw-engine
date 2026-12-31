@@ -2240,3 +2240,37 @@ fn what_somebody_else_shows_of_a_film_is_another_picture_and_their_pointer_is_no
     engine.set_peers(preview_of(Vec::new()));
     assert_ne!(key(&engine), held, "and let go of");
 }
+
+/// The library beside a film: an item is pictured on a small board of its own, painted as the
+/// film is, and what is kept for one board is never the other's. The item here is a scene of
+/// the film itself, with the ids it has there.
+#[test]
+fn an_item_pictured_beside_a_film_takes_nothing_from_it_and_gives_it_nothing() {
+    let mut engine = film_engine(long_film(4));
+    look_at_scene(&mut engine, 3);
+    play_and_hold(&mut engine, "s3", 1500.0, 9000.0, "before");
+    let worked_out = engine.debug_state().show.times_worked_out;
+    let of_scene = |el: &DrawElement| el.id == "s3" || el.frame_id.as_deref() == Some("s3");
+    let mut item = engine.get_scene();
+    item.retain(of_scene);
+    let item = scene_to_json(&item);
+    let mut board = DrawEngine::item_board(&item).expect("it reads");
+    assert!(
+        board.paint_view().motion.is_empty(),
+        "an item is pictured at rest"
+    );
+    // Nor when the item's board shows the same scene, at another moment.
+    board.set_viewport(1000.0, 600.0, 1.0);
+    look_at_scene(&mut board, 3);
+    play_and_hold(&mut board, "s3", 700.0, 700.0, "the item's own board");
+    assert_as_with_every_scene(&engine, "s3", 1500.0, 9000.0, "the film, after");
+    assert_eq!(engine.debug_state().show.times_worked_out, worked_out);
+
+    // Put on the film's board while it is paused, a mover is in the next picture.
+    let centre = (3.0 * APART + 500.0, 100.0);
+    let mover = held(bobbing(box_at(0.0, 0.0, 40.0, 40.0)), "mover", "elsewhere");
+    assert!(engine.insert_items(&[scene_to_json(&[mover])], centre));
+    let put = engine.get_selection().pop().expect("it is selected");
+    play_and_hold(&mut engine, "s3", 1500.0, 9000.0, "an item put in");
+    assert!(engine.paint_view().motion.contains_key(&put));
+}
