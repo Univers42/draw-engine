@@ -56,6 +56,7 @@ import type {
   PngExport,
   RestoreOutcome,
   Sampled,
+  SceneBox,
   ScenePlan,
   SceneShape,
   SceneVoice,
@@ -605,6 +606,11 @@ export class DrawEngine {
   /** Every live embed, where its frame goes in screen pixels, and whether it is on screen. */
   embedFramesJson(): string {
     return this.inner.embedFrames();
+  }
+
+  /** Every scene, in the film's order, and where its frame is painted now, in screen pixels. */
+  sceneBoxes(): SceneBox[] {
+    return parseJson<SceneBox[]>(this.inner.sceneBoxes(), []);
   }
 
   insertImage(

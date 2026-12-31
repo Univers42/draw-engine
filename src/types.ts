@@ -778,6 +778,28 @@ export interface TextEditRequest {
 }
 
 /**
+ * One scene as it is painted now — in the middle of a drag, a peer's included. Screen
+ * pixels: a host lays the back of the scene, and the button that turns it, over these.
+ */
+export interface SceneBox {
+  id: string;
+  /** The name painted over it, the generic one when it has none. */
+  name: string;
+  /** Which scene of the film it is, from 1. */
+  step: number;
+  /** Where it lies in the stack: the higher of two is over the other. */
+  layer: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** How wide the name is painted, from the frame's left edge. */
+  nameWidth: number;
+  /** Whether any of it is on screen. */
+  visible: boolean;
+}
+
+/**
  * A double click opened the input over a frame's name label — Excalidraw's
  * `editingFrame` (`App.tsx@1118751f:2219-2261`, `:2334-2340`). Screen pixels, like
  * `TextEditRequest`, but fixed rather than world units: a frame's name is never scaled

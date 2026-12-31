@@ -17,7 +17,7 @@ impl DrawEngine {
     /// The screen-space box the frame's name label occupies — left, top, width, height —
     /// exactly as `paint_frame_names` (`engine/frame.rs`) draws it: left-aligned, baseline
     /// at the anchor `world_to_screen` puts on screen.
-    fn frame_name_box(&self, frame: &DrawElement) -> (f64, f64, f64, f64) {
+    pub(super) fn frame_name_box(&self, frame: &DrawElement) -> (f64, f64, f64, f64) {
         let name = frame_display_name(frame);
         let anchor = frame_name_anchor(frame);
         let at = crate::world_to_screen(self.camera, anchor.x, anchor.y);

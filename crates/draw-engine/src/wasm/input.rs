@@ -260,6 +260,16 @@ impl WasmEngine {
         serde_json::to_string(&frames).unwrap_or_else(|_| "[]".into())
     }
 
+    /// Every scene of the film and where its frame is on the screen, as JSON.
+    ///
+    /// Screen pixels for the reason [`Self::embed_frames`] gives: the host lays the back of
+    /// a scene, and the button that turns it, over the canvas.
+    #[wasm_bindgen(js_name = sceneBoxes)]
+    pub fn scene_boxes(&self) -> String {
+        let boxes = self.cell.borrow().engine.scene_boxes();
+        serde_json::to_string(&boxes).unwrap_or_else(|_| "[]".into())
+    }
+
     #[wasm_bindgen(js_name = getTool)]
     pub fn get_tool(&self) -> String {
         self.cell.borrow().engine.get_tool().as_str().to_string()
