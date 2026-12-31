@@ -805,3 +805,25 @@ fn a_curve_that_bows_into_sight_is_in_reach_where_it_is_seen() {
     );
     assert!(!dab_marks(&away, (200.0, -4.0)), "on the hidden bow");
 }
+
+/// A wide stroke is seen where its ink is, and its ink is in sight up to half its width past
+/// a middle that is not.
+#[test]
+fn a_stroke_seen_by_its_width_alone_is_in_reach() {
+    let points = |y: f64| [[50.0, y], [350.0, y], [350.0, 100.0]];
+    // Painted from y = 0 to y = 8.
+    let wide = stroke_through(&points(-2.0), 20.0, false);
+    assert!(dab_marks(&wide, (200.0, 4.0)), "on the band in sight");
+    assert!(dab_marks(&wide, (200.0, 17.0)), "nine short of it");
+    assert!(!dab_marks(&wide, (200.0, 19.0)), "eleven short of it");
+    assert!(!dab_marks(&wide, (200.0, -11.0)), "over the edge, too far");
+    // Nothing of this one is in sight along the edge, though its middle is as near.
+    let thin = stroke_through(&points(-2.0), 2.0, false);
+    assert!(!dab_marks(&thin, (200.0, 4.0)), "none of it is seen there");
+    // The sides of a shape, which has no path of its own: its top is hidden but for its ink.
+    let mut hollow = box_at(50.0, -2.0, 300.0, 200.0);
+    hollow.stroke_width = 20.0;
+    assert!(dab_marks(&hollow, (200.0, 4.0)), "the top of a hollow box");
+    hollow.stroke_width = 2.0;
+    assert!(!dab_marks(&hollow, (200.0, 4.0)), "hidden with a thin one");
+}

@@ -498,20 +498,17 @@ pub struct Boundary {
 }
 
 impl Boundary {
-    /// What `window` leaves in sight of it, as boundaries: the runs of its path in there, the
-    /// ends it has in there, and — for ink — the ends the window gives it, where it is seen to
-    /// stop. All of what a stroke can be seen to meet, and nothing it cannot.
+    /// What `window` leaves in sight of it, as boundaries: the runs of its path, the ends it
+    /// has, and — for ink — the ends the window gives it, where it is seen to stop. A path and
+    /// an end are in sight while their ink is, half its width past the window.
     pub fn seen_through(&self, window: &WorldBounds) -> Vec<Boundary> {
-        let mut runs: Vec<Vec<Point>> = Vec::new();
-        for chord in self.path.windows(2) {
-            let Some((from, to)) = clip_segment(chord[0], chord[1], window) else {
-                continue;
-            };
-            match runs.last_mut() {
-                Some(run) if run.last() == Some(&from) => run.push(to),
-                _ => runs.push(vec![from, to]),
-            }
-        }
+        let half = self.half_width;
+        let inked = WorldBounds {
+            min_x: window.min_x - half,
+            min_y: window.min_y - half,
+            max_x: window.max_x + half,
+            max_y: window.max_y + half,
+        };
         let end = |at: Point, half_width: f64| Boundary {
             path: vec![at],
             closed: false,
@@ -526,25 +523,41 @@ impl Boundary {
         if !self.closed {
             seen.extend(
                 own.iter()
-                    .filter(|at| clip_segment(**at, **at, window).is_some())
-                    .map(|at| end(*at, self.half_width)),
+                    .filter(|at| clip_segment(**at, **at, &inked).is_some())
+                    .map(|at| end(*at, half)),
             );
         }
-        if self.half_width > 0.0 {
+        if half > 0.0 {
             seen.extend(
-                runs.iter()
+                self.runs_in(window)
+                    .iter()
                     .flat_map(|run| [run[0], run[run.len() - 1]])
                     .filter(|at| !own.contains(at))
                     .map(|at| end(at, 0.0)),
             );
         }
-        seen.extend(runs.into_iter().map(|path| Boundary {
+        seen.extend(self.runs_in(&inked).into_iter().map(|path| Boundary {
             path,
             // Its ends are the ones above.
             closed: true,
-            half_width: self.half_width,
+            half_width: half,
         }));
         seen
+    }
+
+    /// The runs of its path inside `window`, in order.
+    fn runs_in(&self, window: &WorldBounds) -> Vec<Vec<Point>> {
+        let mut runs: Vec<Vec<Point>> = Vec::new();
+        for chord in self.path.windows(2) {
+            let Some((from, to)) = clip_segment(chord[0], chord[1], window) else {
+                continue;
+            };
+            match runs.last_mut() {
+                Some(run) if run.last() == Some(&from) => run.push(to),
+                _ => runs.push(vec![from, to]),
+            }
+        }
+        runs
     }
 }
 

@@ -1000,14 +1000,18 @@ fn painted_outline(element: &DrawElement) -> Vec<Point> {
         .collect()
 }
 
-/// Whether the swept segment `a -> b` touches what `clip` leaves in sight of `element`. Of
-/// what [`segment_hits_element`] says is touched, what is touched where it can be seen.
+/// Whether the swept segment `a -> b` comes within `tolerance` of what `clip` leaves in sight
+/// of `element`. Of what [`segment_hits_element`] says is touched, what is touched where it can
+/// be seen.
 ///
-/// What paints its inside — a text, a picture, a filled shape — is the part of its area that
-/// is in sight. An open stroke or a hollow shape is the part of its **line** that is: closed
-/// into an area at the edge of the clip, it would be touched where nothing is drawn.
+/// The ink of its line is cut and not the middle of it: a wide stroke whose middle runs just
+/// outside the clip is seen by the half of its width that is in. What paints its inside — a
+/// text, a picture, a filled shape — is in reach by the part of its area in sight too. An open
+/// stroke or a hollow shape is not: closed into an area at the edge of the clip, it would be
+/// touched where nothing is drawn.
 ///
-/// ponytail: half its stroke early at the edge itself.
+/// ponytail: a filled shape cut into several parts has them joined along the edge of the clip
+/// (`clip_polygon`), so a sweep on that edge between two of them touches it.
 pub(crate) fn segment_hits_clipped(
     element: &DrawElement,
     a: Point,
@@ -1015,31 +1019,95 @@ pub(crate) fn segment_hits_clipped(
     tolerance: f64,
     clip: &WorldBounds,
 ) -> bool {
-    let reach = sweep_reach(element, tolerance);
     let outline = painted_outline(element);
+    let half = half_ink(element);
+    let inked = if let [only] = outline.as_slice() {
+        ink_in_reach((*only, *only), half, (a, b), tolerance, clip)
+    } else {
+        outline_edges(&outline, outline_is_closed(element))
+            .into_iter()
+            .any(|edge| ink_in_reach(edge, half, (a, b), tolerance, clip))
+    };
     let paints_inside = if is_point_based(element) {
         encloses_its_interior(element)
     } else {
         has_solid_interior(element)
     };
-    if !paints_inside {
-        if let [only] = outline.as_slice() {
-            return clip_segment(*only, *only, clip).is_some()
-                && distance_to_segment(only.x, only.y, a.x, a.y, b.x, b.y) <= reach;
-        }
-        return outline_edges(&outline, outline_is_closed(element))
-            .into_iter()
-            .filter_map(|(from, to)| clip_segment(from, to, clip))
-            .any(|(from, to)| segment_distance(a, b, from, to) <= reach);
+    inked || (paints_inside && area_in_reach(&outline, (a, b), tolerance, clip))
+}
+
+/// How far the ink of `element`'s line reaches either side of it. None for what has no line of
+/// its own: a text or a picture carries a stroke width that nothing is drawn with. A path's is
+/// counted whatever its colour, as [`sweep_reach`] counts it.
+fn half_ink(element: &DrawElement) -> f64 {
+    let lined = is_point_based(element)
+        || (crate::scene::shape_path::has_visible_stroke(element)
+            && matches!(
+                element.kind,
+                DrawElementType::Rectangle
+                    | DrawElementType::Diamond
+                    | DrawElementType::Ellipse
+                    | DrawElementType::Figure
+            ));
+    if lined {
+        element.stroke_width / 2.0
+    } else {
+        0.0
     }
-    let outline: Vec<[f64; 2]> = outline.into_iter().map(|p| [p.x, p.y]).collect();
+}
+
+/// Whether `sweep` comes within `tolerance` of what `clip` leaves of the ink `half` either side
+/// of the segment `from -> to`, round at its ends.
+fn ink_in_reach(
+    (from, to): (Point, Point),
+    half: f64,
+    sweep: (Point, Point),
+    tolerance: f64,
+    clip: &WorldBounds,
+) -> bool {
+    /// Chords to each round end. The most one strays from the arc is a two-hundredth of `half`.
+    const CHORDS: usize = 16;
+    if segment_distance(sweep.0, sweep.1, from, to) > tolerance + half {
+        return false;
+    }
+    let whole = |p: Point| {
+        (clip.min_x + half..=clip.max_x - half).contains(&p.x)
+            && (clip.min_y + half..=clip.max_y - half).contains(&p.y)
+    };
+    if whole(from) && whole(to) {
+        return true;
+    }
+    let along = (to.y - from.y).atan2(to.x - from.x);
+    let cap = |at: Point, facing: f64| {
+        (0..=CHORDS).map(move |i| {
+            let turn = facing + (i as f64 / CHORDS as f64 - 0.5) * std::f64::consts::PI;
+            Point {
+                x: at.x + half * turn.cos(),
+                y: at.y + half * turn.sin(),
+            }
+        })
+    };
+    let ink: Vec<Point> = cap(to, along)
+        .chain(cap(from, along + std::f64::consts::PI))
+        .collect();
+    area_in_reach(&ink, sweep, tolerance, clip)
+}
+
+/// Whether `sweep` comes within `tolerance` of what `clip` leaves of the area inside `ring`.
+fn area_in_reach(
+    ring: &[Point],
+    (a, b): (Point, Point),
+    tolerance: f64,
+    clip: &WorldBounds,
+) -> bool {
+    let ring: Vec<[f64; 2]> = ring.iter().map(|p| [p.x, p.y]).collect();
     let window = crate::render::deep::Rect {
         min_x: clip.min_x,
         min_y: clip.min_y,
         max_x: clip.max_x,
         max_y: clip.max_y,
     };
-    let seen: Vec<Point> = crate::render::deep::clip_polygon(&outline, window)
+    let seen: Vec<Point> = crate::render::deep::clip_polygon(&ring, window)
         .into_iter()
         .map(|[x, y]| Point { x, y })
         .collect();
@@ -1047,7 +1115,7 @@ pub(crate) fn segment_hits_clipped(
         || polygon_includes_point_non_zero(b, &seen)
         || outline_edges(&seen, true)
             .into_iter()
-            .any(|(from, to)| segment_distance(a, b, from, to) <= reach)
+            .any(|(from, to)| segment_distance(a, b, from, to) <= tolerance)
 }
 
 /// The part of the segment `a -> b` inside `window`, edges included, or `None` when it stays

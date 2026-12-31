@@ -266,13 +266,7 @@ impl DrawEngine {
         let Some(frame) = self.frame_cutting(element, false, previews) else {
             return Some((from, to));
         };
-        // A path's half stroke is counted for it.
-        let reach = if crate::scene::is_point_based(element) {
-            self.eraser_reach()
-        } else {
-            ink
-        };
-        if !self.hits_in_sight(element, from, to, reach, previews) {
+        if !self.hits_in_sight(element, from, to, self.eraser_reach(), previews) {
             return None;
         }
         let seen = crate::scene::frame_clip_bounds(frame);
@@ -297,8 +291,9 @@ impl DrawEngine {
     /// whole out there had nothing hidden, and keeps every piece.
     ///
     /// ponytail: a piece is in the frame by its path and not by its ink, as the clip itself is
-    /// judged, so a wide stroke cut just inside the edge can lose the sliver of its width that
-    /// still showed there.
+    /// judged. So a wide stroke loses what showed by its width alone of a piece whose path is
+    /// wholly outside: a sliver at the end of one cut just inside the edge, and the whole of a
+    /// band along the edge once it is cut through. Kept, the piece would be painted whole.
     fn entry_of<'a>(
         &'a self,
         element: &DrawElement,

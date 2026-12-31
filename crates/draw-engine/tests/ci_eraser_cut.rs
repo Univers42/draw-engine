@@ -1181,7 +1181,54 @@ fn a_trim_stops_at_an_end_in_sight_beside_the_edge() {
         runs_on,
         "it is seen to end ten short"
     );
-    // Its end is hidden, two short of a post that is in sight.
-    let round_the_back = [[300.0, 350.0], [50.0, 350.0], [50.0, 200.0], [99.0, 200.0]];
+    // Its end is hidden, short of a post that is in sight.
+    let round_the_back = [[300.0, 350.0], [50.0, 350.0], [50.0, 200.0], [98.5, 200.0]];
     assert_eq!(trimmed_to(101.0, &round_the_back), runs_on, "a hidden end");
+}
+
+/// A wide stroke whose middle runs just outside its frame is seen by half its width, and is cut
+/// and trimmed there; one that shows nothing there is not.
+#[test]
+fn a_stroke_seen_by_its_width_alone_is_cut_there() {
+    for mode in [EraserMode::Cut, EraserMode::Trim] {
+        for (width, cut) in [(20.0, true), (2.0, false)] {
+            let mut stroke = line(50.0, -2.0, 350.0, 100.0);
+            stroke.points = Some(vec![[0.0, 0.0], [300.0, 0.0], [300.0, 102.0]]);
+            stroke.stroke_width = width;
+            let mut engine = cutter_in_a_frame(vec![stroke], mode);
+            engine.begin_pointer(200.0, 4.0, false, false);
+            assert_eq!(!engine.cut_preview().is_empty(), cut, "{mode:?}, {width}");
+        }
+    }
+}
+
+/// And it stops a trim there: a post is seen to run into the half of its width that is in sight.
+#[test]
+fn a_trim_stops_at_a_stroke_seen_by_its_width_alone() {
+    for (width, stops) in [
+        (20.0, vec![-100.0, -2.0, 50.0, 100.0]),
+        (2.0, vec![50.0, 100.0]),
+    ] {
+        let mut frame = frame_at_origin(400.0);
+        frame.id = "scene".into();
+        frame.locked = Some(true);
+        let mut band = line(50.0, -2.0, 350.0, 100.0);
+        band.points = Some(vec![[0.0, 0.0], [300.0, 0.0], [300.0, 102.0]]);
+        band.stroke_width = width;
+        band.frame_id = Some("scene".into());
+        let post = line(200.0, -100.0, 200.0, 100.0);
+        let other = line(150.0, 50.0, 250.0, 50.0);
+        let mut engine = cutter(vec![band, other, post, frame]);
+        engine.set_eraser_mode(EraserMode::Trim);
+        engine.begin_pointer(200.0, 30.0, false, false);
+        engine.end_pointer();
+        let mut tips: Vec<f64> = alive(&engine)
+            .iter()
+            .filter(|el| element_rotated_bounds(el).width() < 1.0)
+            .flat_map(|el| <[Point; 2]>::from(ends(el)))
+            .map(|tip| tip.y.round())
+            .collect();
+        tips.sort_by(f64::total_cmp);
+        assert_eq!(tips, stops, "{width}");
+    }
 }
