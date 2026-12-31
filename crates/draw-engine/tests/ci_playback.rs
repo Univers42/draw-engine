@@ -2167,3 +2167,24 @@ fn pick(engine: &DrawEngine, dice: &mut impl FnMut(usize) -> usize) -> DrawEleme
     let mut scene = engine.get_scene();
     scene.swap_remove(dice(scene.len()))
 }
+
+/// What somebody else shows is no change to the scene, and is one to the picture kept while
+/// the camera moves: a frame in their hand cuts what it holds somewhere else.
+#[test]
+fn what_somebody_else_shows_of_a_film_is_another_picture_and_their_pointer_is_not() {
+    let key = |engine: &DrawEngine| layer_key(&engine.paint_view());
+    let mut engine = film_engine(long_film(2));
+    look_at_scene(&mut engine, 1);
+    engine.set_playback_at("s1", 1000.0, Some(9000.0));
+    let first = key(&engine);
+    engine.set_peers(preview_of(Vec::new()));
+    assert_eq!(key(&engine), first, "somebody is there");
+    let scene = engine.get_scene();
+    let mut frame = scene.into_iter().find(|el| el.id == "s1").expect("it");
+    frame.x += 200.0;
+    engine.set_peers(preview_of(vec![frame]));
+    let held = key(&engine);
+    assert_ne!(held, first, "a frame in their hand");
+    engine.set_peers(preview_of(Vec::new()));
+    assert_ne!(key(&engine), held, "and let go of");
+}
