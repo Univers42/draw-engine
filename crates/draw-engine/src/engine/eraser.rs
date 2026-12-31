@@ -14,10 +14,11 @@
 //! real state. Here the marking is session state beside the scene, like the selection,
 //! and the fade exists only in the painter.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::camera::Point;
 use crate::engine::DrawEngine;
+use crate::scene::DrawElement;
 
 /// What a sweep of the eraser does to what it touches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -128,8 +129,14 @@ impl DrawEngine {
     /// **Every** element it touches, not the topmost: a stack of identical copies is many
     /// elements under one point, and one sweep takes them all. A zero-length sweep is a
     /// click, and marks everything under the point, as Excalidraw's does.
+    ///
+    /// **Nothing nobody sees.** What a frame cuts off is out of a sweep's reach as it is out
+    /// of a press's ([`Self::element_at`]). Ours: the oracle's sweep asks only whether a thing
+    /// is locked (`eraser/index.ts@1118751f:101-103`), and over bare paper past a frame's edge it
+    /// deletes what the frame hides there.
     pub(crate) fn mark_along(&mut self, from: Point, to: Point) {
         let tolerance = self.eraser_reach();
+        let previews = self.previews();
         let touched: Vec<String> = self
             .scene
             .iter_ordered()
@@ -137,7 +144,9 @@ impl DrawEngine {
             // their next edit to bring it back is correct by the merge rule, and nothing
             // like what either of them meant.
             .filter(|el| {
-                !self.untouchable(el) && crate::segment_hits_element(el, from, to, tolerance)
+                !self.untouchable(el)
+                    && crate::segment_hits_element(el, from, to, tolerance)
+                    && self.hits_in_sight(el, from, to, tolerance, &previews)
             })
             .map(|el| el.id.clone())
             .collect();
@@ -169,6 +178,24 @@ impl DrawEngine {
         }
     }
 
+    /// Whether a sweep that touches `element` touches it where it is painted: cut off as the
+    /// painter cuts it ([`Self::frame_cutting`]), or not at all. `previews` is read once for
+    /// a sweep ([`Self::previews`]).
+    pub(super) fn hits_in_sight<'a>(
+        &'a self,
+        element: &DrawElement,
+        from: Point,
+        to: Point,
+        reach: f64,
+        previews: &HashMap<&'a str, &'a DrawElement>,
+    ) -> bool {
+        self.frame_cutting(element, false, previews)
+            .is_none_or(|frame| {
+                let clip = crate::scene::frame_clip_bounds(frame);
+                crate::scene::geometry::segment_hits_clipped(element, from, to, reach, &clip)
+            })
+    }
+
     /// What goes with the elements touched: each one's whole outermost group, everything
     /// a touched frame holds, and a container with its label either way round — as
     /// `updateElementsToBeErased` and `eraseElements` take them. A group is one thing, a
@@ -179,8 +206,7 @@ impl DrawEngine {
     /// pile of grouped copies touches every group at once, and a scan per group made one
     /// pointer move cost the square of the board.
     fn erased_with(&self, seeds: &[String]) -> HashSet<String> {
-        let touched: Vec<&crate::scene::DrawElement> =
-            seeds.iter().filter_map(|id| self.scene.get(id)).collect();
+        let touched: Vec<&DrawElement> = seeds.iter().filter_map(|id| self.scene.get(id)).collect();
         let groups: HashSet<&str> = touched
             .iter()
             .filter_map(|el| el.group_ids.last().map(String::as_str))

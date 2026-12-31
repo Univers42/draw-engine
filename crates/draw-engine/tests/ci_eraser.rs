@@ -664,3 +664,60 @@ fn a_nested_group_is_taken_whole() {
         alive(&engine)
     );
 }
+
+/// The scene of the eraser's tests on frames: a frame 0..400 square, locked so that a sweep
+/// across its edge is not of the frame itself, and what is given put in it.
+fn cut_by_a_frame(children: Vec<DrawElement>) -> DrawEngine {
+    let mut frame = frame_at_origin(400.0);
+    frame.id = "scene".into();
+    frame.locked = Some(true);
+    let mut board: Vec<DrawElement> = children
+        .into_iter()
+        .map(|mut child| {
+            child.frame_id = Some("scene".into());
+            child
+        })
+        .collect();
+    board.push(frame);
+    let mut engine = engine_with_scene(board);
+    engine.set_tool(DrawTool::Eraser);
+    engine
+}
+
+/// **Ours**: a sweep takes nothing nobody sees. The oracle's eraser asks only whether a thing
+/// is locked (`eraser/index.ts@1118751f:101-103`), so its sweep over bare paper past a frame's
+/// edge deletes what the frame hides there; its click does not reach it (`App.tsx@1118751f:
+/// 6738-6757`), and here the two agree.
+#[test]
+fn a_sweep_past_the_edge_takes_nothing_nobody_sees() {
+    let mut fill = filled(box_at(350.0, 100.0, 250.0, 60.0));
+    fill.id = "fill".into();
+    let mut pen = connector(300.0, 220.0, 600.0, 220.0, DrawElementType::Freedraw);
+    pen.id = "pen".into();
+    let mut hollow = box_at(350.0, 250.0, 250.0, 40.0);
+    hollow.id = "hollow".into();
+    let mut engine = cut_by_a_frame(vec![fill, pen, hollow]);
+    let mut marked = |from: (f64, f64), to: (f64, f64)| {
+        engine.begin_pointer(from.0, from.1, false, false);
+        engine.move_pointer(to.0, to.1, false, false);
+        let marked = engine.marked_for_erasure();
+        engine.cancel_pointer();
+        marked
+    };
+    let all = ["fill", "hollow", "pen"];
+    assert_eq!(marked((500.0, 80.0), (500.0, 320.0)), Vec::<String>::new());
+    assert_eq!(marked((380.0, 80.0), (380.0, 320.0)), all, "in sight");
+    // The ring reaches ten past its middle: over the edge, and not that far.
+    assert_eq!(marked((405.0, 80.0), (405.0, 320.0)), all, "reached");
+    assert_eq!(
+        marked((415.0, 80.0), (415.0, 320.0)),
+        Vec::<String>::new(),
+        "short of it"
+    );
+    // On the stretch that is out of sight, then round it into the frame clear of all three.
+    assert_eq!(
+        marked((500.0, 220.0), (380.0, 390.0)),
+        Vec::<String>::new(),
+        "past"
+    );
+}

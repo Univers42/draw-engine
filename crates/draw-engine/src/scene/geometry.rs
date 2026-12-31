@@ -976,13 +976,16 @@ fn sweep_reach(element: &DrawElement, tolerance: f64) -> f64 {
     }
 }
 
-/// Whether the swept segment `a -> b` touches what `clip` leaves in sight of `element`,
-/// which paints its inside: a text, a picture, a filled shape. Of what
-/// [`segment_hits_element`] says is touched, what is touched where it can be seen.
+/// Whether the swept segment `a -> b` touches what `clip` leaves in sight of `element`. Of
+/// what [`segment_hits_element`] says is touched, what is touched where it can be seen.
 ///
-/// ponytail: a filled path is its points, as the hit test has it, so where a curve bulges
-/// past them at the edge of the clip the sweep can be a little early or late, and half its
-/// stroke early at the edge itself.
+/// What paints its inside — a text, a picture, a filled shape — is the part of its area that
+/// is in sight. An open stroke or a hollow shape is the part of its **line** that is: closed
+/// into an area at the edge of the clip, it would be touched where nothing is drawn.
+///
+/// ponytail: a path is its points, as the hit test has it, so where a curve bulges past them
+/// at the edge of the clip the sweep can be a little early or late, and half its stroke early
+/// at the edge itself.
 pub(crate) fn segment_hits_clipped(
     element: &DrawElement,
     a: Point,
@@ -991,10 +994,23 @@ pub(crate) fn segment_hits_clipped(
     clip: &WorldBounds,
 ) -> bool {
     let reach = sweep_reach(element, tolerance);
-    let outline: Vec<[f64; 2]> = element_outline(element)
-        .into_iter()
-        .map(|p| [p.x, p.y])
-        .collect();
+    let outline = element_outline(element);
+    let paints_inside = if is_point_based(element) {
+        encloses_its_interior(element)
+    } else {
+        has_solid_interior(element)
+    };
+    if !paints_inside {
+        if let [only] = outline.as_slice() {
+            return clip_segment(*only, *only, clip).is_some()
+                && distance_to_segment(only.x, only.y, a.x, a.y, b.x, b.y) <= reach;
+        }
+        return outline_edges(&outline, outline_is_closed(element))
+            .into_iter()
+            .filter_map(|(from, to)| clip_segment(from, to, clip))
+            .any(|(from, to)| segment_distance(a, b, from, to) <= reach);
+    }
+    let outline: Vec<[f64; 2]> = outline.into_iter().map(|p| [p.x, p.y]).collect();
     let window = crate::render::deep::Rect {
         min_x: clip.min_x,
         min_y: clip.min_y,
@@ -1010,6 +1026,34 @@ pub(crate) fn segment_hits_clipped(
         || outline_edges(&seen, true)
             .into_iter()
             .any(|(from, to)| segment_distance(a, b, from, to) <= reach)
+}
+
+/// The part of the segment `a -> b` inside `window`, edges included, or `None` when it stays
+/// outside. A segment of no length is a point, inside or not. Liang and Barsky's.
+pub(crate) fn clip_segment(a: Point, b: Point, window: &WorldBounds) -> Option<(Point, Point)> {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let (mut enters, mut leaves) = (0.0_f64, 1.0_f64);
+    for (along, room) in [
+        (-dx, a.x - window.min_x),
+        (dx, window.max_x - a.x),
+        (-dy, a.y - window.min_y),
+        (dy, window.max_y - a.y),
+    ] {
+        if along == 0.0 {
+            if room < 0.0 {
+                return None;
+            }
+        } else if along < 0.0 {
+            enters = enters.max(room / along);
+        } else {
+            leaves = leaves.min(room / along);
+        }
+    }
+    let at = |t: f64| Point {
+        x: a.x + dx * t,
+        y: a.y + dy * t,
+    };
+    (enters <= leaves).then(|| (at(enters), at(leaves)))
 }
 
 /// The shortest distance between two segments: zero when they cross, otherwise the

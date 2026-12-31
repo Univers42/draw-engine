@@ -839,3 +839,192 @@ fn what_a_frame_cuts_off_is_not_said_to_be_left_alone() {
         assert_eq!(said(&mut engine, on_it, on_it), told, "painted whole");
     }
 }
+
+/// `children` in a frame 0..400 square under the eraser in `mode`. The frame is locked, so a
+/// sweep across its edge says nothing of it.
+fn cutter_in_a_frame(children: Vec<DrawElement>, mode: EraserMode) -> DrawEngine {
+    let mut frame = frame_at_origin(400.0);
+    frame.id = "scene".into();
+    frame.locked = Some(true);
+    let mut board: Vec<DrawElement> = children
+        .into_iter()
+        .map(|mut child| {
+            child.frame_id = Some("scene".into());
+            child
+        })
+        .collect();
+    board.push(frame);
+    let mut engine = cutter(board);
+    engine.set_viewport(1200.0, 900.0, 1.0);
+    engine.set_eraser_mode(mode);
+    engine
+}
+
+/// What is painted of anything but the frame that lies past the frame's right edge and is
+/// not cut off there.
+fn painted_past_the_edge(engine: &DrawEngine) -> Vec<String> {
+    let view = engine.paint_view();
+    view.elements
+        .iter()
+        .filter(|el| !is_frame(el) && element_rotated_bounds(el).max_x > 400.0)
+        .filter(|el| !view.frame_clips.contains_key(&el.id))
+        .map(|el| el.id.clone())
+        .collect()
+}
+
+/// Past the edge of its frame a stroke is not seen, and a sweep there is over bare paper:
+/// nothing is cut, and nothing would show that it had been.
+#[test]
+fn a_cut_past_the_edge_leaves_the_stroke_whole() {
+    let children = || {
+        vec![
+            line(300.0, 200.0, 600.0, 200.0),
+            connector(300.0, 230.0, 600.0, 230.0, DrawElementType::Freedraw),
+            box_at(300.0, 250.0, 300.0, 30.0),
+            filled(box_at(300.0, 120.0, 300.0, 30.0)),
+        ]
+    };
+    for mode in [EraserMode::Cut, EraserMode::Trim] {
+        let mut engine = cutter_in_a_frame(children(), mode);
+        sweep_down_held(&mut engine, 500.0);
+        assert_eq!(engine.cut_preview(), vec![], "{mode:?}");
+        engine.end_pointer();
+        assert_eq!(alive(&engine).len(), 5, "{mode:?}");
+
+        let mut engine = cutter_in_a_frame(children(), mode);
+        sweep_down_held(&mut engine, 370.0);
+        // A trim takes no part of a fill.
+        let cut = if mode == EraserMode::Cut { 4 } else { 3 };
+        assert_eq!(engine.cut_preview().len(), cut, "{mode:?}: in sight");
+    }
+}
+
+/// A sweep that goes from what is seen out over what is not cuts what it was seen to.
+#[test]
+fn a_sweep_out_over_the_edge_cuts_only_what_is_seen() {
+    let stroke = line(300.0, 200.0, 600.0, 200.0);
+    let id = stroke.id.clone();
+    let mut engine = cutter_in_a_frame(vec![stroke], EraserMode::Cut);
+    // Down through the stroke in sight, out of the frame, and back up through it hidden.
+    engine.begin_pointer(330.0, 100.0, false, false);
+    engine.move_pointer(330.0, 250.0, false, false);
+    engine.move_pointer(520.0, 250.0, false, false);
+    engine.move_pointer(520.0, 100.0, false, false);
+    engine.end_pointer();
+    let pieces = left_to_right(kinds(&engine, DrawElementType::Line));
+    assert_eq!(pieces.len(), 2, "cut once");
+    assert_close(ends(&pieces[1]).1.x, 600.0);
+    assert!(pieces.iter().any(|piece| piece.id == id));
+
+    // One move over both legs of a stroke, the second of them out of sight.
+    let mut legs = line(350.0, 100.0, 500.0, 100.0);
+    legs.points = Some(vec![[0.0, 0.0], [0.0, 200.0], [150.0, 200.0], [150.0, 0.0]]);
+    legs.height = 200.0;
+    let mut engine = cutter_in_a_frame(vec![legs], EraserMode::Cut);
+    engine.begin_pointer(300.0, 150.0, false, false);
+    engine.move_pointer(600.0, 150.0, false, false);
+    engine.end_pointer();
+    let mut tips: Vec<(f64, f64)> = kinds(&engine, DrawElementType::Line)
+        .iter()
+        .flat_map(|piece| <[Point; 2]>::from(ends(piece)))
+        .map(|tip| (tip.x.round(), tip.y.round()))
+        .collect();
+    tips.sort_by(|a, b| a.partial_cmp(b).expect("numbers"));
+    assert_eq!(
+        tips,
+        [
+            (350.0, 100.0),
+            (350.0, 139.0),
+            (350.0, 161.0),
+            (500.0, 100.0)
+        ]
+    );
+}
+
+/// Cut at the edge of its frame, a stroke leaves a piece wholly outside it, which no frame
+/// cuts off any more: erasing made ink come into sight, while the button was still down. That
+/// piece goes with the cut, and one undo brings the stroke back whole.
+#[test]
+fn cutting_a_stroke_at_the_edge_brings_nothing_out() {
+    let stroke = || line(100.0, 200.0, 600.0, 200.0);
+    let mut pen = connector(100.0, 200.0, 600.0, 200.0, DrawElementType::Freedraw);
+    pen.stroke_width = 2.0;
+    let crossed = |x: f64| line(x, 150.0, x, 250.0);
+    for (children, mode, x) in [
+        (vec![stroke()], EraserMode::Cut, 400.0),
+        (vec![pen], EraserMode::Cut, 400.0),
+        // Between the crossing in sight and the one that is not.
+        (
+            vec![stroke(), crossed(350.0), crossed(430.0)],
+            EraserMode::Trim,
+            380.0,
+        ),
+    ] {
+        let id = children[0].id.clone();
+        let kind = children[0].kind;
+        let mut engine = cutter_in_a_frame(children, mode);
+        // The second crossing is wholly outside, and so is painted whole from the start.
+        let before = painted_past_the_edge(&engine);
+        sweep_down_held(&mut engine, x);
+        assert!(!engine.cut_preview().is_empty(), "setup: {mode:?} cuts it");
+        assert_eq!(painted_past_the_edge(&engine), before, "{mode:?}: sweeping");
+        engine.end_pointer();
+        assert_eq!(painted_past_the_edge(&engine), before, "{mode:?}: let go");
+
+        let left: Vec<DrawElement> = alive(&engine)
+            .into_iter()
+            .filter(|el| el.kind == kind && element_rotated_bounds(el).min_x < 340.0)
+            .collect();
+        assert_eq!(left.len(), 1, "{mode:?}: the piece in sight");
+        assert_eq!(left[0].id, id, "and it is the stroke");
+        assert_close(ends(&left[0]).0.x, 100.0);
+
+        engine.undo();
+        let whole = alive(&engine)
+            .into_iter()
+            .find(|el| el.id == id)
+            .expect("the stroke is back");
+        assert_close(ends(&whole).1.x, 600.0);
+    }
+}
+
+/// The label out of sight goes with the piece it was on: kept on the piece that is left,
+/// which nothing cuts off, it would come into sight.
+#[test]
+fn a_label_out_of_sight_goes_with_the_piece_it_was_on() {
+    let labelled = |mut shape: DrawElement| {
+        shape.bound_text_id = Some("label".into());
+        let mut label = text_at(470.0, 190.0, 60.0, 20.0);
+        label.id = "label".into();
+        label.text = Some("hidden".into());
+        label.container_id = Some(shape.id.clone());
+        vec![shape, label]
+    };
+    let mut arrow = connector(300.0, 200.0, 700.0, 200.0, DrawElementType::Arrow);
+    arrow.roundness = None;
+    for children in [
+        labelled(arrow),
+        labelled(filled(box_at(300.0, 150.0, 400.0, 100.0))),
+    ] {
+        let kind = children[0].kind;
+        let mut engine = cutter_in_a_frame(children, EraserMode::Cut);
+        sweep_down(&mut engine, 400.0);
+        assert_eq!(painted_past_the_edge(&engine), Vec::<String>::new());
+        assert!(
+            alive(&engine).iter().all(|el| el.id != "label"),
+            "{kind:?}: its label"
+        );
+        engine.undo();
+        assert!(alive(&engine).iter().any(|el| el.id == "label"));
+    }
+}
+
+/// Guard: a stroke wholly outside its frame was in sight before the cut, and every piece of
+/// it stays there.
+#[test]
+fn a_stroke_painted_whole_past_its_frame_keeps_every_piece() {
+    let away = line(450.0, 200.0, 700.0, 200.0);
+    let mut engine = cutter_in_a_frame(vec![away], EraserMode::Cut);
+    sweep_down(&mut engine, 550.0);
+    assert_eq!(kinds(&engine, DrawElementType::Line).len(), 2);
+}

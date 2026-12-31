@@ -30,6 +30,8 @@ use crate::scene::shape_path::{
     area_elements, cut_class, has_visible_stroke, piece_element, pieces_of, regions_of,
     resolve_pieces, CutClass,
 };
+use crate::scene::{element_overlaps_frame, needs_frame_clip};
+use crate::selection::linear::path_point_at_fraction;
 
 /// A piece shorter than this many screen pixels is debris, whatever its stroke.
 const DEBRIS_PX: f64 = 3.0;
@@ -69,6 +71,8 @@ pub(crate) struct CutEntry {
     preview: Vec<DrawElement>,
     /// Which of `preview` keeps the id for good.
     keeper: usize,
+    /// Its label goes too: it was out of sight, and would not be on what is left.
+    label_goes: bool,
 }
 
 /// The cut in progress: by element id. Empty between sweeps.
@@ -234,23 +238,128 @@ impl DrawEngine {
             return;
         }
         let reach = self.eraser_reach();
-        self.cutting.passed = self.scene.iter_ordered().any(|element| {
+        let previews = self.previews();
+        let passed = self.scene.iter_ordered().any(|element| {
             !element.is_deleted
                 && whole(cut_class(element))
                 && !self.untouchable(element)
                 && crate::segment_hits_element(element, from, to, reach)
-                && self.hits_in_sight(element, from, to, reach)
+                && self.hits_in_sight(element, from, to, reach, &previews)
         });
+        self.cutting.passed = passed;
     }
 
-    /// Whether the sweep touches `element` where it is painted, for one that paints its
-    /// inside: clipped as the painter clips it ([`Self::clips_of`]), or not at all.
-    fn hits_in_sight(&self, element: &DrawElement, from: Point, to: Point, reach: f64) -> bool {
-        self.clips_of(&[element], &self.previews())
-            .get(&element.id)
-            .is_none_or(|clip| {
-                crate::scene::geometry::segment_hits_clipped(element, from, to, reach, clip)
-            })
+    /// The part of the sweep from `from` to `to` that may cut `element`: all of it, or, for
+    /// one its frame cuts off, what is within the ring's reach of the part in sight — and
+    /// `None` when it touches nothing of that part. Past the edge the board is bare paper to
+    /// the person sweeping it, and nothing would show what had been cut there.
+    fn sweep_in_sight<'a>(
+        &'a self,
+        element: &DrawElement,
+        from: Point,
+        to: Point,
+        previews: &HashMap<&'a str, &'a DrawElement>,
+    ) -> Option<(Point, Point)> {
+        let ink = self.eraser_reach() + element.stroke_width / 2.0;
+        if !crate::scene::geometry::segment_box_overlaps(from, to, element, ink) {
+            return Some((from, to));
+        }
+        let Some(frame) = self.frame_cutting(element, false, previews) else {
+            return Some((from, to));
+        };
+        // A path's half stroke is counted for it.
+        let reach = if crate::scene::is_point_based(element) {
+            self.eraser_reach()
+        } else {
+            ink
+        };
+        if !self.hits_in_sight(element, from, to, reach, previews) {
+            return None;
+        }
+        let seen = crate::scene::frame_clip_bounds(frame);
+        let near = crate::camera::WorldBounds {
+            min_x: seen.min_x - ink,
+            min_y: seen.min_y - ink,
+            max_x: seen.max_x + ink,
+            max_y: seen.max_y + ink,
+        };
+        crate::scene::geometry::clip_segment(from, to, &near)
+    }
+
+    /// The entry for what a sweep has `left` of `element`, without the pieces that would come
+    /// into sight by being cut off.
+    ///
+    /// A frame cuts off what crosses its edge, and paints whole a child of its that lies
+    /// wholly outside (`scene/frame.rs` › `needs_frame_clip`). So a stroke that runs off
+    /// the scene, cut at the edge, left its hidden end as a piece painted whole: erasing made
+    /// ink appear, and while the button was still down, since the pieces are what is
+    /// painted. Such a piece goes with the cut, and one undo brings the whole stroke back.
+    /// None left: the element goes, as one the sweep covered does. A thing already painted
+    /// whole out there had nothing hidden, and keeps every piece.
+    ///
+    /// ponytail: a piece is in the frame by its path and not by its ink, as the clip itself is
+    /// judged, so a wide stroke cut just inside the edge can lose the sliver of its width that
+    /// still showed there.
+    fn entry_of<'a>(
+        &'a self,
+        element: &DrawElement,
+        mut left: Left,
+        previews: &HashMap<&'a str, &'a DrawElement>,
+    ) -> CutEntry {
+        let frame = self.frame_cutting(element, false, previews);
+        let mut label_goes = false;
+        if let Some(frame) = frame {
+            let seen = |piece: &DrawElement| element_overlaps_frame(piece, frame);
+            left.pieces
+                .retain(|piece| seen(&piece_element(element, piece)));
+            left.areas.retain(|region| {
+                area_elements(element, std::slice::from_ref(region))
+                    .iter()
+                    .any(seen)
+            });
+        }
+        let (mut preview, keeper) = resolve(element, &left);
+        if let Some(frame) = frame {
+            label_goes = self.label_was_hidden(element, preview.get(keeper), frame);
+            if let Some(kept) = preview.get_mut(keeper).filter(|_| label_goes) {
+                kept.bound_text_id = None;
+                kept.label_position = None;
+            }
+        }
+        CutEntry {
+            stamp: (element.version, element.version_nonce),
+            left,
+            preview,
+            keeper,
+            label_goes,
+        }
+    }
+
+    /// Whether the label of `element`, which `frame` cuts off, was out of sight and would be
+    /// brought into it by the cut. An arrow's stays hidden while `kept`, the piece it is on,
+    /// is itself cut off, and is at the middle of its own point; a shape's is let go of as free
+    /// text where it stood, and is hidden when none of it is in the frame.
+    fn label_was_hidden(
+        &self,
+        element: &DrawElement,
+        kept: Option<&DrawElement>,
+        frame: &DrawElement,
+    ) -> bool {
+        let Some(label) = element
+            .bound_text_id
+            .as_ref()
+            .and_then(|id| self.scene.get(id))
+            .filter(|label| !label.is_deleted)
+        else {
+            return false;
+        };
+        if !crate::scene::is_point_based(element) {
+            return !element_overlaps_frame(label, frame);
+        }
+        let seen = crate::scene::frame_clip_bounds(frame);
+        let at = path_point_at_fraction(element, element.label_fraction().unwrap_or(0.5));
+        at.is_some_and(|at| crate::scene::geometry::clip_segment(at, at, &seen).is_none())
+            && kept.is_some_and(|kept| !needs_frame_clip(kept, frame))
     }
 
     /// Cuts everything the sweep from `from` to `to` passes over — in the session, not in
@@ -273,6 +382,7 @@ impl DrawEngine {
     pub(crate) fn cut_along(&mut self, from: Point, to: Point) {
         let reach = self.eraser_reach();
         self.note_passed(from, to, |class| class.is_none());
+        let previews = self.previews();
         let mut changes: Vec<(String, Option<CutEntry>)> = Vec::new();
         let mut refused = 0;
         for element in self.scene.iter_ordered().filter(|el| !el.is_deleted) {
@@ -285,6 +395,9 @@ impl DrawEngine {
                 }
                 continue;
             }
+            let Some((from, to)) = self.sweep_in_sight(element, from, to, &previews) else {
+                continue;
+            };
             let (left, failed) = match existing {
                 Some(entry) => self.cut_left(element, &entry.left, from, to),
                 None => {
@@ -303,13 +416,7 @@ impl DrawEngine {
             let Some(left) = left else {
                 continue;
             };
-            let (preview, keeper) = resolve(element, &left);
-            let entry = CutEntry {
-                stamp,
-                left,
-                preview,
-                keeper,
-            };
+            let entry = self.entry_of(element, left, &previews);
             changes.push((element.id.clone(), Some(entry)));
         }
         self.cutting.refused += refused;
@@ -370,6 +477,7 @@ impl DrawEngine {
     pub(crate) fn trim_along(&mut self, from: Point, to: Point) {
         let reach = self.eraser_reach();
         self.note_passed(from, to, |class| !trimmable(class));
+        let previews = self.previews();
         let pixel = 1.0 / self.camera.scale;
         // Every stroke on the board, as it stands.
         let board: Vec<OnBoard<'_>> = self
@@ -401,6 +509,9 @@ impl DrawEngine {
             {
                 continue;
             }
+            let Some((from, to)) = self.sweep_in_sight(element, from, to, &previews) else {
+                continue;
+            };
             let half_width = element.stroke_width / 2.0;
             let ring = Capsule {
                 a: from,
@@ -454,16 +565,7 @@ impl DrawEngine {
                 pieces: left,
                 areas: Vec::new(),
             };
-            let (preview, keeper) = resolve(element, &left);
-            changes.push((
-                element.id.clone(),
-                CutEntry {
-                    stamp,
-                    left,
-                    preview,
-                    keeper,
-                },
-            ));
+            changes.push((element.id.clone(), self.entry_of(element, left, &previews)));
         }
         if changes.is_empty() {
             return;
@@ -480,7 +582,8 @@ impl DrawEngine {
     /// others are new elements placed directly above it, so the pieces sit where the
     /// element sat in the stack. They are in its group and its frame because they are
     /// copies of it, and the frame is kept as copied rather than judged again by where
-    /// each piece landed. An element the sweep covered entirely is deleted, with its
+    /// each piece landed; one that landed wholly outside it, out of what was hidden, is not
+    /// among them ([`Self::entry_of`]). An element the sweep covered entirely is deleted, with its
     /// label, exactly as the eraser deletes in Object mode.
     pub(super) fn commit_cut(&mut self) {
         let mut session = std::mem::take(&mut self.cutting);
@@ -523,7 +626,13 @@ impl DrawEngine {
                 doomed.insert(id);
                 continue;
             }
-            self.free_label_of_cut_shape(&id);
+            if entry.label_goes {
+                self.original_container_heights.remove(&id);
+                let label = self.scene.get(&id).and_then(|el| el.bound_text_id.clone());
+                doomed.extend(label);
+            } else {
+                self.free_label_of_cut_shape(&id);
+            }
             if self
                 .scene
                 .get(&id)
