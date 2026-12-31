@@ -21,7 +21,7 @@
 use crate::camera::Camera;
 use crate::engine::{DrawEngine, PaintView};
 use crate::export::css_color::read_css_color;
-use crate::scene::{is_image, needs_frame_clip, DrawElement};
+use crate::scene::{is_image, DrawElement};
 
 /// The side of the square of pixels a sample is read off.
 pub const SAMPLE_SIDE: u32 = 5;
@@ -161,14 +161,8 @@ impl DrawEngine {
             // Nor what its scene cuts off here, all of the square being past its edge. What
             // the edge crosses is painted, and cut off there ([`Self::sample_view`]).
             .filter(|el| {
-                let frame = el
-                    .frame_id
-                    .as_deref()
-                    .and_then(|id| self.shown_frame(id, &previews));
-                frame.is_none_or(|frame| {
-                    crate::render::bounds::intersects_viewport(frame, &under)
-                        || !needs_frame_clip(el, frame)
-                })
+                self.frame_cutting(el, false, &previews)
+                    .is_none_or(|frame| crate::render::bounds::intersects_viewport(frame, &under))
             })
             .map(|el| {
                 let own = if is_image(el) {

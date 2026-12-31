@@ -198,6 +198,30 @@ fn what_its_scene_cuts_off_is_not_under_the_point() {
         .contains_key("child"));
 }
 
+/// Nor is what goes out of sight with it: its label, and the rest of its group.
+#[test]
+fn what_is_cut_off_with_another_thing_is_not_under_the_point() {
+    let mut frame = frame_at_origin(100.0);
+    frame.id = "one".into();
+    let mut child = filled(box_at(50.0, 20.0, 300.0, 60.0));
+    child.id = "child".into();
+    child.bound_text_id = Some("label".into());
+    let mut label = text_at(170.0, 40.0, 60.0, 20.0);
+    label.text = Some("words".into());
+    label.id = "label".into();
+    label.container_id = Some("child".into());
+    let mut mate = filled(box_at(400.0, 20.0, 50.0, 60.0));
+    mate.id = "mate".into();
+    for element in [&mut child, &mut mate] {
+        element.frame_id = Some("one".into());
+        element.group_ids = vec!["g".into()];
+    }
+    let mut engine = engine_with_scene(vec![child, label, mate, frame]);
+    engine.set_viewport(800.0, 600.0, 2.0);
+    assert!(engine.sampled_at(200.0, 50.0).is_empty(), "the label");
+    assert!(engine.sampled_at(425.0, 50.0).is_empty(), "the group");
+}
+
 /// Every way of writing a colour a board can hold: nothing checks one on its way in, and a
 /// canvas paints them all.
 #[test]
