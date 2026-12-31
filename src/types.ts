@@ -918,8 +918,8 @@ export interface OsidrawFile {
 /**
  * A structured view of what the editor is doing, for an inspector or a human.
  *
- * Four sections, each from the only place that can see it: `scene`/`viewport`/
- * `interaction` from the engine, `rendering` from the WASM frame loop, `host` from the
+ * Six sections, each from the only place that can see it: `scene`/`viewport`/
+ * `interaction`/`show` from the engine, `rendering` from the WASM frame loop, `host` from the
  * browser. Produced by `DrawEngine.debugSnapshot()` and read by
  * `tools/editor-inspector`; DEV builds only, like `window.__drawEngine` itself.
  */
@@ -976,6 +976,16 @@ export interface DebugSnapshot {
     carvesRefused: number;
     /** The eraser's ring as painted, `[x, y, radius]` in screen pixels; null when there is none. */
     eraserRing: [number, number, number] | null;
+  };
+  /** What a played picture costs to work out: counts, the same on every machine. */
+  show: {
+    playing: boolean;
+    /** How many things of a show the last picture has the place of. None at rest. */
+    thingsWorkedOut: number;
+    /** Of how many scenes: the ones that can be seen, and what carries them. */
+    scenesWorkedOut: number;
+    /** How many times anything was worked out, since the board was opened. Once a picture. */
+    timesWorkedOut: number;
   };
   rendering: {
     frames: number;

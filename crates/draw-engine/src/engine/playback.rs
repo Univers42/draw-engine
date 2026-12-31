@@ -25,7 +25,7 @@ use serde::Serialize;
 use crate::engine::DrawEngine;
 use crate::scene::draw_plan::DrawOrder;
 use crate::scene::length::{length_says, LengthFrom, LengthSays};
-use crate::scene::motion::{scene_motion_arriving, Motion, MotionAmount, MotionKind, Moved};
+use crate::scene::motion::{Motion, MotionAmount, MotionKind, Moved};
 use crate::scene::playback::{
     cues_end, on_step, resolved_transition, reveal_at, scene_cues, scene_order, scene_step_ms,
     EnterKind, EnterSpeed, Entrance, Leave, Reveal, SceneTiming, SceneTransition, WipeFrom,
@@ -277,6 +277,9 @@ impl DrawEngine {
             self.playback_frame = Some(frame_id.to_owned());
         }
         let shown = self.show_reveal(reveal, true);
+        // Everything the answer below is worked out from but the scene and the camera has
+        // been said by here, and is said nowhere else.
+        self.seen.another_moment();
         // What has arrived can still be moving (`scene/motion.rs`), and then the same
         // reveal at another moment can be another picture. It is one exactly when what
         // moves on screen is somewhere else than it was in the picture before — so what
@@ -285,11 +288,11 @@ impl DrawEngine {
         // painted once and kept, as it always was; so is the same moment asked for twice;
         // and so is a boil for the 150 ms it holds one set, which at sixty moments a
         // second is nine moments of one picture.
-        let everywhere = self.motions_now();
+        let worked_out = self.motions_shown();
         // And what moves, with what is coming in, is live for the painter: drawn afresh
         // at each moment over kept pictures of everything else (`live.rs`).
-        self.show_live_from(&everywhere);
-        let moving = self.on_screen(everywhere);
+        self.refresh_live();
+        let moving = self.on_screen(&worked_out);
         let moved = moving != self.motion_shown;
         self.moving = !moving.is_empty();
         self.motion_shown = moving;
@@ -308,6 +311,7 @@ impl DrawEngine {
         self.moving = false;
         self.motion_shown = HashMap::new();
         self.arrivals = HashMap::new();
+        self.seen.forget();
         self.show_reveal(HashMap::new(), false);
         // Nothing of it is live any more: the painter lets its second layer go.
         self.refresh_show_live();
@@ -335,96 +339,22 @@ impl DrawEngine {
         self.moving
     }
 
-    /// How long ago `element` arrived in the show, in milliseconds, and `None` while it has
-    /// not: it is in a scene of `told` — the one being played and those before it — and is
-    /// not still coming in. In the scene being played that is the time since its entrance
-    /// ended; in an earlier one it has been there for as long as anyone need know.
-    fn arrived_since(
-        &self,
-        element: &DrawElement,
-        told: &std::collections::HashSet<&str>,
-    ) -> Option<f64> {
-        let frame = element.frame_id.as_deref()?;
-        if !told.contains(frame) || self.reveal.contains_key(&element.id) {
-            return None;
-        }
-        let arrived = (self.playback_frame.as_deref() == Some(frame))
-            .then(|| self.arrivals.get(&element.id))
-            .flatten();
-        // By the scene's clock, never the show's: an arrival is a moment of its scene.
-        Some(arrived.map_or(f64::INFINITY, |end| (self.scene_clock - end).max(0.0)))
-    }
-
-    /// The scenes that have been told: the one being played and every one before it on
-    /// the path. Empty when nothing is being played.
-    fn scenes_told(&self) -> std::collections::HashSet<&str> {
-        let Some(playing) = self.playback_frame.as_deref().filter(|_| self.playing) else {
-            return std::collections::HashSet::new();
-        };
-        let order = scene_order(self.scene.iter_ordered());
-        match order.iter().position(|id| *id == playing) {
-            Some(at) => order[..=at].iter().copied().collect(),
-            None => std::collections::HashSet::new(),
-        }
-    }
-
-    /// `moving` — [`Self::motions_now`] — cut down to what is on screen: what the picture
+    /// `moving` — [`Self::motions_shown`] — cut down to what is on screen: what the picture
     /// of this moment has moving in it. On screen **where the show has it**, as the
     /// painter culls it (`render/bounds.rs` › `intersects_viewport_shown`): what moves
     /// out of sight is nobody's picture, and what an act carries into sight is one.
-    fn on_screen(&self, mut moving: HashMap<String, Moved>) -> HashMap<String, Moved> {
-        if moving.is_empty() {
-            return moving;
-        }
+    fn on_screen(&self, moving: &HashMap<String, Moved>) -> HashMap<String, Moved> {
         let visible = crate::camera::visible_world_rect(self.camera, self.width, self.height);
-        moving.retain(|id, moved| {
+        let in_window = |id: &String, moved: &Moved| {
             self.scene.get(id).is_some_and(|element| {
                 crate::render::bounds::intersects_viewport_shown(element, Some(moved), &visible)
             })
-        });
+        };
         moving
-    }
-
-    /// What every moving element is doing at the moment being shown, by id: one matrix
-    /// each, and its points when its line changes shape (`scene/motion.rs` ›
-    /// `scene_motion`). Empty when nothing is being played — at rest nothing moves — and
-    /// what is not in it is painted as it always is.
-    ///
-    /// Worked out when asked, so it is always of the scene as it is: a motion set while a
-    /// scene is held is the next picture's. What [`Self::set_playback`] keeps of it is only
-    /// for telling one moment's picture from the next, and is never what is painted.
-    ///
-    /// The one thing shown at rest is the **pose** of an act being set
-    /// (`rig.rs` › `preview_act`): the selection's rig as its acts have it, by the same
-    /// map, so the painter shows it with nothing more to know.
-    pub fn motions_now(&self) -> HashMap<String, Moved> {
-        if !self.playing {
-            return self.posed_now();
-        }
-        let told = self.scenes_told();
-        if told.is_empty() {
-            return HashMap::new();
-        }
-        scene_motion_arriving(
-            self.scene.iter_ordered(),
-            |element| self.arrived_since(element, &told),
-            |element| self.coming_in(element, &told),
-            self.motion_clock,
-        )
-    }
-
-    /// Whether `element` is on its way in: of a scene of `told`, begun and not arrived.
-    /// It does nothing of its own yet, and goes with what it is pinned to
-    /// (`scene/rig.rs` › `scene_motion_arriving`). What has not begun is in no picture.
-    fn coming_in(&self, element: &DrawElement, told: &std::collections::HashSet<&str>) -> bool {
-        element
-            .frame_id
-            .as_deref()
-            .is_some_and(|frame| told.contains(frame))
-            && self
-                .reveal
-                .get(&element.id)
-                .is_some_and(|reveal| reveal.progress > 0.0)
+            .iter()
+            .filter(|(id, moved)| in_window(id, moved))
+            .map(|(id, moved)| (id.clone(), moved.clone()))
+            .collect()
     }
 
     /// What is still coming in, by id — empty when nothing is being played, and for a

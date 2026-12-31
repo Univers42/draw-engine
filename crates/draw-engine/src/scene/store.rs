@@ -230,6 +230,18 @@ impl Scene {
         self.index.get(id).map(|&i| self.elements[i].as_ref())
     }
 
+    /// [`Self::iter_ordered`], each with its place among every element the store holds:
+    /// what [`Self::at`] takes, and good for as long as [`Self::revision`] stays.
+    pub(crate) fn iter_places(&self) -> impl Iterator<Item = (usize, &DrawElement)> {
+        let every = self.elements.iter().map(Rc::as_ref).enumerate();
+        every.filter(|(_, element)| !element.is_deleted)
+    }
+
+    /// The element at `place` ([`Self::iter_places`]).
+    pub(crate) fn at(&self, place: usize) -> Option<&DrawElement> {
+        self.elements.get(place).map(Rc::as_ref)
+    }
+
     /// The shared element itself, so a caller can tell "unchanged since that snapshot"
     /// with a pointer comparison instead of a deep one.
     pub(crate) fn get_rc(&self, id: &str) -> Option<&Rc<DrawElement>> {
