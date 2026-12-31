@@ -345,8 +345,9 @@ export class DrawEngine {
 
   /**
    * How the last frames were served: redraws, scrolls and reuses of the static layer,
-   * then reset, with the counts `debugSnapshot().rendering` keeps since a reset. A diagnostic — the layer is either being reused or it is not, and from
-   * outside those look identical until something is measured against the wrong guess.
+   * then reset, with the counts `debugSnapshot().rendering` keeps since a reset. A
+   * diagnostic — the layer is either being reused or it is not, and from outside those look
+   * identical until something is measured against the wrong guess.
    */
   paintStats(): { redraws: number; scrolls: number; reuses: number } {
     return parseJson(this.inner.paintStatsJson(), { redraws: 0, scrolls: 0, reuses: 0 });

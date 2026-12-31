@@ -1051,12 +1051,13 @@ export interface DebugSnapshot {
     pathCacheMisses: number;
     pathCacheLen: number;
     /**
-     * What this board's own frames did **since the counters were last reset**, by
-     * `resetDebugCounters()` or `paintStats()`. Counts, the same on every machine — but the
-     * first, which is a time. Of frames only: no export, small picture or item's picture is
-     * in them.
+     * The longest frame: our own CPU, building and painting.
+     *
+     * This and the ones after it, down to `boxesWorkedOut`, say what this board's own frames
+     * did **since the counters were last reset**, by `resetDebugCounters()` or `paintStats()`.
+     * All but this one are counts, the same on every machine. Of frames only: no export, small
+     * picture or item's picture is in them.
      */
-    /** The longest frame: our own CPU, building and painting. */
     longestFrameMs: number;
     /** The most elements any one frame painted. */
     mostElementsPainted: number;
