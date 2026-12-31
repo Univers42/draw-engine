@@ -173,6 +173,17 @@ pub fn is_path_a_loop(element: &DrawElement) -> bool {
         .is_some_and(crate::scene::geometry::is_path_a_loop)
 }
 
+/// Whether `element` is a freehand stroke closed on itself with a colour inside: painted as
+/// two things, the colour — a sketched shape like any other — and the ink over it.
+///
+/// No colour is every way of writing it ([`crate::scene::is_transparent`]), and not the three
+/// this module reads: a fill in the others would be painted, and in WebKit that can be seen.
+pub fn is_coloured_loop(element: &DrawElement) -> bool {
+    element.kind == DrawElementType::Freedraw
+        && !crate::scene::is_transparent(&element.background_color)
+        && is_path_a_loop(element)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

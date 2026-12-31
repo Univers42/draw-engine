@@ -63,6 +63,28 @@ fn there_is_room_for_twice_the_shapes_and_four_times_the_strokes() {
 }
 
 #[test]
+fn a_coloured_loop_has_room_for_its_colour_and_for_its_ink() {
+    // Its colour is painted from a path of its own, kept with the shapes'. A board of
+    // nothing else had room for 64 of them, and made the rest again at every repaint.
+    let drawn = |close: bool, colour: &str| {
+        let mut line = connector(0.0, 0.0, 10.0, 10.0, DrawElementType::Freedraw);
+        let end = if close { [0.0, 0.0] } else { [90.0, 0.0] };
+        line.points = Some(vec![[0.0, 0.0], [90.0, 0.0], [90.0, 90.0], end]);
+        line.background_color = colour.into();
+        line
+    };
+    let room = |close, colour| {
+        let room = PathRoom::of(&Scene::new((0..200).map(|_| drawn(close, colour))));
+        (room.shapes, room.strokes)
+    };
+    assert_eq!(room(true, "#ffd43b"), (400, 800));
+    for none in ["transparent", " Transparent ", "#0f00", "#ffffff00"] {
+        assert_eq!(room(true, none), (64, 800), "{none:?}: no colour, no path");
+    }
+    assert_eq!(room(false, "#ffd43b"), (64, 800), "nor inside an open line");
+}
+
+#[test]
 fn a_shape_that_is_gone_has_no_room() {
     let mut scene = board(300, 200);
     let gone: Vec<String> = scene

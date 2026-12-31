@@ -2858,8 +2858,7 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
     // A loop with a colour: the colour first, under the ink, as the oracle paints its two
     // shapes in order (`renderElement.ts@1118751f:496-520`). The fill is a drawable like
     // any shape's (`render/shape.rs`), cached and brushed in the same way.
-    let coloured = crate::render::opts::is_path_a_loop(element)
-        && !crate::scene::is_transparent(&element.background_color);
+    let coloured = crate::render::opts::is_coloured_loop(element);
     if coloured {
         with_element_transform(ctx, view, element, || replay(ctx, element));
     }

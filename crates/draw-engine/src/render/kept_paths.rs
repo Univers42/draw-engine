@@ -10,6 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::render::opts::is_coloured_loop;
 use crate::scene::{DrawElementType, Scene};
 
 /// Things made from a geometry, by its fingerprint.
@@ -66,10 +67,10 @@ impl<T> Kept<T> {
 /// out: 23,000 of them on a board of 15,740 shapes, at every zoom out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PathRoom {
-    /// Sketched shapes, and the outlines of sticky notes, a paper and a shadow each: kept
-    /// apart, and this many of each.
+    /// Sketched shapes, the colour of a freehand loop among them, and the outlines of sticky
+    /// notes, a paper and a shadow each: kept apart, and this many of each.
     pub shapes: usize,
-    /// Freehand lines, which have a path for each detail they are looked at in.
+    /// The ink of freehand lines, which have a path for each detail they are looked at in.
     pub strokes: usize,
 }
 
@@ -78,14 +79,14 @@ const LEAST: usize = 64;
 
 impl PathRoom {
     /// Twice the shapes there are, so that what is edited is not swept at every step of the
-    /// edit, and four details of every stroke.
+    /// edit, and four details of every stroke. A coloured loop is one of each: its colour is
+    /// a shape's path, and its ink a stroke's.
     pub fn of(scene: &Scene) -> Self {
         let (mut shapes, mut strokes) = (0, 0);
         for element in scene.iter_ordered() {
-            match element.kind {
-                DrawElementType::Freedraw => strokes += 1,
-                _ => shapes += 1,
-            }
+            let stroke = element.kind == DrawElementType::Freedraw;
+            strokes += usize::from(stroke);
+            shapes += usize::from(!stroke || is_coloured_loop(element));
         }
         Self {
             shapes: LEAST.max(2 * shapes),
