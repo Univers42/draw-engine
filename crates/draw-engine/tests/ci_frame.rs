@@ -2290,3 +2290,39 @@ fn a_locked_frame_that_stays_says_nothing_of_what_is_dragged() {
         assert_eq!(child_frame_of(&engine, id).as_deref(), frame, "{id}");
     }
 }
+
+/// Escape in an entered group steps out of it and the drag goes on, still of the part it was
+/// begun with; so that part alone is judged, as part of that group, whatever is selected by then.
+/// The oracle's drag takes up the whole group at the next move (`actionDeselect.ts@1118751f:72-111`,
+/// `App.tsx@1118751f:10898-10925`), so there too nothing is judged that was not dragged. Here the
+/// rest, far from the scene and never moved, was given the scene and went out of sight.
+#[test]
+fn a_part_dragged_as_escape_leaves_its_group_is_judged_alone() {
+    let part = in_group(thing("part", [600.0, 100.0, 80.0, 60.0], None), "g");
+    let rest = in_group(thing("rest", [600.0, 500.0, 80.0, 60.0], None), "g");
+    for moved_after in [false, true] {
+        let mut engine = engine_with_scene(vec![part.clone(), rest.clone(), the_scene()]);
+        engine.handle_double_click(640.0, 130.0);
+        assert!(engine.editing_group_id().is_some(), "setup: entered");
+        drag_to(&mut engine, (640.0, 130.0), (390.0, 130.0));
+        engine.cancel_pointer();
+        assert_eq!(engine.editing_group_id(), None, "setup: stepped out");
+        assert_eq!(engine.get_selection().len(), 2, "setup: of all of it");
+        if moved_after {
+            engine.move_pointer(380.0, 130.0, false, false);
+        }
+        assert!(!engine.paint_view().frame_clips.contains_key("rest"));
+        let sent = engine.gesture_elements();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].frame_id.as_deref(), Some("scene"));
+        assert!(sent[0].group_ids.is_empty(), "as without Escape");
+        engine.end_pointer();
+
+        let (part, rest) = (the(&engine, "part"), the(&engine, "rest"));
+        assert_eq!(rest.frame_id, None, "nobody moved it");
+        assert_eq!(part.frame_id.as_deref(), Some("scene"));
+        assert!(part.group_ids.is_empty(), "as without Escape");
+        assert_close(rest.y, 500.0);
+        assert!(!engine.paint_view().frame_clips.contains_key("rest"));
+    }
+}

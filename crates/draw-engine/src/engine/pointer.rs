@@ -1153,6 +1153,7 @@ impl DrawEngine {
             start: world,
             origins: std::collections::HashMap::new(),
             static_bounds: Vec::new(),
+            hand: super::membership::Hand::default(),
             landing: None,
         });
         self.request_draw();
@@ -1187,6 +1188,10 @@ impl DrawEngine {
             start: world,
             origins,
             static_bounds,
+            hand: super::membership::Hand {
+                carried: self.carried_selection(),
+                editing: self.editing_group_id.clone(),
+            },
             landing: None,
         });
         self.request_draw();

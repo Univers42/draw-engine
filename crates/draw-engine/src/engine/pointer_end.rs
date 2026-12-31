@@ -139,9 +139,11 @@ impl DrawEngine {
                     self.settle_gesture();
                 }
             }
-            Interaction::Move { ids, landing, .. } => {
+            Interaction::Move {
+                ids, hand, landing, ..
+            } => {
                 self.renormalize_elbows_of(&ids);
-                self.settle_drag(landing);
+                self.settle_drag(landing, &hand);
                 self.settle_gesture();
                 // Still pending only if the pointer never moved: a click.
                 if let Some(ids) = self.narrow_on_click.take() {
@@ -525,8 +527,8 @@ impl DrawEngine {
                 self.clear_erasing();
                 self.clear_cutting();
             }
-            Some(Interaction::Move { landing, .. }) => {
-                self.settle_drag(landing);
+            Some(Interaction::Move { hand, landing, .. }) => {
+                self.settle_drag(landing, &hand);
                 self.settle_gesture();
             }
             Some(Interaction::LinearPoint { id, .. }) => {

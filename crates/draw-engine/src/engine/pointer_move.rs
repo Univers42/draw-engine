@@ -725,6 +725,7 @@ impl DrawEngine {
             start,
             origins,
             static_bounds,
+            hand,
             landing: _,
         } = it
         else {
@@ -776,12 +777,13 @@ impl DrawEngine {
         let landing = self
             .pointer_at
             .filter(|_| !ids.is_empty())
-            .map(|at| self.landing_at(self.screen_to_world(at.x, at.y)));
+            .map(|at| self.landing_at(self.screen_to_world(at.x, at.y), &hand));
         Interaction::Move {
             ids,
             start,
             origins,
             static_bounds,
+            hand,
             landing,
         }
     }

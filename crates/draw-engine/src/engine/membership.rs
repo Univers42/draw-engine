@@ -14,6 +14,17 @@ use crate::engine::frame::Previews;
 use crate::engine::{DrawEngine, Interaction};
 use crate::scene::DrawElement;
 
+/// What a drag took hold of when it began. The selection can be another by the time it ends:
+/// Escape in an entered group steps out of it and selects the whole of it, with the drag of the
+/// part going on.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Hand {
+    /// What of the selection it carries ([`DrawEngine::carried_selection`]).
+    pub(super) carried: HashSet<String>,
+    /// The group that was being edited, which a part of it is dragged as a part of.
+    pub(super) editing: Option<String>,
+}
+
 /// Where what is being dragged would be, let go of now. In no document until it is: Escape, a
 /// crash or a peer mid-drag leaves nothing of it behind.
 #[derive(Clone, Debug)]
@@ -107,7 +118,7 @@ impl DrawEngine {
             .map(str::to_string)
     }
 
-    /// Where what is selected and being dragged would be, let go of at `at`: the one answer the
+    /// Where what `hand` took hold of would be, let go of at `at`: the one answer the
     /// release writes ([`Self::settle_drag`]) and the drag shows before it.
     ///
     /// The frame there ([`Self::frame_to_join`]) has what overlaps it, and everything else that
@@ -117,14 +128,16 @@ impl DrawEngine {
     /// (`:872-884`), and out of that group when its frame changes. With a frame dragged there
     /// is no frame there for anything (`App.tsx@1118751f:10915-10925`), and its children stay its own.
     ///
-    /// What is judged is what is selected and dragged: an arrow a drag only re-routes is not. The
+    /// What is judged is what was taken hold of: an arrow a drag only re-routes is not. The
     /// oracle asks of all that is selected, and drags all of it (`App.tsx@1118751f:10907-10925`); here
     /// a loose locked thing in the selection stays ([`Self::carried_selection`]), and a frame that
-    /// stays is no frame in the hand.
-    pub(super) fn landing_at(&self, at: Point) -> Landing {
+    /// stays is no frame in the hand. And there a selection that grows with the drag going on, by
+    /// Escape in an entered group (`actionDeselect.ts@1118751f:72-111`), is dragged whole from the
+    /// next move; here the drag stays of the part, and the rest is not asked about.
+    pub(super) fn landing_at(&self, at: Point, hand: &Hand) -> Landing {
         let previews = self.previews();
-        let carried = self.carried_selection();
-        let dragged: Vec<&DrawElement> = carried
+        let dragged: Vec<&DrawElement> = hand
+            .carried
             .iter()
             .filter_map(|id| self.scene.get(id))
             .filter(|el| !el.is_deleted && el.container_id.is_none())
@@ -138,7 +151,7 @@ impl DrawEngine {
             let first = dragged.first().and_then(|el| el.frame_id.as_deref());
             let common =
                 first.filter(|id| dragged.iter().all(|el| el.frame_id.as_deref() == Some(*id)));
-            self.frame_to_join(at, &carried, common, &previews)
+            self.frame_to_join(at, &hand.carried, common, &previews)
         } else {
             None
         };
@@ -178,7 +191,7 @@ impl DrawEngine {
                 .map(|frame| frame.id.clone())
         };
 
-        let part = self.part_of_the_edited_group(&judged);
+        let part = self.part_of_the_group(hand.editing.as_deref(), &judged);
         let mut frames: HashMap<String, Option<String>> = HashMap::new();
         let mut groups: HashMap<&str, Vec<&DrawElement>> = HashMap::new();
         for element in &judged {
@@ -220,13 +233,13 @@ impl DrawEngine {
         }
     }
 
-    /// The group being edited, when what is dragged is a part of it and not a whole top-level
-    /// group, which joins or leaves a frame as one with no surgery at all.
+    /// `editing`, the group that was being edited, when what is dragged is a part of it and not a
+    /// whole top-level group, which joins or leaves a frame as one with no surgery at all.
     ///
     /// Labels are read in: a label carries its shape's groups and is never what a drag holds,
     /// so a whole labelled group counted its labels as members left behind.
-    fn part_of_the_edited_group(&self, dragged: &[&DrawElement]) -> Option<String> {
-        let editing = self.editing_group_id.as_ref()?;
+    fn part_of_the_group(&self, editing: Option<&str>, dragged: &[&DrawElement]) -> Option<String> {
+        let editing = editing?;
         let top = dragged
             .iter()
             .find(|el| crate::edit::is_in_group(el, editing))
@@ -238,7 +251,7 @@ impl DrawEngine {
             .iter_ordered()
             .filter(|el| crate::edit::is_in_group(el, top))
             .all(|el| moved.contains(&el.id));
-        (!whole).then(|| editing.clone())
+        (!whole).then(|| editing.to_string())
     }
 
     /// Where what is being dragged would be let go of, once it has been moved.
@@ -269,12 +282,12 @@ impl DrawEngine {
     ///
     /// What joined a frame goes under it in the stack ([`Self::stack_under_frame`]); what was
     /// its already, or leaves, keeps its place (`frame.ts@1118751f:598-606`).
-    pub(super) fn settle_drag(&mut self, last: Option<Landing>) {
+    pub(super) fn settle_drag(&mut self, last: Option<Landing>, hand: &Hand) {
         let Some(last) = last else {
             return;
         };
         let landing = match self.pointer_at {
-            Some(at) => self.landing_at(self.screen_to_world(at.x, at.y)),
+            Some(at) => self.landing_at(self.screen_to_world(at.x, at.y), hand),
             None => last,
         };
         // Before the frames are written: which part leaves was told by the frames it was in.

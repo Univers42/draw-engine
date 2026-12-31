@@ -213,6 +213,8 @@ pub(crate) enum Interaction {
         start: Point,
         origins: HashMap<String, Point>,
         static_bounds: Vec<WorldBounds>,
+        /// What was taken hold of, for who is asked which frame it is in.
+        hand: super::membership::Hand,
         /// Which frame each thing dragged would be in, were it let go of now
         /// (`membership.rs`). `None` until the pointer moves: a press is no drag.
         landing: Option<super::membership::Landing>,
