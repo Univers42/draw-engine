@@ -65,6 +65,7 @@ import type {
   SelectionStyle,
   SecondaryPanEnd,
   SecondaryPanStart,
+  SelectionItem,
   SvgExport,
   StylePatch,
   TextAlign,
@@ -831,6 +832,38 @@ export class DrawEngine {
    */
   insertJson(json: string, at?: { x: number; y: number }): boolean {
     return this.inner.insertJson(json, at?.x, at?.y);
+  }
+
+  /**
+   * The selection as an item of the library: its elements as drawn, with their labels and
+   * what a selected frame holds, as text to keep and hand back to `insertItems` one day.
+   * `null` when there is nothing to keep. The clipboard is untouched, and so is the board.
+   */
+  selectionItem(): SelectionItem | null {
+    return (this.inner.selectionItem() as SelectionItem | undefined) ?? null;
+  }
+
+  /**
+   * Items of the library put on the board as a paste is: centred on the **world** point `at`,
+   * selected, one step of undo, every id new. Several are laid side by side on a grid, in the
+   * order given. The clipboard is untouched. `false`, with nothing changed, when one of them
+   * cannot be read.
+   */
+  insertItems(items: readonly string[], at: { x: number; y: number }): boolean {
+    return this.inner.insertItems([...items], at.x, at.y);
+  }
+
+  /**
+   * An item's picture, a small PNG on light paper whatever the theme. `null` is "not yet":
+   * the pictures in it are being decoded, ask again on a later frame. `"unreadable"` is an
+   * item `insertItems` would refuse; a browser that has no canvas to give, or cannot encode
+   * it, is a promise of `null`, and says nothing about the item. Not to be asked while a
+   * scene is played: what it decodes and paints is time taken from the show.
+   */
+  itemThumbnail(item: string): Promise<Blob | null> | null | "unreadable" {
+    const pending = this.inner.itemThumbnail(item) as Promise<unknown> | null | false;
+    if (pending === false) return "unreadable";
+    return pending === null ? null : pending.then(encodedBlob);
   }
 
   /**

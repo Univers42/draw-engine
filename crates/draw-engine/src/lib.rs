@@ -33,6 +33,7 @@ pub use edit::{
 };
 pub use engine::CaptionAfter;
 pub use engine::EditOutcome;
+pub use engine::SelectionItem;
 pub use engine::{
     sampled_colour, NoPiece, PieceBegun, PieceFacts, Sampled, TracingFacts, TracingPicture,
     UnderlayPlaced, PIECE_PAUSE_MS, SAMPLE_SIDE, UNDERLAY_STRENGTH, UNDERLAY_STRENGTH_MIN,

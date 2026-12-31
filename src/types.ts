@@ -576,6 +576,14 @@ export interface EditOutcome {
   skipped: string[];
 }
 
+/**
+ * The selection as an item of the library: the item, as text to keep, or why the engine
+ * will not make one — `"embed"`, a live page of another site is in it.
+ */
+export type SelectionItem =
+  | { item: string; refused?: undefined }
+  | { refused: "embed"; item?: undefined };
+
 /** What a thumbnail export is asked for. The size is the engine's, so there is no scale. */
 export interface ThumbnailExport {
   /** See [`PngExport.darkMode`]. */

@@ -450,7 +450,18 @@ impl DrawEngine {
             .into_iter()
             .filter(|id| self.scene.created_since_commit(id) && !given.contains(id))
             .collect();
-        if created.is_empty() || !self.scene.iter_ordered().any(crate::scene::is_frame) {
+        if created.is_empty() {
+            return;
+        }
+        // With no frame there is none to join, but one to let go of: what was taken out of
+        // another drawing's scene names a frame that is not here.
+        if !self.scene.iter_ordered().any(crate::scene::is_frame) {
+            for id in &created {
+                let names_one = |element: &DrawElement| element.frame_id.is_some();
+                if self.scene.get(id).is_some_and(names_one) {
+                    self.scene.update(id, |element| element.frame_id = None);
+                }
+            }
             return;
         }
         let standing: HashSet<&String> = self
