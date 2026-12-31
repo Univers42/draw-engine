@@ -84,7 +84,7 @@ pub use rig::{
     JOINT_SNAP_PX, PIN_NEAR_SNAPS,
 };
 pub use sample::{sampled_colour, Sampled, SAMPLE_SIDE};
-pub use scene_boxes::SceneBox;
+pub use scene_boxes::{SceneBox, SceneSheet};
 pub use script::CaptionAfter;
 pub(crate) use selection_style::Counted;
 pub use selection_style::{ArrowType, ColorDomain, Edges, SelectionStyle, WidthUnit};

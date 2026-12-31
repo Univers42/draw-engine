@@ -797,6 +797,17 @@ export interface SceneBox {
   nameWidth: number;
   /** Whether any of it is on screen. */
   visible: boolean;
+  /** The scene it lies in, when it lies in one. */
+  within: string | null;
+  /** How round its corners are painted. */
+  radius: number;
+  /**
+   * Where its words go, from the box's own corner: all of it, or of one larger than the room
+   * the chrome leaves (`setViewportOffsets`) as much as the room holds, kept in it.
+   */
+  sheet: { x: number; y: number; width: number; height: number };
+  /** Whether the whole sheet is in that room. */
+  clear: boolean;
 }
 
 /**

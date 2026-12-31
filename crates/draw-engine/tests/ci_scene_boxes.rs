@@ -13,6 +13,7 @@ fn scene_at(id: &str, x: f64, y: f64, width: f64, height: f64) -> DrawElement {
     let mut frame = frame_at_origin(100.0);
     frame.id = id.to_owned();
     frame.name = Some(id.to_owned());
+    frame.roundness = Some(FRAME_RADIUS);
     (frame.x, frame.y) = (x, y);
     (frame.width, frame.height) = (width, height);
     frame
@@ -110,4 +111,79 @@ fn a_frame_a_peer_is_dragging_is_where_they_have_it_now() {
     let place = box_of(&engine, "one");
     assert_close(place.x, 220.0);
     assert_close(place.width, 500.0);
+}
+
+#[test]
+fn a_scene_in_a_scene_says_whose_it_is_and_only_a_frame_s() {
+    let mut inner = scene_at("inner", 50.0, 50.0, 100.0, 100.0);
+    inner.frame_id = Some("outer".to_owned());
+    let mut astray = scene_at("astray", 900.0, 0.0, 100.0, 100.0);
+    astray.frame_id = Some("a frame that is gone".to_owned());
+    let engine = board(vec![
+        scene_at("outer", 0.0, 0.0, 400.0, 300.0),
+        inner,
+        astray,
+    ]);
+    assert_eq!(box_of(&engine, "inner").within.as_deref(), Some("outer"));
+    assert_eq!(box_of(&engine, "outer").within, None);
+    assert_eq!(box_of(&engine, "astray").within, None);
+}
+
+#[test]
+fn a_scene_s_corners_are_as_round_as_they_are_painted() {
+    let mut square = scene_at("square", 0.0, 0.0, 400.0, 200.0);
+    square.roundness = None;
+    let mut engine = board(vec![square, scene_at("round", 500.0, 0.0, 400.0, 200.0)]);
+    let at_rest = box_of(&engine, "round").radius;
+    assert!(at_rest > 0.0);
+    assert_close(box_of(&engine, "square").radius, 0.0);
+    engine.zoom_at(0.0, 0.0, 0.5);
+    assert_close(box_of(&engine, "round").radius, at_rest / 2.0);
+}
+
+/// Where the words of a card go, from the canvas's corner.
+fn sheet_of(engine: &DrawEngine, id: &str) -> (f64, f64, f64, f64) {
+    let place = box_of(engine, id);
+    let sheet = place.sheet;
+    (
+        place.x + sheet.x,
+        place.y + sheet.y,
+        sheet.width,
+        sheet.height,
+    )
+}
+
+#[test]
+fn the_sheet_of_a_scene_that_fits_is_all_of_it_wherever_it_is() {
+    let mut engine = board(vec![scene_at("one", 100.0, 50.0, 400.0, 200.0)]);
+    assert_eq!(sheet_of(&engine, "one"), (100.0, 50.0, 400.0, 200.0));
+    assert!(box_of(&engine, "one").clear);
+    // Half off the edge its words go with it, and are not all to be seen.
+    engine.pan_by(-300.0, 0.0);
+    assert_eq!(sheet_of(&engine, "one"), (-200.0, 50.0, 400.0, 200.0));
+    assert!(!box_of(&engine, "one").clear);
+}
+
+#[test]
+fn the_sheet_of_a_scene_gone_close_to_is_the_part_of_it_that_is_seen() {
+    let mut engine = board(vec![scene_at("one", 0.0, 0.0, 400.0, 200.0)]);
+    engine.set_viewport_offsets(Offsets {
+        top: 60.0,
+        right: 200.0,
+        bottom: 40.0,
+        left: 0.0,
+    });
+    engine.set_camera(Camera {
+        x: -900.0,
+        y: -500.0,
+        scale: 8.0,
+    });
+    // Between the bars and beside the panel, whatever part of the scene is there.
+    assert_eq!(sheet_of(&engine, "one"), (0.0, 60.0, 800.0, 700.0));
+    assert!(box_of(&engine, "one").clear);
+    // It ends where the scene does: its foot is panned up into the window.
+    engine.pan_by(0.0, -800.0);
+    let (_, y, _, height) = sheet_of(&engine, "one");
+    assert_close(y + height, 300.0);
+    assert!(!box_of(&engine, "one").clear);
 }

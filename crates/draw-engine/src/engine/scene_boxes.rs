@@ -7,8 +7,17 @@
 
 use crate::engine::DrawEngine;
 use crate::render::bounds::intersects_viewport;
-use crate::scene::{frame_clip_bounds, frame_display_name, scene_order, DrawElement};
+use crate::scene::{frame_clip_bounds, frame_display_name, is_frame, scene_order, DrawElement};
 use std::collections::HashMap;
+
+/// The part of a scene's box its words are written in. From the box's own corner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
+pub struct SceneSheet {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
 
 /// One scene, as it is painted now. Lengths and places in screen pixels.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -28,6 +37,31 @@ pub struct SceneBox {
     pub name_width: f64,
     /// Whether any of it is on screen.
     pub visible: bool,
+    /// The scene it lies in, when it lies in one.
+    pub within: Option<String>,
+    /// How round its corners are painted.
+    pub radius: f64,
+    /// All of it while it fits in the room the host's chrome leaves; larger than that, as
+    /// much as the room holds, kept in it as long as the scene reaches there.
+    pub sheet: SceneSheet,
+    /// Whether the whole sheet is in that room.
+    pub clear: bool,
+}
+
+/// The room from `from` to `to`, or all of a window `length` long when the chrome leaves none.
+fn room_between(from: f64, to: f64, length: f64) -> (f64, f64) {
+    if to > from {
+        (from, to)
+    } else {
+        (0.0, length)
+    }
+}
+
+/// Along one side: where the sheet of a box that begins at `at` and is `length` long goes,
+/// from the box's own edge, and how long it is, with room from `from` to `to`.
+fn sheet_along(at: f64, length: f64, from: f64, to: f64) -> (f64, f64) {
+    let size = length.min(to - from);
+    ((from - at).clamp(0.0, length - size), size)
 }
 
 impl DrawEngine {
@@ -35,25 +69,38 @@ impl DrawEngine {
     ///
     /// Each frame **as it is seen**: where a drag has it, and where a peer who is moving it
     /// has it now ([`Self::as_shown`]), neither of which is a change of the scene yet.
+    ///
+    /// Asked for on every step of a pan, of any board: one with no scene costs a look at
+    /// what each element is, and nothing more.
     pub fn scene_boxes(&self) -> Vec<SceneBox> {
-        let previews = self.previews();
-        let view = crate::camera::visible_world_rect(self.camera, self.width, self.height);
-        let stacked: HashMap<&str, (usize, &DrawElement)> = self
+        let frames: Vec<(usize, &DrawElement)> = self
             .scene
             .iter_ordered()
             .enumerate()
-            .map(|(layer, element)| (element.id.as_str(), (layer, element)))
+            .filter(|(_, element)| !element.is_deleted && is_frame(element))
             .collect();
-        scene_order(self.scene.iter_ordered())
+        if frames.is_empty() {
+            return Vec::new();
+        }
+        let previews = self.previews();
+        let view = crate::camera::visible_world_rect(self.camera, self.width, self.height);
+        let by_id: HashMap<&str, (usize, &DrawElement)> = frames
+            .iter()
+            .map(|&(layer, frame)| (frame.id.as_str(), (layer, frame)))
+            .collect();
+        scene_order(frames.iter().map(|&(_, frame)| frame))
             .into_iter()
-            .filter_map(|id| stacked.get(id))
+            .filter_map(|id| by_id.get(id))
             .enumerate()
             .map(|(place, &(layer, element))| {
                 let frame = Self::as_shown(element, &previews);
                 let bounds = frame_clip_bounds(frame);
                 let at = crate::world_to_screen(self.camera, bounds.min_x, bounds.min_y);
                 let end = crate::world_to_screen(self.camera, bounds.max_x, bounds.max_y);
+                let (width, height) = (end.x - at.x, end.y - at.y);
                 let (_, _, name_width, _) = self.frame_name_box(frame);
+                let side = (bounds.max_x - bounds.min_x).min(bounds.max_y - bounds.min_y);
+                let (sheet, clear) = self.sheet_in_the_room(at.x, at.y, width, height);
                 SceneBox {
                     id: frame.id.clone(),
                     name: frame_display_name(frame),
@@ -61,12 +108,42 @@ impl DrawEngine {
                     layer,
                     x: at.x,
                     y: at.y,
-                    width: end.x - at.x,
-                    height: end.y - at.y,
+                    width,
+                    height,
                     name_width,
                     visible: intersects_viewport(frame, &view),
+                    within: frame
+                        .frame_id
+                        .clone()
+                        .filter(|id| by_id.contains_key(id.as_str())),
+                    radius: crate::render::shape::corner_radius(side, frame) * self.camera.scale,
+                    sheet,
+                    clear,
                 }
             })
             .collect()
+    }
+
+    /// Where the words of a box on the screen go, and whether they are all in the room the
+    /// host's chrome leaves ([`Self::set_viewport_offsets`]).
+    fn sheet_in_the_room(&self, x: f64, y: f64, width: f64, height: f64) -> (SceneSheet, bool) {
+        // A pixel's edge is not off the screen.
+        const NEAR: f64 = 0.5;
+        let ui = self.viewport_offsets;
+        let (left, right) = room_between(ui.left, self.width - ui.right, self.width);
+        let (top, bottom) = room_between(ui.top, self.height - ui.bottom, self.height);
+        let (in_x, wide) = sheet_along(x, width, left, right);
+        let (in_y, high) = sheet_along(y, height, top, bottom);
+        let clear = x + in_x >= left - NEAR
+            && x + in_x + wide <= right + NEAR
+            && y + in_y >= top - NEAR
+            && y + in_y + high <= bottom + NEAR;
+        let sheet = SceneSheet {
+            x: in_x,
+            y: in_y,
+            width: wide,
+            height: high,
+        };
+        (sheet, clear)
     }
 }
