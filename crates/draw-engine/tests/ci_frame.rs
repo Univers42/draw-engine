@@ -2240,3 +2240,53 @@ fn a_group_is_cut_by_where_its_members_are_shown() {
     engine.set_peers(ana(&["straddler"], vec![shown]));
     assert!(cut(&engine).is_empty(), "none of it is in now");
 }
+
+/// A frame counts among what is dragged when it is dragged. The oracle drags all that is selected
+/// (`App.tsx@1118751f:10907-10925`) and so asks only whether one is selected; a loose locked frame
+/// beside what is dragged stays here, and says nothing of where the rest goes: with it in the
+/// selection a child moved about in its own frame left it.
+#[test]
+fn a_locked_frame_that_stays_says_nothing_of_what_is_dragged() {
+    let mut still = locked(frame_at(20.0, 500.0, 200.0, 100.0));
+    still.id = "still".into();
+    let child = thing("child", [100.0, 100.0, 80.0, 60.0], Some("scene"));
+    let loose = thing("loose", [600.0, 100.0, 80.0, 60.0], None);
+    let its_own = thing("its own", [40.0, 520.0, 60.0, 40.0], Some("still"));
+    let board = vec![child, loose, its_own, the_scene(), still.clone()];
+    let held = |id: &str| {
+        let mut engine = engine_with_scene(board.clone());
+        engine.select(vec!["still".into(), id.into()]);
+        assert_eq!(engine.get_selection().len(), 2, "setup: both are held");
+        engine
+    };
+    let mut engine = held("child");
+    drag_to(&mut engine, (140.0, 130.0), (200.0, 130.0));
+    let marked = engine.paint_view().frame_highlight.map(|el| el.id.clone());
+    assert_eq!(marked.as_deref(), Some("scene"));
+    engine.end_pointer();
+    assert_close(the(&engine, "child").x, 160.0);
+    assert_close(the(&engine, "still").x, 20.0);
+    assert_eq!(child_frame_of(&engine, "child").as_deref(), Some("scene"));
+
+    let mut engine = held("loose");
+    drag(&mut engine, (640.0, 130.0), (390.0, 130.0));
+    assert_eq!(child_frame_of(&engine, "loose").as_deref(), Some("scene"));
+
+    // Its own child is dragged without it, so it can be dragged out of it.
+    let mut engine = held("its own");
+    drag(&mut engine, (70.0, 540.0), (600.0, 540.0));
+    assert_eq!(child_frame_of(&engine, "its own"), None);
+
+    // A thing that stays covers the frame it lies on, though it is selected; and what all that
+    // is dragged is in is asked of that alone.
+    let cover = locked(thing("cover", [150.0, 80.0, 200.0, 150.0], None));
+    let child = thing("child", [60.0, 100.0, 80.0, 60.0], Some("scene"));
+    let loose = thing("loose", [600.0, 100.0, 80.0, 60.0], None);
+    let board = vec![child, loose, the_scene(), cover];
+    for (id, from, frame) in [("loose", 640.0, None), ("child", 100.0, Some("scene"))] {
+        let mut engine = engine_with_scene(board.clone());
+        engine.select(vec!["cover".into(), id.into()]);
+        drag(&mut engine, (from, 130.0), (250.0, 130.0));
+        assert_eq!(child_frame_of(&engine, id).as_deref(), frame, "{id}");
+    }
+}

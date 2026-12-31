@@ -114,31 +114,31 @@ impl DrawEngine {
     /// was in a frame is in none (`App.tsx@1118751f:11988-12082`, `frame.ts@1118751f:697-744`). A group
     /// is in it whole when any one of it overlaps, and never when it holds a frame (`:747-787`,
     /// `:857-908`). Part of the group being edited is in it with no test of overlap
-    /// (`:872-884`), and out of that group when its frame changes. With a frame selected there
+    /// (`:872-884`), and out of that group when its frame changes. With a frame dragged there
     /// is no frame there for anything (`App.tsx@1118751f:10915-10925`), and its children stay its own.
     ///
-    /// What is judged is what is selected, as there: an arrow a drag only re-routes is not.
+    /// What is judged is what is selected and dragged: an arrow a drag only re-routes is not. The
+    /// oracle asks of all that is selected, and drags all of it (`App.tsx@1118751f:10907-10925`); here
+    /// a loose locked thing in the selection stays ([`Self::carried_selection`]), and a frame that
+    /// stays is no frame in the hand.
     pub(super) fn landing_at(&self, at: Point) -> Landing {
         let previews = self.previews();
-        let selected: Vec<&DrawElement> = self
-            .selected_ids
+        let carried = self.carried_selection();
+        let dragged: Vec<&DrawElement> = carried
             .iter()
             .filter_map(|id| self.scene.get(id))
             .filter(|el| !el.is_deleted && el.container_id.is_none())
             .collect();
-        let held: HashSet<&str> = selected
+        let held: HashSet<&str> = dragged
             .iter()
             .filter(|el| crate::scene::is_frame(el))
             .map(|el| el.id.as_str())
             .collect();
         let target = if held.is_empty() {
-            let first = selected.first().and_then(|el| el.frame_id.as_deref());
-            let common = first.filter(|id| {
-                selected
-                    .iter()
-                    .all(|el| el.frame_id.as_deref() == Some(*id))
-            });
-            self.frame_to_join(at, &self.selected_ids, common, &previews)
+            let first = dragged.first().and_then(|el| el.frame_id.as_deref());
+            let common =
+                first.filter(|id| dragged.iter().all(|el| el.frame_id.as_deref() == Some(*id)));
+            self.frame_to_join(at, &carried, common, &previews)
         } else {
             None
         };
@@ -146,10 +146,9 @@ impl DrawEngine {
         // A tracing picture is its scene's until it is taken away, wherever it is put.
         let traced =
             |el: &DrawElement| el.is_underlay() && live_frame(el.frame_id.as_deref()).is_some();
-        let carried = self.carried_selection();
-        let judged: Vec<&DrawElement> = selected
+        let judged: Vec<&DrawElement> = dragged
             .into_iter()
-            .filter(|el| carried.contains(&el.id) && !crate::scene::is_frame(el))
+            .filter(|el| !crate::scene::is_frame(el))
             .filter(|el| el.frame_id.as_deref().is_none_or(|id| !held.contains(id)))
             .filter(|el| !traced(el))
             .collect();
