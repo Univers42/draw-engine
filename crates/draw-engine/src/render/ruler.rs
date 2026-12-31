@@ -23,6 +23,8 @@ pub struct FrameWork {
     /// `Path2D` objects made, whether they are then kept or not: a shape with a fill and an
     /// outline has two.
     pub paths_made: u64,
+    /// Colours turned into a value of the page's, which only one not already set needs.
+    pub colours_looked_up: u64,
     /// Boxes worked out from an element ([`crate::render::bounds::render_bounds`]).
     pub boxes: u64,
 }
@@ -35,6 +37,7 @@ pub struct Ruler {
     pub whole_repaints: u64,
     pub clear_strokes: u64,
     pub paths_made: u64,
+    pub colours_looked_up: u64,
     pub boxes: u64,
 }
 
@@ -46,6 +49,7 @@ impl Ruler {
         self.whole_repaints += u64::from(frame.whole);
         self.clear_strokes += frame.clear_strokes;
         self.paths_made += frame.paths_made;
+        self.colours_looked_up += frame.colours_looked_up;
         self.boxes += frame.boxes;
     }
 }

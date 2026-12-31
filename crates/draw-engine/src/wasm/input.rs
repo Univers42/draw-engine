@@ -81,6 +81,7 @@ struct DebugRendering {
     whole_repaints: u64,
     clear_strokes: u64,
     paths_made: u64,
+    colours_looked_up: u64,
     boxes_worked_out: u64,
     /// How many times a picture's faint box was painted in place of the picture, by a
     /// frame or by an export, since the page loaded. A played scene and a picture of the
@@ -728,6 +729,7 @@ impl WasmEngine {
                 whole_repaints: cell.frames.ruler.whole_repaints,
                 clear_strokes: cell.frames.ruler.clear_strokes,
                 paths_made: cell.frames.ruler.paths_made,
+                colours_looked_up: cell.frames.ruler.colours_looked_up,
                 boxes_worked_out: cell.frames.ruler.boxes,
                 picture_placeholders: crate::wasm::pictures::placeholders_painted(),
                 canvas_width: cell.surface.as_ref().map_or(0, |s| s.canvas.width()),

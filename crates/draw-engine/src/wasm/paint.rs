@@ -1239,6 +1239,7 @@ thread_local! {
 }
 
 fn color_value(color: &str) -> JsValue {
+    COLOURS_LOOKED_UP.with(|count| count.set(count.get() + 1));
     COLORS.with(|cache| {
         let mut cache = cache.borrow_mut();
         cache
@@ -1359,15 +1360,18 @@ thread_local! {
     static CLEAR_STROKES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// `Path2D` objects made, ever: the kept ones, and the ones made for a single picture.
     static PATHS_MADE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Colours turned into a value of the page's ([`color_value`]), ever.
+    static COLOURS_LOOKED_UP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Running totals of what was issued and made, as [`elements_painted`] is of what was
-/// painted: strokes in no colour, then paths.
-pub fn strokes_and_paths() -> (u64, u64) {
-    (
+/// Running totals of what was asked of the page, as [`elements_painted`] is of what was
+/// painted: strokes in no colour, paths, then colours looked up.
+pub fn asked_of_the_page() -> [u64; 3] {
+    [
         CLEAR_STROKES.with(std::cell::Cell::get),
         PATHS_MADE.with(std::cell::Cell::get),
-    )
+        COLOURS_LOOKED_UP.with(std::cell::Cell::get),
+    ]
 }
 
 /// An empty path of the browser's. This and [`path_of`] are where every one is made, which

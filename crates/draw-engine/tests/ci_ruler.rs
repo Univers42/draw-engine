@@ -1,7 +1,8 @@
 //! What each count of `debugSnapshot().rendering` since a reset is a count of.
 //!
-//! The counts that need a canvas — strokes in no colour, paths made, whole repaints — are
-//! held where there is one, in `e2e/heavyBoard.spec.ts`; here is how frames add up, and the
+//! The counts that need a canvas — strokes in no colour, paths made, colours looked up, whole
+//! repaints — are held where there is one, in `e2e/ruler.spec.ts` and
+//! `e2e/heavyBoard.spec.ts`; here is how frames add up, and the
 //! one that needs none.
 
 mod common;
@@ -18,6 +19,7 @@ fn a_size_is_the_most_of_any_frame_and_a_count_is_the_sum_of_them() {
         whole: true,
         clear_strokes: 40,
         paths_made: 7,
+        colours_looked_up: 5,
         boxes: 100,
     });
     ruler.add(FrameWork {
@@ -26,6 +28,7 @@ fn a_size_is_the_most_of_any_frame_and_a_count_is_the_sum_of_them() {
         whole: false,
         clear_strokes: 1,
         paths_made: 2,
+        colours_looked_up: 3,
         boxes: 100,
     });
     assert_eq!(
@@ -36,6 +39,7 @@ fn a_size_is_the_most_of_any_frame_and_a_count_is_the_sum_of_them() {
             whole_repaints: 1,
             clear_strokes: 41,
             paths_made: 9,
+            colours_looked_up: 8,
             boxes: 200,
         }
     );

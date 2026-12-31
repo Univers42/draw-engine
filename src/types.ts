@@ -1072,6 +1072,8 @@ export interface DebugSnapshot {
      * has two, where `pathCacheMisses` counts the shape once.
      */
     pathsMade: number;
+    /** Colours turned into a value of the page's: one already set on the canvas needs none. */
+    coloursLookedUp: number;
     /** Boxes worked out from an element's points and size, to know what is on screen. */
     boxesWorkedOut: number;
     /**

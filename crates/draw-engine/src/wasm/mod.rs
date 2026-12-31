@@ -480,7 +480,7 @@ fn paint_frame(cell: &Rc<RefCell<EngineCell>>) {
     let visible = view.elements.len();
     let painted_before = paint::elements_painted();
     let paths_before = paint::path_cache_stats();
-    let (clear_before, made_before) = paint::strokes_and_paths();
+    let asked_before = paint::asked_of_the_page();
     let mut painter = CanvasPainter {
         ctx: &surface.ctx,
         whole: false,
@@ -515,13 +515,14 @@ fn paint_frame(cell: &Rc<RefCell<EngineCell>>) {
         paths_after.0 - paths_before.0,
         paths_after.1 - paths_before.1,
     ));
-    let (clear_strokes, paths_made) = paint::strokes_and_paths();
+    let asked = paint::asked_of_the_page();
     cell.frames.ruler.add(FrameWork {
         cpu_ms: painted - started,
         painted: painted_elements,
         whole,
-        clear_strokes: clear_strokes - clear_before,
-        paths_made: paths_made - made_before,
+        clear_strokes: asked[0] - asked_before[0],
+        paths_made: asked[1] - asked_before[1],
+        colours_looked_up: asked[2] - asked_before[2],
         boxes: crate::render::bounds::boxes_worked_out() - boxes_before,
     });
 }
