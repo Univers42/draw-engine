@@ -25,10 +25,16 @@ impl WasmEngine {
         answer.into()
     }
 
-    /// [`DrawEngine::insert_item`]: an item centred on the **world** point (`x`, `y`).
-    #[wasm_bindgen(js_name = insertItem)]
-    pub fn insert_item(&self, json: &str, x: f64, y: f64) -> bool {
-        self.with_now_answering(|engine| engine.insert_item(json, (x, y)))
+    /// [`DrawEngine::insert_items`]: an array of items, centred on the **world** point
+    /// (`x`, `y`).
+    #[wasm_bindgen(js_name = insertItems)]
+    pub fn insert_items(&self, items: js_sys::Array, x: f64, y: f64) -> bool {
+        // What is no text is an item that cannot be read.
+        let items: Vec<String> = items
+            .iter()
+            .map(|item| item.as_string().unwrap_or_default())
+            .collect();
+        self.with_now_answering(|engine| engine.insert_items(&items, (x, y)))
     }
 
     /// An item's picture: a PNG at most 480 px on its longest side, on light paper. The

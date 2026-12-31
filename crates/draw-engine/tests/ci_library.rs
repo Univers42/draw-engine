@@ -203,7 +203,7 @@ fn an_item_lands_centred_on_the_point() {
     let mut engine = engine_with_scene(vec![]);
     engine.set_tool(DrawTool::Rectangle);
 
-    assert!(engine.insert_item(&item, (300.0, 200.0)));
+    assert!(engine.insert_items(&[&item], (300.0, 200.0)));
     let first = inserted(&engine);
     assert_eq!(first.len(), 1, "it is what is selected");
     assert_eq!((first[0].x, first[0].y), (280.0, 190.0));
@@ -215,16 +215,68 @@ fn an_item_lands_centred_on_the_point() {
         ..GridSettings::default()
     });
     let step = DEFAULT_GRID_SIZE;
-    assert!(engine.insert_item(&item, (303.0, 203.0)));
+    assert!(engine.insert_items(&[&item], (303.0, 203.0)));
     let snapped = inserted(&engine);
     assert_eq!((snapped[0].x % step, snapped[0].y % step), (0.0, 0.0));
+}
+
+/// The numbers of the oracle's own test (`tests/library.test.tsx@1118751f:278-382`).
+#[test]
+fn several_items_land_on_the_oracles_grid() {
+    let items = [
+        an_item(&[box_at(0.0, 0.0, 101.0, 100.0)]),
+        an_item(&[box_at(-100.0, -50.0, 102.0, 80.0)]),
+        an_item(&[box_at(-100.0, -50.0, 40.0, 50.0)]),
+        an_item(&[box_at(0.0, 0.0, 50.0, 50.0), box_at(40.0, 0.0, 70.0, 100.0)]),
+    ];
+    let mut engine = engine_with_scene(vec![]);
+    // Two columns, 101 and 110 wide, and two rows of 100, 50 apart: 261 by 250.
+    assert!(engine.insert_items(&items, (130.5, 125.0)));
+    let all = inserted(&engine);
+    assert_eq!(all.len(), 5);
+    let at = |width: f64| {
+        let el = of_width(&all, width);
+        (el.x, el.y)
+    };
+    assert_eq!(at(101.0), (0.0, 0.0));
+    assert_eq!(
+        at(102.0),
+        (101.0 + 50.0 + 4.0, 10.0),
+        "in the middle of its cell"
+    );
+    assert_eq!(at(40.0), (30.5, 150.0 + 25.0));
+    assert_eq!(at(50.0), (151.0, 150.0));
+    assert_eq!(
+        at(70.0),
+        (191.0, 150.0),
+        "as it was to the other of its item"
+    );
+    engine.undo();
+    assert_eq!(live(&engine).len(), 0, "one step");
+}
+
+#[test]
+fn an_item_there_twice_is_two_of_it() {
+    let item = an_item(&puppet()[..3]);
+    let mut engine = engine_with_scene(vec![]);
+    assert!(engine.insert_items(&[&item, &item], (300.0, 300.0)));
+    let all = inserted(&engine);
+    let ids: HashSet<&str> = all.iter().map(|el| el.id.as_str()).collect();
+    assert_eq!((all.len(), ids.len()), (6, 6));
+    let joints: HashSet<&str> = all
+        .iter()
+        .filter_map(|el| el.joint.as_ref()?.to.as_deref())
+        .collect();
+    assert_eq!(joints.len(), 2, "each arm on its own body");
+    let groups: HashSet<_> = all.iter().map(|el| el.group_ids.clone()).collect();
+    assert_eq!(groups.len(), 2);
 }
 
 #[test]
 fn one_undo_takes_all_of_it_back() {
     let item = an_item(&[box_at(0.0, 0.0, 40.0, 20.0), box_at(50.0, 0.0, 40.0, 20.0)]);
     let mut engine = engine_with_scene(vec![named(box_at(0.0, 0.0, 9.0, 9.0), "there")]);
-    assert!(engine.insert_item(&item, (300.0, 200.0)));
+    assert!(engine.insert_items(&[&item], (300.0, 200.0)));
     assert_eq!(live(&engine).len(), 3);
     engine.undo();
     assert_eq!(live(&engine).len(), 1);
@@ -239,7 +291,7 @@ fn inserting_leaves_the_clipboard_alone() {
     engine.select(vec!["copied".into()]);
     engine.copy_selection();
 
-    assert!(engine.insert_item(&item, (300.0, 300.0)));
+    assert!(engine.insert_items(&[&item], (300.0, 300.0)));
     assert!(engine.paste_json(None, Some((500.0, 500.0))));
     assert_eq!(
         inserted(&engine)[0].width,
@@ -266,7 +318,7 @@ fn what_cannot_be_read_changes_nothing() {
         empty.as_str(),
     ] {
         assert!(
-            !engine.insert_item(not_an_item, (0.0, 0.0)),
+            !engine.insert_items(&[&not_an_item], (0.0, 0.0)),
             "{not_an_item}"
         );
         assert!(
@@ -274,6 +326,10 @@ fn what_cannot_be_read_changes_nothing() {
             "{not_an_item}"
         );
     }
+    // One that cannot be read keeps the others out: half of what was asked for is not it.
+    let good = an_item(&[box_at(0.0, 0.0, 9.0, 9.0)]);
+    assert!(!engine.insert_items(&[good.as_str(), "{"], (0.0, 0.0)));
+    assert!(!engine.insert_items::<&str>(&[], (0.0, 0.0)));
     assert_eq!(engine.scene_revision(), revision);
     assert_eq!(engine.get_selection(), ["there"]);
     engine.undo();
@@ -295,7 +351,7 @@ fn an_arrow_lets_go_of_what_did_not_come() {
     let item = item_of(&engine);
 
     // Onto the board where the other shape still is: it is let go of all the same.
-    assert!(engine.insert_item(&item, (1000.0, 1000.0)));
+    assert!(engine.insert_items(&[&item], (1000.0, 1000.0)));
     let copies = inserted(&engine);
     let arrow = copies
         .iter()
@@ -367,9 +423,9 @@ fn a_puppet_inserted_twice_is_two_puppets() {
     let item = item_of(&film);
 
     let mut engine = engine_with_scene(vec![]);
-    assert!(engine.insert_item(&item, (300.0, 300.0)));
+    assert!(engine.insert_items(&[&item], (300.0, 300.0)));
     let one = inserted(&engine);
-    assert!(engine.insert_item(&item, (2300.0, 300.0)));
+    assert!(engine.insert_items(&[&item], (2300.0, 300.0)));
     let two = inserted(&engine);
 
     let mut groups = HashSet::new();
@@ -413,9 +469,9 @@ fn puppet_seed(item: &str, id: &str) -> u32 {
 fn flipping_one_leaves_the_other() {
     let item = an_item(&puppet()[..3]);
     let mut engine = engine_with_scene(vec![]);
-    assert!(engine.insert_item(&item, (300.0, 300.0)));
+    assert!(engine.insert_items(&[&item], (300.0, 300.0)));
     let one = inserted(&engine);
-    assert!(engine.insert_item(&item, (1300.0, 300.0)));
+    assert!(engine.insert_items(&[&item], (1300.0, 300.0)));
     engine.flip_selection(FlipAxis::Horizontal);
 
     let turn =

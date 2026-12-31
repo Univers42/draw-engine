@@ -821,7 +821,7 @@ export class DrawEngine {
 
   /**
    * The selection as an item of the library: its elements as drawn, with their labels and
-   * what a selected frame holds, as text to keep and hand back to `insertItem` one day.
+   * what a selected frame holds, as text to keep and hand back to `insertItems` one day.
    * `null` when there is nothing to keep. The clipboard is untouched, and so is the board.
    */
   selectionItem(): SelectionItem | null {
@@ -829,18 +829,19 @@ export class DrawEngine {
   }
 
   /**
-   * An item of the library put on the board as a paste is: centred on the **world** point
-   * `at`, selected, one step of undo, every id new. The clipboard is untouched. `false`,
-   * with nothing changed, for an item that cannot be read.
+   * Items of the library put on the board as a paste is: centred on the **world** point `at`,
+   * selected, one step of undo, every id new. Several are laid side by side on a grid, in the
+   * order given. The clipboard is untouched. `false`, with nothing changed, when one of them
+   * cannot be read.
    */
-  insertItem(item: string, at: { x: number; y: number }): boolean {
-    return this.inner.insertItem(item, at.x, at.y);
+  insertItems(items: readonly string[], at: { x: number; y: number }): boolean {
+    return this.inner.insertItems([...items], at.x, at.y);
   }
 
   /**
    * An item's picture, a small PNG on light paper whatever the theme. `null` is "not yet":
    * the pictures in it are being decoded, ask again on a later frame. `"unreadable"` is an
-   * item `insertItem` would refuse. Not to be asked while a scene is played: it would let go
+   * item `insertItems` would refuse. Not to be asked while a scene is played: it would let go
    * of the pictures the show has ready.
    */
   itemThumbnail(item: string): Promise<Blob | null> | null | "unreadable" {
