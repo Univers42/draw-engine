@@ -6,6 +6,7 @@ pub mod deep;
 pub mod hand;
 pub mod hand_art;
 pub mod ink;
+pub mod kept_paths;
 pub mod lettering;
 pub mod opts;
 pub mod outline;

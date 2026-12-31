@@ -166,6 +166,8 @@ pub(crate) struct EngineCell {
     pub stats: PaintStats,
     pub frames: FrameLog,
     pub(crate) engine: DrawEngine,
+    /// The paths this engine's pictures are painted from (`paint.rs` › `with_paths_of`).
+    pub(crate) paths: RefCell<paint::BoardPaths>,
     /// `None` once the engine is destroyed.
     pub(crate) surface: Option<Surface>,
     pub(crate) raf: Option<i32>,
@@ -259,6 +261,7 @@ impl WasmEngine {
             stats: PaintStats::default(),
             frames: FrameLog::default(),
             engine,
+            paths: RefCell::default(),
             surface: Some(Surface { canvas, ctx }),
             raf: None,
             on_camera: None,
@@ -350,6 +353,7 @@ impl WasmEngine {
         cell.on_scene = None;
         cell.on_notice = None;
         cell.thumbnail = RefCell::new(None);
+        cell.paths = RefCell::default();
     }
 }
 
@@ -486,7 +490,7 @@ fn paint_frame(cell: &Rc<RefCell<EngineCell>>) {
             PaintedFor::Board
         },
     };
-    painter.paint(&view);
+    paint::with_paths_of(&cell.paths, || painter.paint(&view));
     let whole = painter.whole;
     let painted = now_ms();
     let painted_elements = paint::elements_painted() - painted_before;

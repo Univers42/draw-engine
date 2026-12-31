@@ -128,7 +128,10 @@ impl WasmEngine {
     /// word for word — and whether it is the paper's, as JSON (`Sampled`). Writes nothing.
     #[wasm_bindgen(js_name = sampleColourJson)]
     pub fn sample_colour_json(&self, sx: f64, sy: f64) -> Option<String> {
-        let sampled = super::export::sample_colour(&self.cell.borrow().engine, sx, sy)?;
+        let sampled = {
+            let cell = self.cell.borrow();
+            super::export::sample_colour(&cell.engine, &cell.paths, sx, sy)?
+        };
         serde_json::to_string(&sampled).ok()
     }
 }

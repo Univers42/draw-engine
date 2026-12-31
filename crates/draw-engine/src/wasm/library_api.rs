@@ -43,9 +43,10 @@ impl WasmEngine {
     /// `picturesReady` is — and `false` for an item that cannot be read. Nothing of this
     /// board is in it, and nothing of this board changes.
     ///
-    /// The pictures kept ready for the open board stay so (`pictures.rs` › `item_ready`). Not
-    /// to be asked while a scene is played all the same: what is decoded and painted here is
-    /// time taken from the show.
+    /// Nor are its paths the board's: they go with the picture (`paint.rs` ›
+    /// `with_paths_of`). The pictures kept ready for the open board stay so (`pictures.rs` ›
+    /// `item_ready`). Not to be asked while a scene is played all the same: what is decoded
+    /// and painted here is time taken from the show.
     #[wasm_bindgen(js_name = itemThumbnail)]
     pub fn item_thumbnail(&self, json: &str) -> JsValue {
         let Some(mut board) = DrawEngine::item_board(json) else {
@@ -58,7 +59,7 @@ impl WasmEngine {
         let options = thumbnail_options(false);
         let mut scope = board.export_scope(false, &options);
         scope.frame = fit_thumbnail(scope.frame);
-        let picture = super::export::export_png(&board, &scope, &options);
+        let picture = super::export::export_png(&board, &Default::default(), &scope, &options);
         super::pictures::release_item();
         // `false` is said of the item, which is sound: it is the browser that had no canvas.
         picture

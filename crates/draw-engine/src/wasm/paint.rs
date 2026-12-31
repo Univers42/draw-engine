@@ -15,6 +15,7 @@ use crate::render::arrowheads::{
 use crate::render::cache::{shape_fingerprint, ShapeCache};
 use crate::render::default_arrowhead;
 use crate::render::ink::{restyle, stroke_is_painted, PaintedFor};
+use crate::render::kept_paths::Kept;
 use crate::render::opts::{dash_array, generate_rough_options};
 use crate::render::path_data::uncovered_clips;
 use crate::render::reveal::{
@@ -429,34 +430,10 @@ thread_local! {
     /// Keyed by the shape fingerprint, not by element id, so every copy of a duplicated
     /// shape shares one `Path2D`. A board made by holding Ctrl+D is hundreds of elements
     /// with identical geometry, and one path each was both the build cost and the memory.
-    static PATHS: std::cell::RefCell<HashMap<u64, CachedPaths>> =
-        std::cell::RefCell::new(HashMap::new());
-    /// Fingerprints drawn since the last eviction.
-    static PATHS_USED: std::cell::RefCell<std::collections::HashSet<u64>> =
-        std::cell::RefCell::new(std::collections::HashSet::new());
-
-    /// One `Path2D` per freehand stroke per detail level, keyed by its geometry.
     ///
-    /// See `paint_freedraw`: before this, every stroke's outline was computed and
-    /// replayed call by call on every frame.
-    static FREEHAND: std::cell::RefCell<HashMap<u64, Option<Path2d>>> =
-        std::cell::RefCell::new(HashMap::new());
-    static FREEHAND_USED: std::cell::RefCell<std::collections::HashSet<u64>> =
-        std::cell::RefCell::new(std::collections::HashSet::new());
-
-    /// One `Path2D` per sticky note outline — a paper or a shadow — keyed by
-    /// [`crate::scene::sticky::sticky_fingerprint`].
-    ///
-    /// `paint_sticky` used to rebuild `sticky_path_commands` (two `Vec`s) and replay it as
-    /// `move_to`/`line_to`/`quadratic_curve_to` calls straight onto the context, three
-    /// times per note (fill, clip, stroke) — on every paint, panning included, since
-    /// nothing about the note's shape had changed. Mirrors `PATHS` for rough shapes and
-    /// `FREEHAND` for strokes, kept apart because a note's geometry comes from neither of
-    /// theirs.
-    static STICKY_PATHS: std::cell::RefCell<HashMap<u64, Option<Path2d>>> =
-        std::cell::RefCell::new(HashMap::new());
-    static STICKY_PATHS_USED: std::cell::RefCell<std::collections::HashSet<u64>> =
-        std::cell::RefCell::new(std::collections::HashSet::new());
+    /// The paths of the engine whose picture is being painted, for as long as it is: they
+    /// are its own, and are put here by [`with_paths_of`].
+    static PATHS: std::cell::RefCell<BoardPaths> = std::cell::RefCell::default();
 
     /// The detail scale of the frame being painted. See `PaintView::detail_scale`. The
     /// scale and not its level: a stroke made at depth takes its level from this times
@@ -476,6 +453,49 @@ thread_local! {
     /// allocation per note per paint on top of the one its own `created` already cost.
     /// Reset to "not read yet" at the top of every frame in `paint_elements`.
     static FRAME_NOW: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Every path one engine keeps.
+#[derive(Default)]
+pub(crate) struct BoardPaths {
+    /// By [`shape_fingerprint`].
+    shapes: Kept<CachedPaths>,
+    /// One per freehand stroke per detail level, by its geometry: see `paint_freedraw`.
+    /// Before this, every stroke's outline was computed and replayed call by call on every
+    /// frame.
+    strokes: Kept<Option<Path2d>>,
+    /// One per sticky note outline — a paper or a shadow — by
+    /// [`crate::scene::sticky::sticky_fingerprint`].
+    ///
+    /// `paint_sticky` used to rebuild `sticky_path_commands` (two `Vec`s) and replay it as
+    /// `move_to`/`line_to`/`quadratic_curve_to` calls straight onto the context, three
+    /// times per note (fill, clip, stroke) — on every paint, panning included, since
+    /// nothing about the note's shape had changed. Kept apart because a note's geometry
+    /// comes from neither of the others'.
+    notes: Kept<Option<Path2d>>,
+}
+
+impl BoardPaths {
+    /// How many shapes have their paths kept.
+    pub(crate) fn shapes(&self) -> usize {
+        self.shapes.len()
+    }
+}
+
+/// Runs `paint` with the paths `own` keeps, and gives them back with what it made.
+///
+/// Whoever paints says whose paths it paints from, so that two engines on a page — two
+/// boards, or a board and the item pictured beside it — never keep or let go of each
+/// other's. One picture begun inside another, by a script the browser calls back, has its
+/// own for as long as it lasts.
+pub(crate) fn with_paths_of<T>(
+    own: &std::cell::RefCell<BoardPaths>,
+    paint: impl FnOnce() -> T,
+) -> T {
+    let around = PATHS.with(|paths| paths.replace(own.take()));
+    let painted = paint();
+    own.replace(PATHS.with(|paths| paths.replace(around)));
+    painted
 }
 
 /// This frame's wall clock, computed once from [`crate::scene::sticky::wall_clock_ms`] and
@@ -543,28 +563,18 @@ fn replay(ctx: &CanvasRenderingContext2d, element: &DrawElement) {
     }
     let fingerprint = shape_fingerprint(element);
 
-    PATHS_USED.with(|used| used.borrow_mut().insert(fingerprint));
-
     PATHS.with(|cache| {
-        let mut cache = cache.borrow_mut();
-
-        if let std::collections::hash_map::Entry::Vacant(slot) = cache.entry(fingerprint) {
-            count_path_lookup(false);
-            let built = SHAPES.with(|shapes| {
+        let shapes = &mut cache.borrow_mut().shapes;
+        count_path_lookup(shapes.has(fingerprint));
+        let paths = shapes.get_or_make(fingerprint, || {
+            SHAPES.with(|shapes| {
                 shapes
                     .borrow_mut()
                     .get(element)
                     .map(build_paths)
                     .unwrap_or_default()
-            });
-            slot.insert(built);
-        } else {
-            count_path_lookup(true);
-        }
-
-        let Some(paths) = cache.get(&fingerprint) else {
-            return;
-        };
+            })
+        });
 
         for (kind, path) in paths {
             draw_set(ctx, element, *kind, path);
@@ -905,27 +915,9 @@ fn evict_paths(live: &[&DrawElement]) {
     SHAPES.with(|shapes| shapes.borrow_mut().sweep(budget));
     PATHS.with(|cache| {
         let mut cache = cache.borrow_mut();
-        let used = PATHS_USED.with(|used| std::mem::take(&mut *used.borrow_mut()));
-        if cache.len() <= budget {
-            return;
-        }
-        cache.retain(|fingerprint, _| used.contains(fingerprint));
-    });
-    FREEHAND.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        let used = FREEHAND_USED.with(|used| std::mem::take(&mut *used.borrow_mut()));
-        if cache.len() <= budget {
-            return;
-        }
-        cache.retain(|fingerprint, _| used.contains(fingerprint));
-    });
-    STICKY_PATHS.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        let used = STICKY_PATHS_USED.with(|used| std::mem::take(&mut *used.borrow_mut()));
-        if cache.len() <= budget {
-            return;
-        }
-        cache.retain(|fingerprint, _| used.contains(fingerprint));
+        cache.shapes.sweep(budget);
+        cache.strokes.sweep(budget);
+        cache.notes.sweep(budget);
     });
 }
 
@@ -1402,11 +1394,6 @@ fn count_path_lookup(hit: bool) {
 /// rediscover the layering from a confusing number.
 pub fn path_cache_stats() -> (u64, u64) {
     PATH_COUNTS.with(|c| c.get())
-}
-
-/// How many Path2D objects are being kept alive.
-pub fn path_cache_len() -> usize {
-    PATHS.with(|cache| cache.borrow().len())
 }
 
 /// How many offscreen canvases the painter is holding, each the size of the board: none
@@ -2618,21 +2605,18 @@ fn paint_sticky(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &DrawEl
 /// The cached outline for `element`'s paper (`shadow = false`) or its shadow, built once
 /// per distinct [`crate::scene::sticky::sticky_fingerprint`] and reused every later frame.
 ///
-/// Mirrors `replay`'s `PATHS` for rough shapes and `paint_freedraw`'s `FREEHAND` for
-/// strokes — see `STICKY_PATHS`.
+/// Mirrors what `replay` keeps for rough shapes and `paint_freedraw` for strokes — see
+/// `BoardPaths`.
 fn sticky_outline(element: &DrawElement, shadow: bool) -> Option<Path2d> {
     let fingerprint = crate::scene::sticky::sticky_fingerprint(element, shadow);
-    STICKY_PATHS_USED.with(|used| used.borrow_mut().insert(fingerprint));
-    STICKY_PATHS.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if let std::collections::hash_map::Entry::Vacant(slot) = cache.entry(fingerprint) {
-            count_path_lookup(false);
-            let commands = crate::scene::sticky::sticky_path_commands(element, shadow);
-            slot.insert(build_sticky_path(&commands));
-        } else {
-            count_path_lookup(true);
-        }
-        cache.get(&fingerprint).cloned().flatten()
+    PATHS.with(|cache| {
+        let notes = &mut cache.borrow_mut().notes;
+        count_path_lookup(notes.has(fingerprint));
+        notes
+            .get_or_make(fingerprint, || {
+                build_sticky_path(&crate::scene::sticky::sticky_path_commands(element, shadow))
+            })
+            .clone()
     })
 }
 
@@ -2979,10 +2963,9 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
         if !issues_filled_stroke() {
             return;
         }
-        FREEHAND_USED.with(|used| used.borrow_mut().insert(key));
-        FREEHAND.with(|cache| {
-            let mut cache = cache.borrow_mut();
-            let path = cache.entry(key).or_insert_with(|| {
+        PATHS.with(|cache| {
+            let strokes = &mut cache.borrow_mut().strokes;
+            let path = strokes.get_or_make(key, || {
                 count_path_lookup(false);
                 freehand_path(ink, element.stroke_width, unit, detail)
             });
@@ -3776,10 +3759,9 @@ fn trace_outlines_where(
                     unit,
                     view.detail_scale,
                 );
-                FREEHAND_USED.with(|used| used.borrow_mut().insert(key));
-                FREEHAND.with(|cache| {
-                    let mut cache = cache.borrow_mut();
-                    let path = cache.entry(key).or_insert_with(|| {
+                PATHS.with(|cache| {
+                    let strokes = &mut cache.borrow_mut().strokes;
+                    let path = strokes.get_or_make(key, || {
                         freehand_path(ink, element.stroke_width, unit, view.detail_scale)
                     });
                     if let Some(path) = path {
