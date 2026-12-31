@@ -10,9 +10,9 @@
 //! knows where to cut (a knife at the places it crossed, a trim between two crossings)
 //! uses the second half without the first.
 
-use crate::camera::Point;
+use crate::camera::{Point, WorldBounds};
 use crate::math::{bezier_point, catmull_rom_cubics, CURVE_TIGHTNESS};
-use crate::scene::geometry::distance_to_segment;
+use crate::scene::geometry::{clip_segment, distance_to_segment};
 
 /// How many straight chords stand in for each span of a curved path.
 ///
@@ -492,16 +492,68 @@ pub struct Boundary {
     pub path: Vec<Point>,
     /// A loop has no ends to stop at.
     pub closed: bool,
-    /// Half the width of its ink.
+    /// Half the width of its ink, which reaches past its ends. 0 for the edge of a fill, and
+    /// for an end that is cut off square.
     pub half_width: f64,
+}
+
+impl Boundary {
+    /// What `window` leaves in sight of it, as boundaries: the runs of its path in there, the
+    /// ends it has in there, and — for ink — the ends the window gives it, where it is seen to
+    /// stop. All of what a stroke can be seen to meet, and nothing it cannot.
+    pub fn seen_through(&self, window: &WorldBounds) -> Vec<Boundary> {
+        let mut runs: Vec<Vec<Point>> = Vec::new();
+        for chord in self.path.windows(2) {
+            let Some((from, to)) = clip_segment(chord[0], chord[1], window) else {
+                continue;
+            };
+            match runs.last_mut() {
+                Some(run) if run.last() == Some(&from) => run.push(to),
+                _ => runs.push(vec![from, to]),
+            }
+        }
+        let end = |at: Point, half_width: f64| Boundary {
+            path: vec![at],
+            closed: false,
+            half_width,
+        };
+        let own: Vec<Point> = [self.path.first(), self.path.last()]
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        let mut seen: Vec<Boundary> = Vec::new();
+        if !self.closed {
+            seen.extend(
+                own.iter()
+                    .filter(|at| clip_segment(**at, **at, window).is_some())
+                    .map(|at| end(*at, self.half_width)),
+            );
+        }
+        if self.half_width > 0.0 {
+            seen.extend(
+                runs.iter()
+                    .flat_map(|run| [run[0], run[run.len() - 1]])
+                    .filter(|at| !own.contains(at))
+                    .map(|at| end(at, 0.0)),
+            );
+        }
+        seen.extend(runs.into_iter().map(|path| Boundary {
+            path,
+            // Its ends are the ones above.
+            closed: true,
+            half_width: self.half_width,
+        }));
+        seen
+    }
 }
 
 /// Where along `piece` the `boundary` meets it, as positions along its chords.
 ///
 /// Where the two cross — and where the boundary *stops* on the piece. A line drawn up to
 /// another one ends on its ink, not on its centre line, and an end that close is a
-/// junction: `reach` is how close, and the caller makes it the two half-widths and a
-/// pixel.
+/// junction: within `reach` and the half-width of the boundary's own ink, and the caller
+/// makes `reach` the piece's half-width and a pixel.
 ///
 /// ponytail: only an end of the boundary is given that allowance. A boundary that runs
 /// *alongside* the piece within `reach` without crossing it meets it nowhere.
@@ -521,7 +573,7 @@ pub fn crossings(piece: &PathPiece, boundary: &Boundary, reach: f64) -> Vec<f64>
     if !boundary.closed {
         for end in [boundary.path[0], boundary.path[boundary.path.len() - 1]] {
             let (position, away) = nearest_on(&flat, end);
-            if away <= reach {
+            if away <= reach + boundary.half_width {
                 met.push(position);
             }
         }

@@ -1049,9 +1049,13 @@ pub(crate) fn clip_segment(a: Point, b: Point, window: &WorldBounds) -> Option<(
             leaves = leaves.min(room / along);
         }
     }
-    let at = |t: f64| Point {
-        x: a.x + dx * t,
-        y: a.y + dy * t,
+    let at = |t: f64| match t {
+        // The end itself and not a rounding of it: a run of chords is joined by its ends.
+        1.0 => b,
+        _ => Point {
+            x: a.x + dx * t,
+            y: a.y + dy * t,
+        },
     };
     (enters <= leaves).then(|| (at(enters), at(leaves)))
 }

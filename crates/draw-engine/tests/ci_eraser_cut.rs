@@ -1134,3 +1134,54 @@ fn a_label_in_sight_stays_wherever_the_middle_of_its_arrow_is() {
         assert!(has_label(&engine), "{what}: undone");
     }
 }
+
+/// A stroke drawn up to another meets it by its end, and that end is what is seen or hidden:
+/// not the place on the other stroke, which a frame's edge can run between. A stroke cut off
+/// by the edge ends there to whoever looks at it, and meets what it is seen to run into.
+#[test]
+fn a_trim_stops_at_an_end_in_sight_beside_the_edge() {
+    let trimmed_to = |post_x: f64, framed: &[[f64; 2]]| {
+        let mut frame = frame_at_origin(400.0);
+        (frame.x, frame.id) = (100.0, "scene".into());
+        frame.locked = Some(true);
+        let [x, y] = framed[0];
+        let mut bound = line(x, y, x + 1.0, y + 1.0);
+        bound.points = Some(framed.iter().map(|p| [p[0] - x, p[1] - y]).collect());
+        bound.frame_id = Some("scene".into());
+        let post = line(post_x, 100.0, post_x, 300.0);
+        let other = line(post_x - 30.0, 260.0, post_x + 10.0, 260.0);
+        let mut engine = cutter(vec![bound, other, post, frame]);
+        engine.set_viewport(1200.0, 900.0, 1.0);
+        engine.set_eraser_mode(EraserMode::Trim);
+        engine.begin_pointer(post_x, 230.0, false, false);
+        engine.end_pointer();
+        let mut tips: Vec<f64> = alive(&engine)
+            .iter()
+            .filter(|el| element_rotated_bounds(el).width() < 1.0)
+            .flat_map(|el| <[Point; 2]>::from(ends(el)))
+            .map(|tip| tip.y.round())
+            .collect();
+        tips.sort_by(f64::total_cmp);
+        tips
+    };
+    let stops = [100.0, 200.0, 260.0, 300.0];
+    let runs_on = [260.0, 300.0];
+    assert_eq!(
+        trimmed_to(99.0, &[[101.0, 200.0], [550.0, 200.0]]),
+        stops,
+        "its end is in sight"
+    );
+    assert_eq!(
+        trimmed_to(99.0, &[[50.0, 200.0], [550.0, 200.0]]),
+        stops,
+        "it is seen to run into the post"
+    );
+    assert_eq!(
+        trimmed_to(90.0, &[[88.0, 200.0], [550.0, 200.0]]),
+        runs_on,
+        "it is seen to end ten short"
+    );
+    // Its end is hidden, two short of a post that is in sight.
+    let round_the_back = [[300.0, 350.0], [50.0, 350.0], [50.0, 200.0], [99.0, 200.0]];
+    assert_eq!(trimmed_to(101.0, &round_the_back), runs_on, "a hidden end");
+}
