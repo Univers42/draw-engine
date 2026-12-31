@@ -218,28 +218,43 @@ impl Moving {
         moved
     }
 
-    /// Some of what moves, evenly from first to last, for [`Self::still`]: all of it where
-    /// it is few, and never none.
-    fn some_of_it(&self) -> Vec<&DrawElement> {
-        let moving = |element: &&DrawElement| element.motion.is_some() || element.acts.is_some();
-        // A thing with no line of its own is worked out too: no less than a short line.
-        let weight = |element: &DrawElement| element.points.as_ref().map_or(0, Vec::len).max(16);
-        let all: usize = self.cast.iter().filter(moving).map(weight).sum();
-        if all <= STILL_POINTS {
-            return self.cast.iter().collect();
-        }
-        let every = all.div_ceil(STILL_POINTS);
-        self.cast.iter().filter(moving).step_by(every).collect()
-    }
-
     /// The moment that says the most: the one that has things furthest from where they
     /// rest. Half-way through a sway is a sway at rest.
+    ///
+    /// Of a big selection it is looked for on a sample, evenly from first to last. One in
+    /// which nothing moves says nothing — a boil does nothing to a box, and every thing in
+    /// it may be one — so then on the next, from the thing after, until one does or all of
+    /// them have been looked at: once each, and no more than that.
     ///
     /// ponytail: of a big selection it is the best moment of a sample, each looked at by
     /// itself, off what carries it. Where every thing moves its own way another moment may
     /// say a little more.
     fn still(&self) -> f64 {
-        let cast = self.some_of_it();
+        let moving: Vec<&DrawElement> = self
+            .cast
+            .iter()
+            .filter(|element| element.motion.is_some() || element.acts.is_some())
+            .collect();
+        // A thing with no line of its own is worked out too: no less than a short line.
+        let weight = |element: &&DrawElement| element.points.as_ref().map_or(0, Vec::len).max(16);
+        let all: usize = moving.iter().map(weight).sum();
+        if all <= STILL_POINTS {
+            let whole: Vec<&DrawElement> = self.cast.iter().collect();
+            return self.furthest(&whole).unwrap_or(0.0);
+        }
+        let every = all.div_ceil(STILL_POINTS);
+        (0..every.min(moving.len()))
+            .find_map(|first| {
+                let sample: Vec<&DrawElement> =
+                    moving.iter().skip(first).step_by(every).copied().collect();
+                self.furthest(&sample)
+            })
+            .unwrap_or(0.0)
+    }
+
+    /// When the things of `cast` are furthest from where they rest, of [`STILL_LOOKS`]
+    /// moments. `None` when they are at rest in every one.
+    fn furthest(&self, cast: &[&DrawElement]) -> Option<f64> {
         let rest: HashMap<&str, &DrawElement> = cast
             .iter()
             .map(|element| (element.id.as_str(), *element))
@@ -255,12 +270,11 @@ impl Moving {
             let there = self.of(cast.iter().copied(), t);
             (t, there.iter().map(far).sum::<f64>())
         });
-        looks
-            .fold(
-                (0.0, 0.0),
-                |most, look| if look.1 > most.1 { look } else { most },
-            )
-            .0
+        let (t, far) = looks.fold(
+            (0.0, 0.0),
+            |most, look| if look.1 > most.1 { look } else { most },
+        );
+        (far > 0.0).then_some(t)
     }
 }
 

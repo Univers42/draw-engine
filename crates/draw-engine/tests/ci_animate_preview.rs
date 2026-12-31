@@ -616,6 +616,70 @@ fn the_still_moment_of_a_big_selection_costs_a_few_moments_and_not_fifty() {
     );
 }
 
+/// The sample a big selection's still moment is looked for on can be all of things the
+/// motion does nothing to: it is looked for on the others then, and not given up.
+#[test]
+fn the_still_moment_is_found_when_the_first_things_looked_at_cannot_move() {
+    let long = |id: &str, points: u32| {
+        let mut element = stroke(id, 300.0);
+        element.points = Some(
+            (0..points)
+                .map(|step| [f64::from(step) * 0.2, f64::from(step % 5)])
+                .collect(),
+        );
+        element
+    };
+    let a_box = |id: &str| inside(box_at(300.0, 200.0, 100.0, 80.0), id);
+    let shown = |cast: Vec<DrawElement>, draft: Option<AnimationDraft>, moves: &str| {
+        let ids: Vec<String> = cast.iter().map(|each| each.id.clone()).collect();
+        let mut elements = vec![scene_frame()];
+        elements.extend(cast);
+        let mut engine = engine_with_scene(elements);
+        engine.select(ids);
+        assert_close(engine.preview_animation(draft, None), PREVIEW_MOVE_MS);
+        // Its line, and not only its being listed: at rest it is listed where it lies.
+        let ink = engine.get_scene().into_iter().find(|each| each.id == moves);
+        let rest = ink.and_then(|ink| ink.points).expect("a line");
+        let now = engine.motions_now()[moves].points.clone().expect("a line");
+        rest.iter()
+            .zip(&now)
+            .any(|(was, is)| (is[0] - was[0]).hypot(is[1] - was[1]) > 0.1)
+    };
+    let boil = moving_as(Some(MotionKind::Boil));
+    assert!(
+        shown(vec![a_box("box"), long("ink", 4000)], boil, "ink"),
+        "a box, then a long stroke"
+    );
+    // Every other one a box, and a stride that is even.
+    let mixed = (0..100)
+        .flat_map(|index| {
+            [
+                a_box(&format!("box{index}")),
+                long(&format!("ink{index}"), 100),
+            ]
+        })
+        .collect();
+    assert!(shown(mixed, boil, "ink7"), "boxes and strokes by turns");
+    // A group told to boil as one stands still, though it is made of strokes.
+    let boiling = |element, together| {
+        let motion = Motion {
+            together,
+            ..Motion::new(MotionKind::Boil)
+        };
+        moving(element, motion)
+    };
+    let as_it_is = Some(AnimationDraft {
+        moves: Some(MotionDraft::default()),
+        ..AnimationDraft::default()
+    });
+    let cast = vec![
+        boiling(grouped(long("one", 3000)), Some(true)),
+        boiling(long("ink", 3000), None),
+        boiling(grouped(long("two", 3000)), Some(true)),
+    ];
+    assert!(shown(cast, as_it_is, "ink"), "a group that boils as one");
+}
+
 /// What a board made before there were previews paints, to the letter: its colours, how
 /// wide its lines are and where they lie. The words were written by the engine as it was
 /// at `52eddb2`, before any of this file.
