@@ -1093,3 +1093,44 @@ fn a_label_out_of_sight_stays_on_a_piece_still_cut_off() {
     assert!(alive(&engine).iter().any(|el| el.id == "label"));
     assert_eq!(painted_past_the_edge(&engine), Vec::<String>::new());
 }
+
+/// A label is where it is painted: on the middle point or segment of its arrow until it is
+/// dragged, and then at the fraction the **label** holds. One in sight there is not taken by
+/// a cut that leaves the piece under it, though the middle of the arrow's length is hidden.
+#[test]
+fn a_label_in_sight_stays_wherever_the_middle_of_its_arrow_is() {
+    let labelled = |bend: f64, dragged: Option<f64>, middle: f64| {
+        let mut arrow = connector(300.0, 200.0, 900.0, 200.0, DrawElementType::Arrow);
+        arrow.points = Some(vec![[0.0, 0.0], [bend - 300.0, 0.0], [600.0, 0.0]]);
+        arrow.roundness = None;
+        arrow.bound_text_id = Some("label".into());
+        let mut label = text_at(middle - 30.0, 190.0, 60.0, 20.0);
+        label.id = "label".into();
+        label.text = Some("seen".into());
+        label.container_id = Some(arrow.id.clone());
+        label.label_position = dragged;
+        vec![arrow, label]
+    };
+    let has_label = |engine: &DrawEngine| alive(engine).iter().any(|el| el.id == "label");
+    for (what, children, stays) in [
+        ("uneven runs", labelled(350.0, None, 350.0), true),
+        (
+            "dragged into sight",
+            labelled(600.0, Some(1.0 / 12.0), 350.0),
+            true,
+        ),
+        ("half in sight", labelled(410.0, None, 410.0), true),
+        (
+            "dragged out of it",
+            labelled(350.0, Some(0.5), 600.0),
+            false,
+        ),
+    ] {
+        let mut engine = cutter_in_a_frame(children, EraserMode::Cut);
+        sweep_down(&mut engine, 400.0);
+        assert_eq!(kinds(&engine, DrawElementType::Arrow).len(), 1, "{what}");
+        assert_eq!(has_label(&engine), stays, "{what}");
+        engine.undo();
+        assert!(has_label(&engine), "{what}: undone");
+    }
+}

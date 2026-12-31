@@ -31,7 +31,6 @@ use crate::scene::shape_path::{
     resolve_pieces, CutClass,
 };
 use crate::scene::{element_overlaps_frame, needs_frame_clip};
-use crate::selection::linear::path_point_at_fraction;
 
 /// A piece shorter than this many screen pixels is debris, whatever its stroke.
 const DEBRIS_PX: f64 = 3.0;
@@ -336,9 +335,10 @@ impl DrawEngine {
     }
 
     /// Whether the label of `element`, which `frame` cuts off, was out of sight and would be
-    /// brought into it by the cut. An arrow's stays hidden while `kept`, the piece it is on,
-    /// is itself cut off, and is at the middle of its own point; a shape's is let go of as free
-    /// text where it stood, and is hidden when none of it is in the frame.
+    /// brought into it by the cut. Out of sight is none of it in the frame, where it is laid
+    /// out: an arrow's is seldom at the middle of the arrow's length (`text/layout.rs` ›
+    /// `linear_label_center`). An arrow's stays hidden while `kept`, the piece it is on, is
+    /// itself cut off; a shape's is let go of as free text where it stood.
     fn label_was_hidden(
         &self,
         element: &DrawElement,
@@ -353,13 +353,9 @@ impl DrawEngine {
         else {
             return false;
         };
-        if !crate::scene::is_point_based(element) {
-            return !element_overlaps_frame(label, frame);
-        }
-        let seen = crate::scene::frame_clip_bounds(frame);
-        let at = path_point_at_fraction(element, element.label_fraction().unwrap_or(0.5));
-        at.is_some_and(|at| crate::scene::geometry::clip_segment(at, at, &seen).is_none())
-            && kept.is_some_and(|kept| !needs_frame_clip(kept, frame))
+        !element_overlaps_frame(label, frame)
+            && (!crate::scene::is_point_based(element)
+                || kept.is_some_and(|kept| !needs_frame_clip(kept, frame)))
     }
 
     /// Cuts everything the sweep from `from` to `to` passes over — in the session, not in
