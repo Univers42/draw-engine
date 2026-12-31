@@ -285,12 +285,20 @@ impl DrawEngine {
         }
     }
 
-    fn label_target_at(&self, wx: f64, wy: f64) -> Option<DrawElement> {
-        let selectable = self.selectable();
-        if let Some(shape) = bindable_at(&selectable, wx, wy, 0.0, None) {
+    /// The shape or the path a double click at `at` types into, of `selectable`
+    /// ([`Self::selectable_at`]). So never one its frame hides there. **Ours**: the oracle
+    /// asks nothing of the frame (`getTextBindableContainerAtPosition`,
+    /// `App.tsx@1118751f:6831-6870`), but a label is cut off with its shape, and what was typed on
+    /// bare paper would go out of sight as the editor closed.
+    fn label_target_at(
+        &self,
+        selectable: &[DrawElement],
+        at: crate::camera::Point,
+    ) -> Option<DrawElement> {
+        if let Some(shape) = bindable_at(selectable, at.x, at.y, 0.0, None) {
             return Some(shape.clone());
         }
-        crate::hit_test(&selectable, wx, wy, self.collision_tolerance())
+        crate::hit_test(selectable, at.x, at.y, self.collision_tolerance())
             .filter(|hit| is_linear_element(hit))
             .cloned()
     }
@@ -441,14 +449,9 @@ impl DrawEngine {
         if finished.is_none() && self.step_into_group(sx, sy) {
             return;
         }
-        if let Some(hit) = crate::hit_test(
-            &self.selectable(),
-            world.x,
-            world.y,
-            self.collision_tolerance(),
-        )
-        .cloned()
-        {
+        let selectable = self.selectable_at(world);
+        let tolerance = self.collision_tolerance();
+        if let Some(hit) = crate::hit_test(&selectable, world.x, world.y, tolerance).cloned() {
             if hit.kind == DrawElementType::Text && !self.in_untouchable_shape(&hit) {
                 self.type_in(&hit, None);
                 return;
@@ -461,7 +464,7 @@ impl DrawEngine {
             }
         }
         if finished.is_none() {
-            if let Some(container) = self.label_target_at(world.x, world.y) {
+            if let Some(container) = self.label_target_at(&selectable, world) {
                 self.edit_label(&container);
                 return;
             }

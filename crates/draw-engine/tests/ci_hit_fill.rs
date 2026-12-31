@@ -631,3 +631,50 @@ fn an_embed_is_hit_where_its_page_is_shown_past_its_frame() {
     engine.end_pointer();
     assert_eq!(engine.get_selection(), ["child"]);
 }
+
+/// A double click goes by what a press finds (`getTextElementAtPosition` through
+/// `getElementAtPosition`, `App.tsx@1118751f:6588-6600`, `:6965`): on what a frame hides it is on
+/// bare paper, and starts a text there.
+///
+/// **Ours** for the shape a label would go into: the oracle's container has no such filter
+/// (`getTextBindableContainerAtPosition`, `:6831-6870`), and the words typed into it would be
+/// cut off with it the moment the editor closed.
+#[test]
+fn a_double_click_on_what_a_frame_hides_is_on_bare_paper() {
+    let mut words = text_at(350.0, 200.0, 300.0, 30.0);
+    words.text = Some("words that run off the scene".into());
+    let mut bent = connector(300.0, 200.0, 600.0, 200.0, DrawElementType::Line);
+    bent.points = Some(vec![[0.0, 0.0], [150.0, 0.0], [300.0, 0.0]]);
+    let boxed = across_the_edge(DrawElementType::Rectangle).remove(0);
+    for mut child in [words, bent, boxed] {
+        let kind = child.kind;
+        child.id = "child".into();
+        child.frame_id = Some("scene".into());
+        let frame = across_the_edge(kind).remove(1);
+        let mut engine = engine_with_scene(vec![child, frame]);
+        engine.handle_double_click(550.0, 205.0);
+        let opened = engine.drain_events().text_edit.map(|text| text.id);
+        let made = engine
+            .get_scene()
+            .into_iter()
+            .find(|el| el.kind == DrawElementType::Text && el.id != "child")
+            .unwrap_or_else(|| panic!("{kind:?}: a new text"));
+        assert_eq!(opened.as_deref(), Some(made.id.as_str()), "{kind:?}");
+        assert_eq!(made.container_id, None, "{kind:?}: a free one");
+        let editing = engine.debug_state().interaction.editing_linear;
+        assert_eq!(editing, None, "{kind:?}");
+    }
+}
+
+/// Guard: what is in sight of the same three is opened as ever.
+#[test]
+fn a_double_click_on_what_is_seen_of_a_thing_cut_off_opens_it() {
+    let mut engine = engine_with_scene(across_the_edge(DrawElementType::Rectangle));
+    engine.handle_double_click(350.0, 200.0);
+    let label = engine.drain_events().text_edit.expect("a label").id;
+    let label = engine.get_scene().into_iter().find(|el| el.id == label);
+    assert_eq!(
+        label.and_then(|el| el.container_id).as_deref(),
+        Some("child")
+    );
+}

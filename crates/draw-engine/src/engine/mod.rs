@@ -1132,10 +1132,13 @@ impl DrawEngine {
         })
     }
 
-    fn selectable(&self) -> Vec<DrawElement> {
+    /// What a double click at `at`, in world units, may open: nothing its frame hides there,
+    /// as a press finds nothing there ([`Self::element_at`]).
+    fn selectable_at(&self, at: crate::camera::Point) -> Vec<DrawElement> {
+        let previews = self.previews();
         self.scene
             .iter_ordered()
-            .filter(|el| !self.untouchable(el))
+            .filter(|el| !self.untouchable(el) && self.in_sight_at(el, at, false, &previews))
             .cloned()
             .collect()
     }
