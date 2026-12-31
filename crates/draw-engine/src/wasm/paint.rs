@@ -214,6 +214,11 @@ fn evict_images(live: &[&DrawElement]) {
     });
 }
 
+/// Forget the decoded pictures of `ids`: nobody will ask for them again.
+pub(super) fn forget_pictures(ids: &std::collections::HashSet<String>) {
+    IMAGES.with(|cache| cache.borrow_mut().retain(|id, _| !ids.contains(id)));
+}
+
 /// Draws an image element, or a placeholder while it is still decoding — and for good when
 /// the browser cannot read it.
 ///

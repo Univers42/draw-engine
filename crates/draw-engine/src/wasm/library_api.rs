@@ -42,22 +42,23 @@ impl WasmEngine {
     /// `picturesReady` is — and `false` for an item that cannot be read. Nothing of this
     /// board is in it, and nothing of this board changes.
     ///
-    /// Which pictures are kept decoded is one list for the page (`pictures.rs`), so this is
-    /// not to be asked while a scene is played.
+    /// The pictures kept ready for the open board stay so (`pictures.rs` › `item_ready`). Not
+    /// to be asked while a scene is played all the same: what is decoded and painted here is
+    /// time taken from the show.
     #[wasm_bindgen(js_name = itemThumbnail)]
     pub fn item_thumbnail(&self, json: &str) -> JsValue {
         let Some(mut board) = DrawEngine::item_board(json) else {
             return JsValue::FALSE;
         };
         board.set_measure_line(measure_font_line);
-        if !super::pictures::board_ready(&board) {
+        if !super::pictures::item_ready(&board) {
             return JsValue::NULL;
         }
         let options = thumbnail_options(false);
         let mut scope = board.export_scope(false, &options);
         scope.frame = fit_thumbnail(scope.frame);
         let picture = super::export::export_png(&board, &scope, &options);
-        super::pictures::release_board();
+        super::pictures::release_item();
         picture.map_or(JsValue::FALSE, JsValue::from)
     }
 }
