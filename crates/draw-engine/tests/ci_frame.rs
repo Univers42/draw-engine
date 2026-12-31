@@ -2167,6 +2167,74 @@ fn a_frame_a_peer_is_moving_takes_what_is_dropped_where_it_is_seen() {
     assert_eq!(child_frame_of(&engine, "child").as_deref(), Some("scene"));
 }
 
+/// A picture of the board made with the button still down is of the board as it is stored: which
+/// frame a drag would give a thing is in no document until it is let go of, and may never be.
+///
+/// Ours for a PNG. The oracle hands its exporter the whole state of the editor
+/// (`exportToCanvas`, `scene/export.ts@1118751f:241-265`), and so cuts what is dragged by the frame
+/// under the pointer (`getTargetFrame`, `frame.ts@1118751f:790-813`); its SVG of the same moment goes
+/// by the frame that is stored (`renderer/staticSvgScene.ts@1118751f:86`).
+///
+/// The grid holds the box where it was, so the pointer alone has left the scene.
+#[test]
+fn a_picture_made_during_a_drag_is_cut_as_the_board_is_stored() {
+    let exported = |engine: &DrawEngine, id: &str| {
+        let scope = engine.export_scope(false, &ExportOptions::default());
+        let view = engine.export_view_of(&scope.frame, &scope.elements);
+        let cut = view.frame_clips.get(id).map(|clip| clip.max_x);
+        cut
+    };
+    let mut engine = engine_with_scene(vec![straddler(), the_scene()]);
+    on_a_grid(&mut engine, 100.0);
+    drag_to(&mut engine, (380.0, 130.0), (410.0, 130.0));
+    assert_close(the(&engine, "straddler").x, 350.0);
+    let shown = engine.paint_view().frame_clips.contains_key("straddler");
+    assert!(!shown, "on screen it is on its way out");
+    assert_eq!(exported(&engine, "straddler"), Some(400.0), "still a child");
+
+    // A film too, which is made of the board the same as a picture is.
+    engine.begin_film(640, 480);
+    assert!(engine.film_scene("scene", 0.0, 0.0));
+    let filmed = engine.paint_view().frame_clips.contains_key("straddler");
+    assert!(filmed, "in a film it is still a child");
+    engine.end_film();
+    engine.end_pointer();
+    assert_eq!(exported(&engine, "straddler"), None, "let go of outside");
+
+    // Nor is one cut that only would be in the scene.
+    let loose = thing("loose", [600.0, 100.0, 100.0, 60.0], None);
+    let mut engine = engine_with_scene(vec![loose, the_scene()]);
+    drag_to(&mut engine, (610.0, 130.0), (390.0, 130.0));
+    assert!(engine.paint_view().frame_clips.contains_key("loose"));
+    assert_eq!(exported(&engine, "loose"), None);
+
+    // Nor has a part left the group that puts it out of sight with the rest.
+    let rest = in_group(straddler(), "g");
+    let part = in_group(
+        thing("part", [420.0, 200.0, 60.0, 60.0], Some("scene")),
+        "g",
+    );
+    let mut engine = engine_with_scene(vec![rest, part, the_scene()]);
+    engine.handle_double_click(380.0, 130.0);
+    engine.select(vec!["part".into()]);
+    drag_to(&mut engine, (450.0, 230.0), (460.0, 230.0));
+    assert!(!engine.paint_view().frame_clips.contains_key("part"));
+    assert_eq!(exported(&engine, "part"), Some(400.0), "one of its group");
+    engine.end_pointer();
+
+    // And the rest is out of sight still when the part that is dragged is the one in the scene.
+    let part = in_group(straddler(), "g");
+    let rest = in_group(
+        thing("rest", [420.0, 200.0, 60.0, 60.0], Some("scene")),
+        "g",
+    );
+    let mut engine = engine_with_scene(vec![part, rest, the_scene()]);
+    engine.handle_double_click(380.0, 130.0);
+    drag_to(&mut engine, (380.0, 130.0), (410.0, 130.0));
+    assert!(!engine.paint_view().frame_clips.contains_key("rest"));
+    assert_eq!(exported(&engine, "rest"), Some(400.0), "beside the part");
+}
+
 /// A group is in one frame, so what of it a peer holds is given the frame with the rest, though
 /// it does not move: left as it was, half the group would be cut off and half float whole.
 #[test]

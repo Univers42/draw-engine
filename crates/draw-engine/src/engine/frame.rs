@@ -212,11 +212,15 @@ type FrameClips = std::collections::HashMap<String, WorldBounds>;
 /// What peers are doing right now, by id (`peers.rs`).
 pub(super) type Previews<'a> = std::collections::HashMap<&'a str, &'a DrawElement>;
 /// What of the board is in sight, asked of many things in one go ([`DrawEngine::sight`]): the
-/// peers' previews, and the groups as they come to be asked after. Good for as long as nothing
-/// changes, so it is made for a frame painted or a point hit, and dropped.
+/// peers' previews, where what is dragged here would land, and the groups as they come to be
+/// asked after. Good for as long as nothing changes, so it is made for a frame painted or a point
+/// hit, and dropped. The default is the board as it is stored, which is what a picture of it is of.
 #[derive(Default)]
 pub(super) struct Sight<'a> {
     pub(super) previews: Previews<'a>,
+    /// [`DrawEngine::landing`]: on screen, what is dragged is in the frame and the groups it
+    /// would be let go of in.
+    landing: Option<&'a super::membership::Landing>,
     /// [`DrawEngine::frames_peers_give`] of those previews.
     given: std::cell::OnceCell<std::collections::HashMap<&'a str, Option<&'a str>>>,
     /// Each outermost group with its members, as shown: one pass over the board, made for the
@@ -393,8 +397,8 @@ impl DrawEngine {
     /// `packages/element/src/frame.ts@1118751f:790-813`).
     ///
     /// `sight` has what of it a peer is changing, as `painted` has it: a frame is where it
-    /// is **shown**, as its children are (`staticScene.ts@1118751f:361-365`). With no previews
-    /// for a picture of the committed scene.
+    /// is **shown**, as its children are (`staticScene.ts@1118751f:361-365`). The default one
+    /// for a picture of the stored scene, whatever is being dragged ([`Self::export_view_of`]).
     pub(super) fn clips_of<'a>(
         &'a self,
         painted: &[&DrawElement],
@@ -419,7 +423,7 @@ impl DrawEngine {
     /// ([`Self::clip_what_the_show_moves`]).
     ///
     /// While something is dragged the frame is the one it would be let go of in, and not the
-    /// one it was in ([`Self::landing`]; `getTargetFrame`, `frame.ts@1118751f:790-813`).
+    /// one it was in ([`Sight::landing`]; `getTargetFrame`, `frame.ts@1118751f:790-813`).
     pub(super) fn frame_cutting<'a>(
         &'a self,
         element: &DrawElement,
@@ -435,7 +439,7 @@ impl DrawEngine {
                 .filter(|shape| !shape.is_deleted)
         });
         let owner = shape.unwrap_or(element);
-        let holder = match self.landing().and_then(|to| to.frames.get(&owner.id)) {
+        let holder = match sight.landing.and_then(|to| to.frames.get(&owner.id)) {
             Some(frame) => frame.as_deref(),
             None => self
                 .given_by_a_peer(owner, sight)
@@ -505,16 +509,14 @@ impl DrawEngine {
         frame: &'a DrawElement,
         sight: &Sight<'a>,
     ) -> bool {
-        let Some(group) = self.outermost_group_shown(element) else {
+        let Some(group) = self.groups_shown(element, sight.landing).last() else {
             return false;
         };
         if crate::scene::element_in_frame_bounds(element, frame) {
             return false;
         }
-        let groups = sight
-            .groups
-            .get_or_init(|| self.groups_on_the_board(&sight.previews));
-        let Some((&group, members)) = groups.get_key_value(group) else {
+        let groups = sight.groups.get_or_init(|| self.groups_on_the_board(sight));
+        let Some((&group, members)) = groups.get_key_value(group.as_str()) else {
             return false;
         };
         let mut reached = sight.reached.borrow_mut();
@@ -528,43 +530,47 @@ impl DrawEngine {
     /// The outermost group of everything on the board that is shown in one, with its members.
     fn groups_on_the_board<'a>(
         &'a self,
-        previews: &Previews<'a>,
+        sight: &Sight<'a>,
     ) -> std::collections::HashMap<&'a str, Vec<&'a DrawElement>> {
         let mut groups = std::collections::HashMap::<_, Vec<_>>::new();
         for element in self.scene.iter_ordered() {
-            let shown = previews
+            let shown = sight
+                .previews
                 .get(element.id.as_str())
                 .copied()
                 .unwrap_or(element);
             let group = self
-                .outermost_group_shown(shown)
+                .groups_shown(shown, sight.landing)
+                .last()
                 .filter(|_| !shown.is_deleted);
             if let Some(group) = group {
-                groups.entry(group).or_default().push(shown);
+                groups.entry(group.as_str()).or_default().push(shown);
             }
         }
         groups
     }
 
     /// What the painter and a hand ask what is in sight with, as the board is now.
+    ///
+    /// A film is a picture of the board as an export is, and can be begun by the keys with the
+    /// button still down: it is not told where a drag would land.
     pub(super) fn sight(&self) -> Sight<'_> {
         Sight {
             previews: self.previews(),
+            landing: self.landing().filter(|_| !self.filming()),
             ..Sight::default()
         }
     }
 
-    /// The outermost group `element` is shown in: its own, less the ones that letting go of
-    /// it here would take it out of ([`super::membership::Landing::leaves`]).
-    fn outermost_group_shown<'a>(&self, element: &'a DrawElement) -> Option<&'a str> {
-        self.groups_shown(element).last().map(String::as_str)
-    }
-
-    /// The groups `element` is shown in, innermost first: see [`Self::outermost_group_shown`].
-    pub(super) fn groups_shown<'a>(&self, element: &'a DrawElement) -> &'a [String] {
+    /// The groups `element` is shown in, innermost first: its own, less the ones that letting go
+    /// of it at `landing` would take it out of ([`super::membership::Landing::leaves`]).
+    pub(super) fn groups_shown<'a>(
+        &self,
+        element: &'a DrawElement,
+        landing: Option<&super::membership::Landing>,
+    ) -> &'a [String] {
         let groups = &element.group_ids;
-        let left = self
-            .landing()
+        let left = landing
             .and_then(|to| to.leaves.as_deref())
             .filter(|_| self.lands(&element.id))
             .and_then(|editing| groups.iter().position(|id| id == editing));
@@ -678,7 +684,8 @@ impl DrawEngine {
     ///
     /// An export is a picture of the drawing, not of the editor over it, and of the
     /// committed scene rather than of what is in flight: a peer's shape still being dragged
-    /// is not in it, the flowchart cluster being previewed is not in it, and neither is the
+    /// is not in it, the frame a drag would give a thing cuts nothing in it, the flowchart
+    /// cluster being previewed is not in it, and neither is the
     /// erasure an in-progress sweep has marked — the oracle hands the renderer an empty
     /// `elementsPendingErasure` for exactly this (`export.ts@1118751f:277`), so an element
     /// about to be deleted exports undeleted and at full strength. The grid goes too (the

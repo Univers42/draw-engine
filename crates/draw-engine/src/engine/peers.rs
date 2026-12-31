@@ -208,7 +208,7 @@ impl DrawEngine {
                 if let Some(frame) = self.landing().and_then(|to| to.frames.get(&sent.id)) {
                     sent.frame_id.clone_from(frame);
                 }
-                let groups = self.groups_shown(element).len();
+                let groups = self.groups_shown(element, self.landing()).len();
                 sent.group_ids.truncate(groups);
                 sent
             })
