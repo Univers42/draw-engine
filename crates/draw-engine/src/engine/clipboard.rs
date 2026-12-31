@@ -578,7 +578,14 @@ impl DrawEngine {
             .then(|| container.clone())
     }
 
-    fn place_json(&mut self, payload: &str, at: Option<(f64, f64)>, lay_out: bool) -> bool {
+    /// What a paste, the Mermaid import and the library's insert (`library.rs`) are: `payload`
+    /// centred on `at`, selected, as one step of undo.
+    pub(super) fn place_json(
+        &mut self,
+        payload: &str,
+        at: Option<(f64, f64)>,
+        lay_out: bool,
+    ) -> bool {
         let mut offset_x = super::PASTE_OFFSET * self.unit();
         let mut offset_y = super::PASTE_OFFSET * self.unit();
         if let Some((x, y)) = at {

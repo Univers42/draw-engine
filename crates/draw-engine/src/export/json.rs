@@ -10,18 +10,25 @@ pub struct OsidrawFile {
     pub elements: Vec<DrawElement>,
 }
 
-pub fn scene_to_json(elements: &[DrawElement]) -> String {
-    let file = OsidrawFile {
+const NOTHING: &str = "{\"type\":\"osidraw\",\"version\":1,\"elements\":[]}";
+
+fn file_of(elements: impl IntoIterator<Item = DrawElement>) -> OsidrawFile {
+    OsidrawFile {
         kind: "osidraw".into(),
         version: 1,
-        elements: elements
-            .iter()
-            .filter(|el| !el.is_deleted)
-            .cloned()
-            .collect(),
-    };
-    serde_json::to_string_pretty(&file)
-        .unwrap_or_else(|_| "{\"type\":\"osidraw\",\"version\":1,\"elements\":[]}".into())
+        elements: elements.into_iter().filter(|el| !el.is_deleted).collect(),
+    }
+}
+
+pub fn scene_to_json(elements: &[DrawElement]) -> String {
+    serde_json::to_string_pretty(&file_of(elements.iter().cloned()))
+        .unwrap_or_else(|_| NOTHING.into())
+}
+
+/// [`scene_to_json`] on one line, for what is kept and not read by anyone: the spaces of a
+/// stroke written a number a line are more than the stroke.
+pub fn scene_to_compact_json(elements: Vec<DrawElement>) -> String {
+    serde_json::to_string(&file_of(elements)).unwrap_or_else(|_| NOTHING.into())
 }
 
 pub fn elements_from_json(json: &str) -> Option<Vec<DrawElement>> {

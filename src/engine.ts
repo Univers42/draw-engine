@@ -64,6 +64,7 @@ import type {
   SelectionStyle,
   SecondaryPanEnd,
   SecondaryPanStart,
+  SelectionItem,
   SvgExport,
   StylePatch,
   TextAlign,
@@ -816,6 +817,24 @@ export class DrawEngine {
    */
   insertJson(json: string, at?: { x: number; y: number }): boolean {
     return this.inner.insertJson(json, at?.x, at?.y);
+  }
+
+  /**
+   * The selection as an item of the library: its elements as drawn, with their labels and
+   * what a selected frame holds, as text to keep and hand back to `insertItem` one day.
+   * `null` when there is nothing to keep. The clipboard is untouched, and so is the board.
+   */
+  selectionItem(): SelectionItem | null {
+    return (this.inner.selectionItem() as SelectionItem | undefined) ?? null;
+  }
+
+  /**
+   * An item of the library put on the board as a paste is: centred on the **world** point
+   * `at`, selected, one step of undo, every id new. The clipboard is untouched. `false`,
+   * with nothing changed, for an item that cannot be read.
+   */
+  insertItem(item: string, at: { x: number; y: number }): boolean {
+    return this.inner.insertItem(item, at.x, at.y);
   }
 
   /**
