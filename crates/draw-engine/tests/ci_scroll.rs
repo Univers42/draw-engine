@@ -5,7 +5,9 @@
 //! it is *visibly* wrong — reusing a layer that should have been redrawn leaves stale
 //! pixels on the board — so every reason to keep one is spelled out here.
 
-use draw_engine::render::scroll::{exposed_rects, intersects_any, plan_layer, LayerKey, LayerPlan};
+use draw_engine::render::scroll::{
+    exposed_rects, intersects_any, kept_key, layer_key, plan_layer, KeptPart, LayerKey, LayerPlan,
+};
 use draw_engine::scene::geometry::Rect;
 use draw_engine::Camera;
 
@@ -649,4 +651,50 @@ fn a_frame_in_motion_takes_a_fifth_more_on_every_side() {
     let culled = motion_cull(visible);
     assert!((culled.min_x + 20.0).abs() < 1e-9 && (culled.max_x - 120.0).abs() < 1e-9);
     assert!((culled.min_y + 10.0).abs() < 1e-9 && (culled.max_y - 60.0).abs() < 1e-9);
+}
+
+// ---------------------------------------------------------------------------
+// The grid in the key
+// ---------------------------------------------------------------------------
+
+/// The keys of the whole picture and of the two kept round what is live, on an empty board
+/// at `scale`.
+fn keys_at(scale: f64, grid_on: bool) -> [LayerKey; 3] {
+    let mut engine = draw_engine::DrawEngine::new();
+    engine.set_viewport(800.0, 600.0, 1.0);
+    engine.set_grid(draw_engine::GridSettings {
+        enabled: grid_on,
+        ..Default::default()
+    });
+    engine.zoom_at(0.0, 0.0, scale);
+    let view = engine.paint_view();
+    assert!((view.camera.scale - scale).abs() < 1e-12, "setup");
+    [
+        layer_key(&view),
+        kept_key(&view, KeptPart::Below, 0),
+        kept_key(&view, KeptPart::Above, 0),
+    ]
+}
+
+#[test]
+fn with_the_grid_off_a_zoom_past_its_step_keeps_the_key() {
+    // The step goes up by ten as the board gets smaller (`camera::grid_decade`), and is
+    // worked out whether the grid is there to be seen or not. Off, it is in no picture: a
+    // zoom past 10% was one more whole repaint for nothing.
+    for (above, under) in [(0.2, 0.02), (0.02, 0.002), (1.0, 300.0)] {
+        for (before, after) in keys_at(above, false).iter().zip(keys_at(under, false)) {
+            assert_eq!(before.chrome, after.chrome, "{above} to {under}");
+        }
+    }
+}
+
+#[test]
+fn with_the_grid_on_a_zoom_past_its_step_is_another_picture() {
+    for (before, after) in keys_at(0.2, true).iter().zip(keys_at(0.02, true)) {
+        assert_ne!(before.chrome, after.chrome);
+    }
+    // And on is never taken for off.
+    for (on, off) in keys_at(1.0, true).iter().zip(keys_at(1.0, false)) {
+        assert_ne!(on.chrome, off.chrome);
+    }
 }

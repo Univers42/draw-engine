@@ -158,8 +158,12 @@ fn digest(view: &PaintView, moment: Option<u64>) -> u64 {
         eat(&[0xff]);
     }
     eat(&[u8::from(view.grid.enabled)]);
-    eat(&view.grid.size.to_bits().to_le_bytes());
-    eat(&(view.grid.step as u64).to_le_bytes());
+    // How far apart its lines are only while there are lines: the cell changes with the zoom
+    // (`DrawEngine::grid_here`) whether the grid is on or not.
+    if view.grid.enabled {
+        eat(&view.grid.size.to_bits().to_le_bytes());
+        eat(&(view.grid.step as u64).to_le_bytes());
+    }
     // The eraser's marks are painted into the layer, faded, so the layer is only good
     // for the marks it was painted with.
     eat(&view.erasing_revision.to_le_bytes());
