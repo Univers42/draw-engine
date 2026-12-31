@@ -1,12 +1,12 @@
 use std::collections::HashSet;
 
 use crate::camera::Point;
-use crate::edit::clipboard::{materialize_elements, materialize_onto, serialize_selection};
+use crate::edit::clipboard::{materialize, materialize_onto, serialize_selection};
 use crate::engine::bound_text::{as_label, holds_text};
 use crate::engine::DrawEngine;
 use crate::export::scene_to_json;
 use crate::interaction::DrawTool;
-use crate::scene::geometry::scene_bounds;
+use crate::scene::geometry::scene_outline_bounds;
 use crate::scene::{DrawElement, DrawElementType};
 use crate::text::layout::{self, Laid};
 
@@ -578,30 +578,46 @@ impl DrawEngine {
             .then(|| container.clone())
     }
 
-    fn place_json(&mut self, payload: &str, at: Option<(f64, f64)>, lay_out: bool) -> bool {
+    /// What a paste, the Mermaid import and the library's insert (`library.rs`) are: `payload`
+    /// centred on `at`, selected, as one step of undo.
+    pub(super) fn place_json(
+        &mut self,
+        payload: &str,
+        at: Option<(f64, f64)>,
+        lay_out: bool,
+    ) -> bool {
+        match crate::elements_from_json(payload) {
+            Some(source) => self.place_elements(source, at, lay_out),
+            None => false,
+        }
+    }
+
+    /// [`Self::place_json`], once it is read: fresh copies of `source`.
+    pub(super) fn place_elements(
+        &mut self,
+        source: Vec<DrawElement>,
+        at: Option<(f64, f64)>,
+        lay_out: bool,
+    ) -> bool {
         let mut offset_x = super::PASTE_OFFSET * self.unit();
         let mut offset_y = super::PASTE_OFFSET * self.unit();
-        if let Some((x, y)) = at {
-            if let Some(source) = materialize_elements(payload, 0.0, 0.0, self.now_ms) {
-                if let Some(bounds) = scene_bounds(&source) {
-                    // The oracle's `duplicateAtSceneCoords`: half-width/height off the
-                    // pointer gives the bounding box's new left/top edge, snapped to the
-                    // grid before it lands — not the pointer itself, and not this box's
-                    // true centre (`App.duplicate.ts@1118751f:87-99`). Read the shape once
-                    // more, not once per test, at `ci_paste.rs`.
-                    let half_width = (bounds.max_x - bounds.min_x) / 2.0;
-                    let half_height = (bounds.max_y - bounds.min_y) / 2.0;
-                    let snapped = self.snap(Point {
-                        x: x - half_width,
-                        y: y - half_height,
-                    });
-                    offset_x = snapped.x - bounds.min_x;
-                    offset_y = snapped.y - bounds.min_y;
-                }
-            }
+        if let (Some((x, y)), Some(bounds)) = (at, scene_outline_bounds(&source)) {
+            // The oracle's `duplicateAtSceneCoords`: half-width/height off the
+            // pointer gives the bounding box's new left/top edge, snapped to the
+            // grid before it lands — not the pointer itself, and not this box's
+            // true centre (`App.duplicate.ts@1118751f:87-99`). Read the shape once
+            // more, not once per test, at `ci_paste.rs`.
+            // The box is of what is drawn, turned parts as they stand (`getCommonBounds`).
+            let half_width = (bounds.max_x - bounds.min_x) / 2.0;
+            let half_height = (bounds.max_y - bounds.min_y) / 2.0;
+            let snapped = self.snap(Point {
+                x: x - half_width,
+                y: y - half_height,
+            });
+            offset_x = snapped.x - bounds.min_x;
+            offset_y = snapped.y - bounds.min_y;
         }
-        let Some(mut pasted) = materialize_elements(payload, offset_x, offset_y, self.now_ms)
-        else {
+        let Some(mut pasted) = materialize(source, offset_x, offset_y, self.now_ms) else {
             return false;
         };
         if pasted.is_empty() {

@@ -13,11 +13,13 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::thread::LocalKey;
 
 use wasm_bindgen::prelude::*;
 
-use super::paint::{begin_picture, picture_state, pictures_loading_beside};
+use super::paint::{begin_picture, forget_pictures, picture_state, pictures_loading_beside};
 use super::WasmEngine;
+use crate::engine::DrawEngine;
 use crate::scene::ready::{pictures_to_start, PICTURES_AT_ONCE};
 use crate::scene::DrawElement;
 
@@ -28,6 +30,9 @@ thread_local! {
     static KEPT: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     /// Whether `KEPT` is the whole board's, for a picture of it, and not a scene's.
     static KEPT_FOR_BOARD: Cell<bool> = const { Cell::new(false) };
+    /// The pictures of the library item asked for last. A list of their own: an item is
+    /// pictured between two polls for the board, and must not take the board's from it.
+    static KEPT_FOR_ITEM: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     /// The pictures whose faint box has been painted since they began to decode: the only
     /// ones whose arrival changes a picture already on screen.
     static SHOWN_EMPTY: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
@@ -36,9 +41,12 @@ thread_local! {
     static PLACEHOLDERS: Cell<u64> = const { Cell::new(0) };
 }
 
-/// Whether the picture of the element `id` is wanted by whoever polled last.
+/// Whether the picture of the element `id` is wanted by whoever polled last, for the board
+/// or for an item.
 pub(super) fn is_kept(id: &str) -> bool {
-    KEPT.with(|kept| kept.borrow().contains(id))
+    [&KEPT, &KEPT_FOR_ITEM]
+        .iter()
+        .any(|kept| kept.with(|kept| kept.borrow().contains(id)))
 }
 
 /// A faint box was painted where the picture of `id` will be.
@@ -77,23 +85,45 @@ pub(super) fn release_board() {
     }
 }
 
-/// Keeps `now` and `next`, begins a few of those not yet handed to the browser — `now`
+/// The item's thumbnail is painted: its pictures go. They have names of their own
+/// (`engine/library.rs` › `thumbnail_id`), so nothing else would ever paint them.
+pub(super) fn release_item() {
+    forget_pictures(&KEPT_FOR_ITEM.with(RefCell::take));
+}
+
+/// Keeps `now` and `next` in `list`, begins a few of those not yet handed to the browser — `now`
 /// first — and says whether every one of `now` is there to be painted.
-fn make_ready(now: &[&DrawElement], next: &[&DrawElement], for_board: bool) -> bool {
+fn make_ready(
+    now: &[&DrawElement],
+    next: &[&DrawElement],
+    list: &'static LocalKey<RefCell<HashSet<String>>>,
+) -> bool {
     let wanted: Vec<&DrawElement> = now.iter().chain(next).copied().collect();
-    KEPT.with(|kept| {
+    list.with(|kept| {
         let mut kept = kept.borrow_mut();
         kept.clear();
         kept.extend(wanted.iter().map(|one| one.id.clone()));
     });
-    KEPT_FOR_BOARD.with(|board| board.set(for_board));
     // The ones begun for a scene asked for before, or by the painter, are still being
     // decoded whoever wants them now.
-    let elsewhere = KEPT.with(|kept| pictures_loading_beside(&kept.borrow()));
+    let elsewhere = list.with(|kept| pictures_loading_beside(&kept.borrow()));
     for one in pictures_to_start(&wanted, picture_state, elsewhere, PICTURES_AT_ONCE) {
         begin_picture(one);
     }
     now.iter().all(|one| picture_state(one).is_settled())
+}
+
+/// Whether every picture on `board` is there to be painted, for a picture of the board: the
+/// ones that are not are begun, a few at each call.
+pub(super) fn board_ready(board: &DrawEngine) -> bool {
+    KEPT_FOR_BOARD.with(|flag| flag.set(true));
+    make_ready(&board.board_pictures(), &[], &KEPT)
+}
+
+/// [`board_ready`] for the board of a library item (`engine/library.rs` › `item_board`): what
+/// is kept for the open board stays kept.
+pub(super) fn item_ready(board: &DrawEngine) -> bool {
+    make_ready(&board.board_pictures(), &[], &KEPT_FOR_ITEM)
 }
 
 #[wasm_bindgen(js_class = DrawEngine)]
@@ -106,10 +136,11 @@ impl WasmEngine {
     #[wasm_bindgen(js_name = sceneReady)]
     pub fn scene_ready(&self, frame_id: &str) -> bool {
         let cell = self.cell.borrow();
+        KEPT_FOR_BOARD.with(|flag| flag.set(false));
         make_ready(
             &cell.engine.scene_pictures(frame_id),
             &cell.engine.next_scene_pictures(frame_id),
-            false,
+            &KEPT,
         )
     }
 
@@ -118,7 +149,6 @@ impl WasmEngine {
     /// are begun at each call, and they are kept until `exportThumbnail` has painted them.
     #[wasm_bindgen(js_name = picturesReady)]
     pub fn pictures_ready(&self) -> bool {
-        let cell = self.cell.borrow();
-        make_ready(&cell.engine.board_pictures(), &[], true)
+        board_ready(&self.cell.borrow().engine)
     }
 }

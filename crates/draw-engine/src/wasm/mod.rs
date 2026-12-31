@@ -16,6 +16,7 @@ pub(crate) mod export;
 mod film_api;
 mod flowchart_api;
 mod input;
+mod library_api;
 mod paint;
 mod pictures;
 mod playback_api;
