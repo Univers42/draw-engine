@@ -2417,3 +2417,104 @@ fn one_of_a_group_that_a_peer_drags_is_shown_in_the_frame_the_rest_will_be_in() 
     assert!(!view.frame_clips.contains_key("far"));
     assert!(view.live.contains("far") || view.static_revision != before);
 }
+
+/// A path that goes through the edge of a frame crosses it, though one of its points lies on the
+/// edge exactly, where neither of the two runs that meet there crosses anything. The oracle's
+/// `segmentsIntersectAt` leaves both ends out as well (`segment.ts@1118751f:88-100`) and loses such
+/// a line. Touching the edge from outside, or running along it, is still no crossing.
+#[test]
+fn a_path_through_the_edge_crosses_it_at_a_point_of_its_own_too() {
+    let mut frame = frame_at(0.0, 0.0, 300.0, 100.0);
+    frame.id = "scene".into();
+    let path = |points: &[[f64; 2]], round: bool| {
+        let mut line = connector(0.0, 0.0, 1.0, 1.0, DrawElementType::Line);
+        let [x0, y0] = points[0];
+        (line.x, line.y) = (x0, y0);
+        line.width = points.iter().map(|p| p[0] - x0).fold(0.0, f64::max);
+        line.height = points.iter().map(|p| p[1] - y0).fold(0.0, f64::max);
+        line.points = Some(points.iter().map(|p| [p[0] - x0, p[1] - y0]).collect());
+        line.roundness = round.then_some(1.0);
+        line
+    };
+    let level = [[-200.0, 50.0], [-100.0, 50.0], [100.0, 50.0], [200.0, 50.0]];
+    let crossing: [(&str, &[[f64; 2]]); 8] = [
+        ("at a point", &[[-100.0, 50.0], [0.0, 50.0], [100.0, 50.0]]),
+        ("bent at it", &[[-100.0, 20.0], [0.0, 50.0], [80.0, 90.0]]),
+        (
+            "resting on it",
+            &[[-50.0, 20.0], [0.0, 20.0], [0.0, 60.0], [50.0, 60.0]],
+        ),
+        (
+            "in, and back out",
+            &[
+                [-50.0, 20.0],
+                [0.0, 50.0],
+                [40.0, 50.0],
+                [0.0, 80.0],
+                [-50.0, 80.0],
+            ],
+        ),
+        (
+            "in by its corner",
+            &[[-50.0, -50.0], [0.0, 0.0], [50.0, 50.0]],
+        ),
+        ("across a corner", &[[-50.0, -50.0], [50.0, 50.0]]),
+        (
+            "from edge to edge",
+            &[[-50.0, 50.0], [0.0, 50.0], [300.0, 50.0], [350.0, 50.0]],
+        ),
+        ("between its points", &[[100.0, -50.0], [150.0, 50.0]]),
+    ];
+    assert!(
+        element_intersects_frame(&path(&level, true), &frame),
+        "sampled"
+    );
+    for (how, points) in crossing {
+        assert!(
+            element_intersects_frame(&path(points, false), &frame),
+            "{how}"
+        );
+    }
+    let outside: [(&str, &[[f64; 2]]); 6] = [
+        (
+            "touches with a point",
+            &[[-50.0, 20.0], [0.0, 50.0], [-50.0, 80.0]],
+        ),
+        ("ends on it", &[[-50.0, 50.0], [0.0, 50.0]]),
+        (
+            "touches a corner",
+            &[[-50.0, -20.0], [0.0, 0.0], [-20.0, -50.0]],
+        ),
+        ("passes a corner", &[[-50.0, 50.0], [50.0, -50.0]]),
+        ("along the edge and past it", &[[0.0, -50.0], [0.0, 150.0]]),
+        (
+            "along it for a while",
+            &[[-50.0, 20.0], [0.0, 20.0], [0.0, 60.0], [-50.0, 60.0]],
+        ),
+    ];
+    for (how, points) in outside {
+        let line = path(points, false);
+        assert!(!element_overlaps_frame(&line, &frame), "{how}");
+    }
+    // Wholly inside, or on the edge from within: in it, and with nothing of it to cut.
+    let inside = path(&[[0.0, 20.0], [100.0, 50.0], [0.0, 80.0]], false);
+    assert!(element_in_frame_bounds(&inside, &frame));
+    assert!(!needs_frame_clip(&inside, &frame));
+    // A box is judged so too: against the edge from outside, and as high as the frame, where every
+    // side of it lies along an edge or ends on one.
+    assert!(!element_overlaps_frame(
+        &box_at(-80.0, 20.0, 80.0, 40.0),
+        &frame
+    ));
+    assert!(element_intersects_frame(
+        &box_at(50.0, 0.0, 400.0, 100.0),
+        &frame
+    ));
+
+    // What a person sees: such a child is cut at the edge.
+    let mut child = path(&level, true);
+    child.id = "child".into();
+    child.frame_id = Some("scene".into());
+    let engine = engine_with_scene(vec![child, frame]);
+    assert!(is_cut_by(&engine, "child", "scene"));
+}

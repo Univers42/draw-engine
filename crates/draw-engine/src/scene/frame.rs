@@ -24,8 +24,7 @@ use std::collections::{HashMap, HashSet};
 use crate::camera::{Point, WorldBounds};
 use crate::scene::element::{DrawElement, DrawElementType};
 use crate::scene::geometry::{
-    element_outline, element_rotated_bounds, outline_edges, outline_is_closed, painted_outline,
-    segments_cross,
+    element_rotated_bounds, outline_edges, outline_is_closed, painted_outline,
 };
 
 /// Excalidraw's `FRAME_STYLE`. A frame is chrome, not a drawing: it is always this grey,
@@ -100,16 +99,44 @@ fn within(inner: WorldBounds, outer: WorldBounds) -> bool {
 /// from outside does not meet the frame. A curve is judged by the path it is painted along
 /// (`getElementLineSegments`, `bounds.ts@1118751f:310-350`): its bow can cross an edge that the
 /// straight runs between its points stay clear of.
+///
+/// Crossing it is being outside in one place and inside in another. The oracle asks each run of
+/// the path whether it crosses a side, and `segmentsIntersectAt` leaves the ends of both out
+/// (`packages/math/src/segment.ts@1118751f:88-100`): a line with a point exactly on the border
+/// crosses it nowhere, and loses its frame there. Not here: a path is sampled at points nobody
+/// chose, and a grid puts chosen ones on the border.
 pub fn element_intersects_frame(element: &DrawElement, frame: &DrawElement) -> bool {
-    let frame_edges = outline_edges(&element_outline(frame), true);
-    let element_shape = painted_outline(element);
-    let element_edges = outline_edges(&element_shape, outline_is_closed(element));
+    let area = element_rotated_bounds(frame);
+    let path = painted_outline(element);
+    let outside = |p: &Point| {
+        !(area.min_x..=area.max_x).contains(&p.x) || !(area.min_y..=area.max_y).contains(&p.y)
+    };
+    path.iter().any(outside)
+        && outline_edges(&path, outline_is_closed(element))
+            .into_iter()
+            .any(|(a, b)| goes_inside(a, b, &area))
+}
 
-    element_edges.iter().any(|(a, b)| {
-        frame_edges
-            .iter()
-            .any(|(c, d)| segments_cross(*a, *b, *c, *d))
-    })
+/// Whether any of the run `a -> b` is strictly inside `area`: not one that only touches its
+/// border, or lies along it.
+fn goes_inside(a: Point, b: Point, area: &WorldBounds) -> bool {
+    let (mut enters, mut leaves) = (0.0_f64, 1.0_f64);
+    for (from, to, min, max) in [
+        (a.x, b.x, area.min_x, area.max_x),
+        (a.y, b.y, area.min_y, area.max_y),
+    ] {
+        let by = to - from;
+        if by == 0.0 {
+            if from <= min || from >= max {
+                return false;
+            }
+            continue;
+        }
+        let (one, other) = ((min - from) / by, (max - from) / by);
+        enters = enters.max(one.min(other));
+        leaves = leaves.min(one.max(other));
+    }
+    enters < leaves
 }
 
 /// Whether the element is large enough to swallow the frame whole.
