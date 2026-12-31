@@ -597,3 +597,37 @@ fn what_a_frame_cuts_off_is_not_hit() {
     assert_eq!(hit(540.0, 130.0).as_deref(), Some("under"));
     assert_eq!(hit(600.0, 330.0).as_deref(), Some("away"), "painted whole");
 }
+
+/// A box of `kind` 300..600 across and 100..300 down, of a frame whose right edge is at 400.
+fn across_the_edge(kind: DrawElementType) -> Vec<DrawElement> {
+    let mut frame = frame_at_origin(400.0);
+    frame.id = "scene".into();
+    let mut child = filled(box_at(300.0, 100.0, 300.0, 200.0));
+    child.kind = kind;
+    child.id = "child".into();
+    child.frame_id = Some("scene".into());
+    vec![child, frame]
+}
+
+/// An embed is the exception: its page is laid over the canvas by the host and no frame cuts
+/// it off, so it is hit wherever it is seen, "iframe-like elements are rendered as DOM overlays
+/// and are not visually clipped by their containing frames"
+/// (`App.tsx@1118751f:6749-6751`). A click in the middle of a video its frame had been
+/// shrunk across found nothing, and the video could not be played.
+#[test]
+fn an_embed_is_hit_where_its_page_is_shown_past_its_frame() {
+    let mut board = across_the_edge(DrawElementType::Embed);
+    board[0].embed_url = Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ".into());
+    let mut engine = engine_with_scene(board);
+    let shown = &engine.embed_frames()[0];
+    assert_eq!((shown.x, shown.width), (300.0, 300.0), "the page is whole");
+    // The box drawn under the page is still the canvas's, and cut as the oracle cuts it
+    // (`renderer/staticScene.ts@1118751f`, the second paint loop).
+    assert!(engine.paint_view().frame_clips.contains_key("child"));
+
+    let hit = engine.hit_test(550.0, 200.0, 4.0).map(|el| el.id);
+    assert_eq!(hit.as_deref(), Some("child"));
+    engine.begin_pointer(550.0, 200.0, false, false);
+    engine.end_pointer();
+    assert_eq!(engine.get_selection(), ["child"]);
+}

@@ -1072,7 +1072,8 @@ impl DrawEngine {
     /// moves only with its shape.
     ///
     /// Nor is a thing hit where its frame cuts it off, which nobody sees (`:6738-6757`): the
-    /// press goes to what is under it. Asked by the painter's own answer
+    /// press goes to what is under it. Not so an embed, whose page no frame cuts off
+    /// ([`Self::frame_hiding`]). Asked by the painter's own answer
     /// ([`Self::frame_cutting`]), so one painted whole is hit: a child of its frame that lies
     /// wholly outside it, which the oracle's press never finds, could not be picked up by
     /// hand again.
@@ -1111,12 +1112,7 @@ impl DrawEngine {
         };
         let in_sight = |element: &DrawElement| {
             let moved = posed.contains_key(&element.id);
-            self.frame_cutting(element, moved, &self.previews())
-                .is_none_or(|frame| {
-                    let seen = crate::scene::frame_clip_bounds(frame);
-                    (seen.min_x..=seen.max_x).contains(&at.x)
-                        && (seen.min_y..=seen.max_y).contains(&at.y)
-                })
+            self.in_sight_at(element, at, moved, &self.previews())
         };
         self.scene.iter_ordered().rev().find(|element| {
             if !eligible(element)

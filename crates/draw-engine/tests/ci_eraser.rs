@@ -721,3 +721,16 @@ fn a_sweep_past_the_edge_takes_nothing_nobody_sees() {
         "past"
     );
 }
+
+/// But for an embed: its page lies over the canvas, whole, and a sweep that is seen to go over
+/// it takes it (`App.tsx@1118751f:6749-6751` leaves it out of what a frame hides).
+#[test]
+fn a_sweep_past_the_edge_takes_an_embed_whose_page_is_seen_there() {
+    let mut page = box_at(300.0, 100.0, 300.0, 200.0);
+    page.kind = DrawElementType::Embed;
+    page.id = "page".into();
+    let mut engine = cut_by_a_frame(vec![page]);
+    engine.begin_pointer(550.0, 200.0, false, false);
+    assert_eq!(engine.marked_for_erasure(), ["page"]);
+    engine.end_pointer();
+}

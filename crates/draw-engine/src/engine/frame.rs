@@ -386,7 +386,7 @@ impl DrawEngine {
     }
 
     /// The frame that cuts off what sticks out of it of `element`, or `None` when nothing is
-    /// cut: the one answer the painter, a press and the eraser share.
+    /// cut: the painter's answer, and a hand's through [`Self::frame_hiding`].
     ///
     /// A label is cut by its shape's frame, when its shape is: the oracle paints the two under
     /// one clip (`renderer/staticScene.ts@1118751f:330-391`), and here a label carries no frame of
@@ -409,6 +409,40 @@ impl DrawEngine {
         let owner = shape.unwrap_or(element);
         let frame = self.shown_frame(owner.frame_id.as_deref()?, previews)?;
         (moved || crate::scene::needs_frame_clip(owner, frame)).then_some(frame)
+    }
+
+    /// The frame that puts out of a hand's reach what sticks out of it of `element`: what
+    /// cuts it off ([`Self::frame_cutting`]), for nobody sees it there.
+    ///
+    /// Not an embed: the box under its page is cut like any other, but the page is laid over the
+    /// canvas by the host ([`Self::embed_frames`]) and no frame cuts it off, so it is seen, and
+    /// in reach, whole (`!isIframeLikeElement(element)`, `App.tsx@1118751f:6746-6752`).
+    pub(super) fn frame_hiding<'a>(
+        &'a self,
+        element: &DrawElement,
+        moved: bool,
+        previews: &Previews<'a>,
+    ) -> Option<&'a DrawElement> {
+        if element.kind == crate::scene::DrawElementType::Embed {
+            return None;
+        }
+        self.frame_cutting(element, moved, previews)
+    }
+
+    /// Whether `element` is not hidden by its frame at `at`, in world units.
+    pub(super) fn in_sight_at<'a>(
+        &'a self,
+        element: &DrawElement,
+        at: crate::camera::Point,
+        moved: bool,
+        previews: &Previews<'a>,
+    ) -> bool {
+        self.frame_hiding(element, moved, previews)
+            .is_none_or(|frame| {
+                let seen = crate::scene::frame_clip_bounds(frame);
+                (seen.min_x..=seen.max_x).contains(&at.x)
+                    && (seen.min_y..=seen.max_y).contains(&at.y)
+            })
     }
 
     /// The frame `id` as it is on the screen: a peer's preview of it when there is one.

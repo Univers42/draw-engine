@@ -179,7 +179,7 @@ impl DrawEngine {
     }
 
     /// Whether a sweep that touches `element` touches it where it is painted: cut off as the
-    /// painter cuts it ([`Self::frame_cutting`]), or not at all. `previews` is read once for
+    /// painter cuts it ([`Self::frame_hiding`]), or not at all. `previews` is read once for
     /// a sweep ([`Self::previews`]).
     pub(super) fn hits_in_sight<'a>(
         &'a self,
@@ -189,7 +189,7 @@ impl DrawEngine {
         reach: f64,
         previews: &HashMap<&'a str, &'a DrawElement>,
     ) -> bool {
-        self.frame_cutting(element, false, previews)
+        self.frame_hiding(element, false, previews)
             .is_none_or(|frame| {
                 let clip = crate::scene::frame_clip_bounds(frame);
                 crate::scene::geometry::segment_hits_clipped(element, from, to, reach, &clip)
