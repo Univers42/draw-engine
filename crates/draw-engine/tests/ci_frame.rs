@@ -2106,3 +2106,24 @@ fn what_a_drag_takes_out_of_sight_with_it_is_painted_afresh() {
     let seen = changes(&mut engine, vec![shows(360.0), shows(700.0)]);
     assert_eq!(seen, 3);
 }
+
+/// Part of an entered group that the grid has put clear of the frame under the pointer is on its
+/// way out of its group, so it is seen whole; and by a peer too, who is sent it so.
+#[test]
+fn a_peer_sees_part_of_a_group_as_it_will_be_let_go_of() {
+    let part = in_group(thing("part", [660.0, 100.0, 80.0, 60.0], None), "g");
+    let rest = in_group(thing("rest", [350.0, 200.0, 100.0, 60.0], None), "g");
+    let board = vec![part, rest, the_scene()];
+    let mut engine = engine_with_scene(board.clone());
+    on_a_grid(&mut engine, 200.0);
+    engine.handle_double_click(690.0, 130.0);
+    drag_to(&mut engine, (690.0, 130.0), (310.0, 130.0));
+    assert!(!engine.paint_view().frame_clips.contains_key("part"));
+    let sent = engine.gesture_elements();
+    assert_eq!(sent[0].frame_id.as_deref(), Some("scene"));
+    assert_eq!(the(&engine, "part").group_ids, ["g"], "not written yet");
+
+    let mut other = engine_with_scene(board);
+    other.set_peers(ana(&["part"], sent));
+    assert!(!other.paint_view().frame_clips.contains_key("part"));
+}

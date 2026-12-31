@@ -187,8 +187,9 @@ impl DrawEngine {
     /// second, megabytes a frame, and a gesture never changes a picture. Peers paint the
     /// one they already decoded for the element (`wasm/paint.rs`).
     ///
-    /// What is dragged goes out in the frame it would be let go of in ([`Self::landing`]), so
-    /// a peer sees it cut as it is cut here. The document has the frame it was in until then.
+    /// What is dragged goes out in the frame it would be let go of in ([`Self::landing`]), and
+    /// in the groups it would keep ([`Self::groups_shown`]), so a peer sees it cut as it is cut
+    /// here. The document has the frame and the groups it was in until then.
     pub fn gesture_elements(&self) -> Vec<DrawElement> {
         let live = self.local_live_ids();
         if live.is_empty() {
@@ -205,6 +206,8 @@ impl DrawEngine {
                 if let Some(frame) = self.landing().and_then(|to| to.frames.get(&sent.id)) {
                     sent.frame_id.clone_from(frame);
                 }
+                let groups = self.groups_shown(element).len();
+                sent.group_ids.truncate(groups);
                 sent
             })
             .collect()

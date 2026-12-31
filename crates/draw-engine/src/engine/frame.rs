@@ -480,15 +480,18 @@ impl DrawEngine {
     /// The outermost group `element` is shown in: its own, less the ones that letting go of
     /// it here would take it out of ([`super::membership::Landing::leaves`]).
     fn outermost_group_shown<'a>(&self, element: &'a DrawElement) -> Option<&'a str> {
+        self.groups_shown(element).last().map(String::as_str)
+    }
+
+    /// The groups `element` is shown in, innermost first: see [`Self::outermost_group_shown`].
+    pub(super) fn groups_shown<'a>(&self, element: &'a DrawElement) -> &'a [String] {
         let groups = &element.group_ids;
         let left = self
             .landing()
             .and_then(|to| to.leaves.as_deref())
             .filter(|_| self.lands(&element.id))
             .and_then(|editing| groups.iter().position(|id| id == editing));
-        groups[..left.unwrap_or(groups.len())]
-            .last()
-            .map(String::as_str)
+        &groups[..left.unwrap_or(groups.len())]
     }
 
     /// The frame that puts out of a hand's reach what sticks out of it of `element`: what
