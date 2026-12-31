@@ -1224,13 +1224,16 @@ impl DrawEngine {
     /// (`linearElementEditor.ts@1118751f:1157-1165`), so a line's label is not draggable
     /// and neither is anything but a text. Read with [`crate::hit_test_element`], the same
     /// test [`Self::text_reopen_target`] reads, because it is the oracle's
-    /// `hitElementBoundText` and a text is hit on its box.
+    /// `hitElementBoundText` and a text is hit on its box. Nor where its frame hides it, as no
+    /// press finds it there ([`Self::element_at`]).
     pub(crate) fn label_grab(&self, element: &DrawElement, world: Point) -> Option<Point> {
         if !crate::scene::binding::is_binding_element(element) {
             return None;
         }
         let label = self.live_label(element)?;
-        if !crate::hit_test_element(label, world.x, world.y, self.collision_tolerance()) {
+        if !crate::hit_test_element(label, world.x, world.y, self.collision_tolerance())
+            || !self.in_sight_at(label, world, false, &self.previews())
+        {
             return None;
         }
         let centre = Point {

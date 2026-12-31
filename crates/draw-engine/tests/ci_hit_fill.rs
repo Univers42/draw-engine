@@ -678,3 +678,34 @@ fn a_double_click_on_what_is_seen_of_a_thing_cut_off_opens_it() {
         Some("child")
     );
 }
+
+/// Nor is the label of the selected arrow in reach where the frame hides it: a press there
+/// slid words nobody saw along the arrow, and the cursor offered it.
+#[test]
+fn a_label_a_frame_hides_is_not_grabbed() {
+    let pressed = |framed: bool| {
+        let mut arrow = connector(300.0, 200.0, 700.0, 200.0, DrawElementType::Arrow);
+        arrow.id = "child".into();
+        arrow.bound_text_id = Some("label".into());
+        arrow.frame_id = framed.then(|| "scene".into());
+        let mut label = text_at(470.0, 190.0, 60.0, 20.0);
+        label.id = "label".into();
+        label.text = Some("words".into());
+        label.container_id = Some("child".into());
+        let frame = across_the_edge(DrawElementType::Rectangle).remove(1);
+        let mut engine = engine_with_scene(vec![arrow, label, frame]);
+        engine.select(vec!["child".into()]);
+        let cursor = engine.hover_cursor(485.0, 194.0);
+        engine.begin_pointer(485.0, 194.0, false, false);
+        engine.move_pointer(560.0, 194.0, false, false);
+        engine.end_pointer();
+        let label = engine.get_scene().into_iter().find(|el| el.id == "label");
+        (cursor, label.expect("there").label_position)
+    };
+    let (cursor, slid) = pressed(false);
+    assert_eq!(cursor, HoverCursor::Grab, "of no frame, it is seen");
+    assert!(slid.is_some());
+    let (cursor, slid) = pressed(true);
+    assert_ne!(cursor, HoverCursor::Grab);
+    assert_eq!(slid, None);
+}
