@@ -2235,6 +2235,68 @@ fn a_picture_made_during_a_drag_is_cut_as_the_board_is_stored() {
     assert_eq!(exported(&engine, "rest"), Some(400.0), "beside the part");
 }
 
+/// What covers a frame covers it where it is seen, as the frame itself is where it is seen: one a
+/// peer has moved away covers nothing where it was, and one they have moved over the point does.
+/// The oracle's scene has what a peer drags where they have it, so its hit test does
+/// (`getElementsAtPosition`, `App.tsx@1118751f:6713-6737`).
+#[test]
+fn what_a_peer_moves_covers_a_frame_where_it_is_seen() {
+    let dropped = |stack: Vec<DrawElement>, shown: Vec<DrawElement>| {
+        let loose = thing("loose", [600.0, 400.0, 60.0, 60.0], None);
+        let mut engine = engine_with_scene([stack, vec![loose]].concat());
+        engine.set_peers(ana(&["cover"], shown));
+        drag(&mut engine, (630.0, 430.0), (300.0, 130.0));
+        child_frame_of(&engine, "loose")
+    };
+    let over = || thing("cover", [200.0, 50.0, 180.0, 200.0], None);
+    let away = || thing("cover", [500.0, 50.0, 180.0, 200.0], None);
+
+    let moved_away = dropped(vec![the_scene(), over()], vec![away()]);
+    assert_eq!(moved_away.as_deref(), Some("scene"), "nothing is over it");
+    let moved_over = dropped(vec![the_scene(), away()], vec![over()]);
+    assert_eq!(moved_over, None, "covered");
+
+    // By its place in the stack still, which no preview changes.
+    let below = dropped(vec![away(), the_scene()], vec![over()]);
+    assert_eq!(below.as_deref(), Some("scene"), "under the frame");
+    // And in the frame the peer is taking it into, not the one it is stored in.
+    let mut taken = over();
+    taken.frame_id = Some("scene".into());
+    let with_it = dropped(vec![the_scene(), away()], vec![taken.clone()]);
+    assert_eq!(with_it.as_deref(), Some("scene"), "over it and in it");
+    let taken_out = dropped(vec![the_scene(), taken], vec![over()]);
+    assert_eq!(taken_out, None, "over it and no longer in it");
+    let mut gone = over();
+    gone.is_deleted = true;
+    let taken_away = dropped(vec![the_scene(), over()], vec![gone]);
+    assert_eq!(taken_away.as_deref(), Some("scene"), "nobody sees it now");
+
+    // Cut off there by the frame they are taking it into, it covers nothing.
+    let mut far = frame_at(500.0, 20.0, 200.0, 280.0);
+    far.id = "far".into();
+    let mut across = thing("cover", [200.0, 50.0, 400.0, 200.0], None);
+    let stored = across.clone();
+    across.frame_id = Some("far".into());
+    let cut = dropped(vec![the_scene(), far, stored], vec![across]);
+    assert_eq!(cut.as_deref(), Some("scene"), "out of sight there");
+
+    // A label is where it is seen as well.
+    let hollow = |x: f64| {
+        let mut shape = box_at(x, 50.0, 200.0, 160.0);
+        shape.id = "cover".into();
+        let mut label = text_at(x + 60.0, 110.0, 80.0, 40.0);
+        label.id = "label".into();
+        label.container_id = Some("cover".into());
+        shape.bound_text_id = Some("label".into());
+        vec![shape, label]
+    };
+    let labelled = |stored: f64, shown: f64| {
+        dropped([vec![the_scene()], hollow(stored)].concat(), hollow(shown))
+    };
+    assert_eq!(labelled(200.0, 500.0).as_deref(), Some("scene"));
+    assert_eq!(labelled(500.0, 200.0), None, "the pointer is on its words");
+}
+
 /// A group is in one frame, so what of it a peer holds is given the frame with the rest, though
 /// it does not move: left as it was, half the group would be cut off and half float whole.
 #[test]

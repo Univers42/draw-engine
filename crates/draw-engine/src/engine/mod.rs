@@ -1077,6 +1077,10 @@ impl DrawEngine {
     /// ([`Self::frame_cutting`]), so one painted whole is hit: a child of its frame that lies
     /// wholly outside it, which the oracle's press never finds, could not be picked up by
     /// hand again.
+    ///
+    /// What a peer is changing is hit where they have it now ([`Self::previews`]), which is where
+    /// it is seen; its place in the stack is the scene's, and so is what is handed back. What they
+    /// are drawing that is in no scene yet is not found: it has no place in the stack.
     pub(crate) fn element_at(
         &self,
         sx: f64,
@@ -1111,6 +1115,7 @@ impl DrawEngine {
             crate::hit_test_element(element, x, y, reach)
         };
         let sight = self.sight();
+        let seen = |element| Self::as_shown(element, &sight.previews);
         let in_sight = |element: &DrawElement| {
             let moved = posed.contains_key(&element.id);
             self.in_sight_at(element, at, moved, &sight)
@@ -1123,13 +1128,15 @@ impl DrawEngine {
             {
                 return false;
             }
-            let hit = hits(element)
-                || element
+            let shown = seen(element);
+            let hit = hits(shown)
+                || shown
                     .bound_text_id
                     .as_deref()
                     .and_then(|id| self.scene.get(id))
+                    .map(seen)
                     .is_some_and(|label| !label.is_deleted && hits(label));
-            hit && in_sight(element)
+            hit && !shown.is_deleted && in_sight(shown)
         })
     }
 

@@ -222,6 +222,17 @@ impl DrawEngine {
             .collect()
     }
 
+    /// `element` as a peer is showing it, when one is: what is seen of it.
+    pub(super) fn as_shown<'a>(
+        element: &'a DrawElement,
+        previews: &crate::engine::frame::Previews<'a>,
+    ) -> &'a DrawElement {
+        previews
+            .get(element.id.as_str())
+            .copied()
+            .unwrap_or(element)
+    }
+
     /// The ids peers are previewing, which the painter treats as live.
     pub(crate) fn previewed_ids(&self) -> impl Iterator<Item = &String> {
         self.current_previews().map(|element| &element.id)

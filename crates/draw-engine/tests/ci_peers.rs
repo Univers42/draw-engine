@@ -478,6 +478,28 @@ fn a_colour_is_picked_off_their_gesture_where_it_shows() {
     );
 }
 
+/// A shape is hit where its holder has it now, which is where he sees it, and not where it was: a
+/// click on it there says who has it.
+#[test]
+fn a_shape_they_are_moving_is_hit_where_it_is_shown() {
+    let (mut engine, a, b) = two_shapes();
+    let mut moved = element(&engine, &a);
+    moved.x += 300.0;
+    let mut ana = peer("ana", &[&a]);
+    ana.preview = vec![moved];
+    engine.set_peers(vec![ana]);
+    assert!(engine.peer_at(150.0, 140.0).is_none(), "nothing there now");
+    // Under `b` in the stack still, as it is painted.
+    let hit = engine.hit_test(450.0, 140.0, 4.0).map(|el| el.id);
+    assert_eq!(hit, Some(b.clone()));
+    engine.select(vec![b]);
+    engine.begin_pointer(450.0, 140.0, false, false);
+    engine.move_pointer(450.0, 340.0, false, false);
+    engine.end_pointer();
+    let there = engine.peer_at(450.0, 140.0).map(|p| p.id.as_str());
+    assert_eq!(there, Some("ana"));
+}
+
 /// And cut off where she has the frame now, as the screen cuts it.
 #[test]
 fn a_colour_picked_off_their_gesture_is_cut_off_where_the_frame_shows() {

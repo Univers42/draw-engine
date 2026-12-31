@@ -77,7 +77,7 @@ impl DrawEngine {
     /// covers nothing, and neither does what a frame cuts off there ([`Self::element_at`]).
     ///
     /// A frame a peer is moving is where `previews` has it ([`Self::shown_frame`]), which is
-    /// where it is seen and outlined.
+    /// where it is seen and outlined. So is what covers it, and in the frame they have it in.
     ///
     /// Not [`crate::scene::frame_at`], which is the scene the hand is in: a stroke in a locked
     /// scene is sized by it and is not in it.
@@ -110,7 +110,7 @@ impl DrawEngine {
                 !past_the_frame.get() && !moving.contains(&el.id)
             })
             .filter(|hit| !crate::scene::is_frame(hit) || hit.locked());
-        let Some(cover) = cover else {
+        let Some(cover) = cover.map(|hit| Self::as_shown(hit, previews)) else {
             return Some(top.id.clone());
         };
         let is_there = |id: &str| under.iter().any(|frame| frame.id == id);
