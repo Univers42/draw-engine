@@ -257,7 +257,7 @@ impl<'a> FrameOwners<'a> {
     }
 
     /// The topmost frame a box lies wholly within — for judging part of a group on its
-    /// own, as the edited group's dragged part is (`engine/pointer_end.rs`).
+    /// own, as the edited group's dragged part is (`engine/membership.rs`).
     pub(crate) fn of_bounds(&self, judged: WorldBounds) -> Option<String> {
         self.frames
             .iter()

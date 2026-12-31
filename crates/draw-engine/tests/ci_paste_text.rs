@@ -402,7 +402,7 @@ fn a_pasted_text_is_a_new_element_not_an_edit() {
 /// A paste into a frame joins it, as the oracle's `getTopLayerFrameAtSceneCoords` names as
 /// its `frameId` (`App.tsx@1118751f:5022-5025`, `:5049`). Ours is judged by the commit,
 /// from where the element is (`judge_created_frame_membership`,
-/// `engine/pointer_end.rs:238-248`) — the same path a shape drawn into a frame takes, so
+/// `engine/membership.rs`) — the same path a shape drawn into a frame takes, so
 /// there is no second way to be in a frame.
 #[test]
 fn a_pasted_text_joins_the_frame_it_lands_in() {

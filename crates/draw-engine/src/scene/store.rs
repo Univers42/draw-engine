@@ -490,7 +490,7 @@ impl Scene {
     }
 
     /// Moves `ids`, in the order given, to directly below `anchor` — what joins a frame
-    /// goes under it (`engine/pointer_end.rs`).
+    /// goes under it (`engine/membership.rs`).
     pub(crate) fn place_below(&mut self, ids: &[String], anchor: &str) {
         self.place_beside(ids, anchor, false);
     }

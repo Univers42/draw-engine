@@ -34,6 +34,7 @@ mod insert;
 mod live;
 pub use image::EmbedFrame;
 pub use peers::Peer;
+mod membership;
 mod multi_linear;
 mod pan_session;
 mod paste_text;
