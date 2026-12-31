@@ -32,6 +32,8 @@ use crate::selection::{selection_corners_padded, selection_handles, HandleKind};
 
 pub struct CanvasPainter<'a> {
     pub ctx: &'a CanvasRenderingContext2d,
+    /// Whether the last picture had everything that is kept painted again.
+    pub whole: bool,
 }
 
 thread_local! {
@@ -494,6 +496,7 @@ type CachedPaths = Vec<(OpSetKind, Path2d)>;
 
 /// Builds the `Path2D` objects for one drawable.
 fn build_paths(drawable: &Drawable) -> Vec<(OpSetKind, Path2d)> {
+    count_path_made();
     drawable
         .sets
         .iter()
@@ -573,7 +576,7 @@ fn draw_set(ctx: &CanvasRenderingContext2d, element: &DrawElement, kind: OpSetKi
             set_ink_stroke(ctx, &element.stroke_color);
             set_line_width_cached(ctx, element.stroke_width);
             set_dash_cached(ctx, dash_array(element));
-            ctx.stroke_with_path(path);
+            stroke_ink(ctx, path);
         }
         OpSetKind::FillPath => {
             set_ink_fill(ctx, &element.background_color);
@@ -584,9 +587,35 @@ fn draw_set(ctx: &CanvasRenderingContext2d, element: &DrawElement, kind: OpSetKi
             set_ink_stroke(ctx, &element.background_color);
             set_line_width_cached(ctx, element.stroke_width / 2.0);
             set_dash_cached(ctx, None);
-            ctx.stroke_with_path(path);
+            stroke_ink(ctx, path);
         }
     }
+}
+
+/// Strokes `path` in an element's own colour, which is the stroke style set.
+///
+/// The one way an element's line reaches a canvas as a stroke. The colour is asked of what
+/// was written on the context, so it is the colour after a dark theme or a dark export has
+/// turned it.
+fn stroke_ink(ctx: &CanvasRenderingContext2d, path: &Path2d) {
+    if STATE.with(|s| issues_stroke(s.borrow().stroke.as_deref())) {
+        ctx.stroke_with_path(path);
+    }
+}
+
+/// [`stroke_ink`]'s question for a line that is painted as a fill: a freehand's ink, and a
+/// stroke far larger than the canvas.
+fn issues_filled_stroke() -> bool {
+    STATE.with(|s| issues_stroke(s.borrow().fill.as_deref()))
+}
+
+/// Whether a stroke in `color`, as it is on the context, is issued. Counts the ones that
+/// are and paint nothing.
+fn issues_stroke(color: Option<&str>) -> bool {
+    if color.is_some_and(crate::scene::is_transparent) {
+        CLEAR_STROKES.with(|clear| clear.set(clear.get() + 1));
+    }
+    true
 }
 
 /// [`replay`] for a line a motion has changed the shape of (`scene/motion.rs` ›
@@ -741,12 +770,14 @@ fn replay_deep(ctx: &CanvasRenderingContext2d, element: &DrawElement, deep: Deep
             match set.kind {
                 OpSetKind::Path => {
                     set_ink_fill(ctx, &element.stroke_color);
-                    deep.stroke(
-                        ctx,
-                        deep_steps(&set.ops),
-                        element.stroke_width,
-                        dash_array(element),
-                    );
+                    if issues_filled_stroke() {
+                        deep.stroke(
+                            ctx,
+                            deep_steps(&set.ops),
+                            element.stroke_width,
+                            dash_array(element),
+                        );
+                    }
                 }
                 OpSetKind::FillPath => {
                     set_ink_fill(ctx, &element.background_color);
@@ -754,7 +785,9 @@ fn replay_deep(ctx: &CanvasRenderingContext2d, element: &DrawElement, deep: Deep
                 }
                 OpSetKind::FillSketch => {
                     set_ink_fill(ctx, &element.background_color);
-                    deep.stroke(ctx, deep_steps(&set.ops), fill_weight, None);
+                    if issues_filled_stroke() {
+                        deep.stroke(ctx, deep_steps(&set.ops), fill_weight, None);
+                    }
                 }
             }
         }
@@ -794,7 +827,7 @@ fn replay_traced(ctx: &CanvasRenderingContext2d, element: &DrawElement, progress
                 set_ink_stroke(ctx, &element.background_color);
                 set_line_width_cached(ctx, fill_weight);
                 set_dash_cached(ctx, None);
-                ctx.stroke_with_path(&path);
+                stroke_ink(ctx, &path);
             }
             // A colour: all of it, cut to where the marker has been.
             let solid = Drawable {
@@ -840,7 +873,7 @@ fn replay_traced(ctx: &CanvasRenderingContext2d, element: &DrawElement, progress
             set_ink_stroke(ctx, &element.stroke_color);
             set_line_width_cached(ctx, element.stroke_width);
             set_dash_cached(ctx, dash_array(element));
-            ctx.stroke_with_path(&path);
+            stroke_ink(ctx, &path);
         }
     });
 }
@@ -1327,6 +1360,24 @@ thread_local! {
     /// them are both a `reuse`; and the count of what a frame was *handed*
     /// (`elementsRendered`) is the same whether it painted all of it or none.
     static PAINTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Strokes issued in a colour that paints nothing, ever, on any canvas.
+    static CLEAR_STROKES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Paths handed to the browser to be made, ever, one for each piece of geometry: the
+    /// kept ones, and the ones made for a single picture.
+    static PATHS_MADE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Running totals of what was issued and made, as [`elements_painted`] is of what was
+/// painted: strokes in no colour, then paths.
+pub fn strokes_and_paths() -> (u64, u64) {
+    (
+        CLEAR_STROKES.with(std::cell::Cell::get),
+        PATHS_MADE.with(std::cell::Cell::get),
+    )
+}
+
+fn count_path_made() {
+    PATHS_MADE.with(|made| made.set(made.get() + 1));
 }
 
 /// How many elements have been painted since the page loaded, on any canvas.
@@ -2246,6 +2297,7 @@ impl Painter for CanvasPainter<'_> {
 
         // Only after a full redraw. On a reuse nothing was asked of the caches, and on a
         // scroll only the strip was — so "what this frame used" is not the set to keep.
+        self.whole = drew_everything;
         if drew_everything {
             evict_paths(&view.elements);
             evict_images(&view.elements);
@@ -2619,6 +2671,7 @@ fn sticky_steps(
 /// Traces a note's outline (`drawStickyNotePath`) into a fresh `Path2D`, closed.
 fn build_sticky_path(commands: &[crate::scene::sticky::StickyPathCommand]) -> Option<Path2d> {
     use crate::scene::sticky::StickyPathCommand;
+    count_path_made();
     let path = Path2d::new().ok()?;
     for command in commands {
         match *command {
@@ -2731,7 +2784,7 @@ fn paint_arrowhead_primitive(
                     _ => None,
                 };
                 set_dash_cached(ctx, dash);
-                ctx.stroke_with_path(&path);
+                stroke_ink(ctx, &path);
             }
             OpSetKind::FillPath => {
                 let role = match primitive {
@@ -2910,22 +2963,27 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
                 m[5],
             ];
             set_ink_fill(ctx, &element.stroke_color);
-            Deep {
-                matrix: through_unit,
-                ..deep
+            if issues_filled_stroke() {
+                Deep {
+                    matrix: through_unit,
+                    ..deep
+                }
+                .fill_outlines(ctx, steps);
             }
-            .fill_outlines(ctx, steps);
             // `fill` put the context back to the matrix it was given: the stroke's own
             // is the one everything after this expects.
             let _ = ctx.set_transform(m[0], m[1], m[2], m[3], m[4], m[5]);
             return;
         }
-        FREEHAND_USED.with(|used| used.borrow_mut().insert(key));
         // Filled, not stroked. The width varies along the stroke — faster means thinner,
         // the way a real nib behaves — and `lineWidth` is one number for a whole path,
         // so the only way to draw a varying width is to fill the region between the two
         // sides of it.
         set_ink_fill(ctx, &element.stroke_color);
+        if !issues_filled_stroke() {
+            return;
+        }
+        FREEHAND_USED.with(|used| used.borrow_mut().insert(key));
         FREEHAND.with(|cache| {
             let mut cache = cache.borrow_mut();
             let path = cache.entry(key).or_insert_with(|| {
@@ -2954,6 +3012,9 @@ fn fill_stroke_fresh(
 ) {
     with_element_transform(ctx, view, element, || {
         set_ink_fill(ctx, &element.stroke_color);
+        if !issues_filled_stroke() {
+            return;
+        }
         if let Some(path) = freehand_path(ink, element.stroke_width, unit, detail) {
             if unit != 1.0 {
                 let _ = ctx.scale(unit, unit);
@@ -2978,6 +3039,7 @@ fn freehand_path(
     size_scale: f64,
     detail_scale: f64,
 ) -> Option<Path2d> {
+    count_path_made();
     let data = crate::render::path_data::freehand_path_data_of(
         ink,
         stroke_width,

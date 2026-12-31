@@ -74,6 +74,14 @@ struct DebugRendering {
     path_cache_hits: u64,
     path_cache_misses: u64,
     path_cache_len: usize,
+    /// What this engine's frames did **since the counters were last reset**, which
+    /// `paintStatsJson` does: see `render/ruler.rs` for what each is a count of.
+    longest_frame_ms: f64,
+    most_elements_painted: u64,
+    whole_repaints: u64,
+    clear_strokes: u64,
+    paths_made: u64,
+    boxes_worked_out: u64,
     /// How many times a picture's faint box was painted in place of the picture, by a
     /// frame or by an export, since the page loaded. A played scene and a picture of the
     /// board never should: read it either side of one (`wasm/pictures.rs`).
@@ -715,6 +723,12 @@ impl WasmEngine {
                 path_cache_hits: path_hits,
                 path_cache_misses: path_misses,
                 path_cache_len: crate::wasm::paint::path_cache_len(),
+                longest_frame_ms: cell.frames.ruler.longest_frame_ms,
+                most_elements_painted: cell.frames.ruler.most_painted,
+                whole_repaints: cell.frames.ruler.whole_repaints,
+                clear_strokes: cell.frames.ruler.clear_strokes,
+                paths_made: cell.frames.ruler.paths_made,
+                boxes_worked_out: cell.frames.ruler.boxes,
                 picture_placeholders: crate::wasm::pictures::placeholders_painted(),
                 canvas_width: cell.surface.as_ref().map_or(0, |s| s.canvas.width()),
                 canvas_height: cell.surface.as_ref().map_or(0, |s| s.canvas.height()),
@@ -724,13 +738,17 @@ impl WasmEngine {
         serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".into())
     }
 
-    /// How the last frames were served: `{redraws, scrolls, reuses}`, then reset.
+    /// How the last frames were served: `{redraws, scrolls, reuses}`, then reset — and
+    /// with them what the snapshot counts since a reset (`render/ruler.rs`).
     ///
     /// A diagnostic, not an API. The static layer is either being reused or it is not,
     /// and from outside the engine those two look identical until something is measured
     /// against the wrong assumption.
     #[wasm_bindgen(js_name = paintStatsJson)]
     pub fn paint_stats_json(&self) -> String {
+        if let Ok(mut cell) = self.cell.try_borrow_mut() {
+            cell.frames.ruler = Default::default();
+        }
         let (redraws, scrolls, reuses) = crate::wasm::paint::take_plan_counts();
         format!("{{\"redraws\":{redraws},\"scrolls\":{scrolls},\"reuses\":{reuses}}}")
     }

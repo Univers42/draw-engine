@@ -345,7 +345,7 @@ export class DrawEngine {
 
   /**
    * How the last frames were served: redraws, scrolls and reuses of the static layer,
-   * then reset. A diagnostic — the layer is either being reused or it is not, and from
+   * then reset, with the counts `debugSnapshot().rendering` keeps since a reset. A diagnostic — the layer is either being reused or it is not, and from
    * outside those look identical until something is measured against the wrong guess.
    */
   paintStats(): { redraws: number; scrolls: number; reuses: number } {
@@ -440,9 +440,13 @@ export class DrawEngine {
     return { ...engine, host: readProbe() };
   }
 
-  /** Zeroes the host counters, so one gesture can be measured rather than a session. */
+  /**
+   * Zeroes the host's counters and the engine's counts since a reset, so one gesture can be
+   * measured rather than a session.
+   */
   resetDebugCounters(): void {
     resetProbe();
+    this.paintStats();
   }
 
   /**
