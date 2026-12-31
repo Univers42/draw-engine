@@ -1744,6 +1744,15 @@ export class DrawEngine {
   }
 
   /**
+   * Sets what the scene `frameId` shows, in the maker's own words: what happens in it, what
+   * to draw. Empty takes it away. It is the frame's `text`, painted nowhere. Whether anything
+   * changed: nothing does while someone else in the room holds the scene.
+   */
+  setSceneAbout(frameId: string, about: string): boolean {
+    return this.inner.setSceneAbout(frameId, about);
+  }
+
+  /**
    * How long a scene of `words` words is meant to last, in milliseconds:
    * `max(2 s, words × 0.4 s)`, the estimate `addScenes` and `setSceneNote` write. For a
    * host that shows a script's length before any scene is made of it.

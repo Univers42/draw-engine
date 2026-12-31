@@ -256,6 +256,25 @@ impl DrawEngine {
         }))
     }
 
+    /// Sets what the scene `frame_id` shows, in the maker's own words: what happens in it,
+    /// what to draw. Empty takes it away. One step; whether anything changed.
+    ///
+    /// It is the frame's `text`, which nothing paints on a frame. Under `scene`, beside the
+    /// sentence, it would be a key builds before this one strip from every scene they save.
+    pub fn set_scene_about(&mut self, frame_id: &str, about: &str) -> bool {
+        let Some(frame) = self.writable_frame(frame_id) else {
+            return false;
+        };
+        let about = Some(kept(about).to_owned()).filter(|about| !about.is_empty());
+        if frame.text == about {
+            return false;
+        }
+        let mut patched = frame.clone();
+        patched.text = about;
+        self.apply_patches(vec![patched]);
+        true
+    }
+
     /// The texts of the scene `frame_id` that are no shape's label.
     fn texts_in<'a>(&'a self, frame_id: &'a str) -> impl Iterator<Item = &'a DrawElement> {
         self.scene.iter_ordered().filter(move |element| {
