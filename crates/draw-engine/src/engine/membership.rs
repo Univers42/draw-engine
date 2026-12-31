@@ -431,7 +431,7 @@ impl DrawEngine {
         let standing: HashSet<&String> = self
             .scene
             .iter_ordered()
-            .filter(|el| !el.is_deleted && !self.scene.created_since_commit(&el.id))
+            .filter(|el| !self.scene.created_since_commit(&el.id))
             .filter_map(|el| el.group_ids.last())
             .collect();
         let owners = crate::scene::frame::FrameOwners::new(self.scene.iter_ordered());

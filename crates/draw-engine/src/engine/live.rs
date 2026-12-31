@@ -91,7 +91,7 @@ impl DrawEngine {
         };
         self.scene
             .iter_ordered()
-            .filter(|el| !live.contains(&el.id) && !el.is_deleted && el.container_id.is_none())
+            .filter(|el| !live.contains(&el.id) && el.container_id.is_none())
             .filter(|el| el.group_ids.last().is_some_and(|id| groups.contains(id)))
             .filter(|el| self.lands(&el.id) || outside(el))
             .flat_map(|el| std::iter::once(el.id.clone()).chain(el.bound_text_id.clone()))
