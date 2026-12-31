@@ -20,7 +20,8 @@ pub struct FrameWork {
     /// Lines issued in a colour that paints nothing: a canvas stroke, or the ink of a
     /// freehand line, which is a fill. Not the letters of a text, nor what is round them.
     pub clear_strokes: u64,
-    /// Paths handed to the browser to be made, whether they are then kept or not.
+    /// `Path2D` objects made, whether they are then kept or not: a shape with a fill and an
+    /// outline has two.
     pub paths_made: u64,
     /// Boxes worked out from an element ([`crate::render::bounds::render_bounds`]).
     pub boxes: u64,

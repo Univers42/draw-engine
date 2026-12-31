@@ -1067,7 +1067,10 @@ export interface DebugSnapshot {
      * a text's letters not. None on a board; a film's pictures have them, as every file does.
      */
     clearStrokes: number;
-    /** Paths handed to the browser to be made, whether kept afterwards or not. */
+    /**
+     * `Path2D` objects made, whether kept afterwards or not. A shape with a fill and an outline
+     * has two, where `pathCacheMisses` counts the shape once.
+     */
     pathsMade: number;
     /** Boxes worked out from an element's points and size, to know what is on screen. */
     boxesWorkedOut: number;

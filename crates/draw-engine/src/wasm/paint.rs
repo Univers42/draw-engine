@@ -289,7 +289,7 @@ fn paint_uncovered(
     let [a, b, c, d, ..] = matrix;
     let clips: Vec<Path2d> = uncovered_clips(uncovered, a.hypot(b).max(c.hypot(d)))
         .iter()
-        .filter_map(|data| Path2d::new_with_path_string(data).ok())
+        .filter_map(|data| path_of(data))
         .collect();
     let drawn = |ctx: &CanvasRenderingContext2d| {
         if clips.is_empty() {
@@ -519,12 +519,11 @@ type CachedPaths = Vec<(OpSetKind, Path2d)>;
 
 /// Builds the `Path2D` objects for one drawable.
 fn build_paths(drawable: &Drawable) -> Vec<(OpSetKind, Path2d)> {
-    count_path_made();
     drawable
         .sets
         .iter()
         .filter_map(|set| {
-            let path = Path2d::new().ok()?;
+            let path = new_path()?;
             for op in &set.ops {
                 match *op {
                     Op::Move([x, y]) => path.move_to(x, y),
@@ -710,7 +709,7 @@ impl Deep {
         if polygons.is_empty() {
             return;
         }
-        let Ok(path) = Path2d::new() else {
+        let Some(path) = new_path() else {
             return;
         };
         for polygon in polygons {
@@ -1358,8 +1357,7 @@ thread_local! {
     /// Elements' lines issued in a colour that paints nothing, ever, on any canvas
     /// ([`issue_line`]).
     static CLEAR_STROKES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    /// Paths handed to the browser to be made, ever, one for each piece of geometry: the
-    /// kept ones, and the ones made for a single picture.
+    /// `Path2D` objects made, ever: the kept ones, and the ones made for a single picture.
     static PATHS_MADE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
@@ -1372,8 +1370,17 @@ pub fn strokes_and_paths() -> (u64, u64) {
     )
 }
 
-fn count_path_made() {
+/// An empty path of the browser's. This and [`path_of`] are where every one is made, which
+/// is what makes the count of them right.
+fn new_path() -> Option<Path2d> {
     PATHS_MADE.with(|made| made.set(made.get() + 1));
+    Path2d::new().ok()
+}
+
+/// A path of the browser's from SVG path data.
+fn path_of(data: &str) -> Option<Path2d> {
+    PATHS_MADE.with(|made| made.set(made.get() + 1));
+    Path2d::new_with_path_string(data).ok()
 }
 
 /// How many elements have been painted since the page loaded, on any canvas.
@@ -2661,8 +2668,7 @@ fn sticky_steps(
 /// Traces a note's outline (`drawStickyNotePath`) into a fresh `Path2D`, closed.
 fn build_sticky_path(commands: &[crate::scene::sticky::StickyPathCommand]) -> Option<Path2d> {
     use crate::scene::sticky::StickyPathCommand;
-    count_path_made();
-    let path = Path2d::new().ok()?;
+    let path = new_path()?;
     for command in commands {
         match *command {
             StickyPathCommand::Move(point) => path.move_to(point.x, point.y),
@@ -3023,14 +3029,13 @@ fn freehand_path(
     size_scale: f64,
     detail_scale: f64,
 ) -> Option<Path2d> {
-    count_path_made();
     let data = crate::render::path_data::freehand_path_data_of(
         ink,
         stroke_width,
         size_scale,
         detail_scale,
     )?;
-    Path2d::new_with_path_string(&data).ok()
+    path_of(&data)
 }
 
 /// Draws a text element.
