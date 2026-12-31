@@ -1110,9 +1110,10 @@ impl DrawEngine {
             };
             crate::hit_test_element(element, x, y, reach)
         };
+        let sight = self.sight();
         let in_sight = |element: &DrawElement| {
             let moved = posed.contains_key(&element.id);
-            self.in_sight_at(element, at, moved, &self.previews())
+            self.in_sight_at(element, at, moved, &sight)
         };
         self.scene.iter_ordered().rev().find(|element| {
             if !eligible(element)
@@ -1135,10 +1136,10 @@ impl DrawEngine {
     /// What a double click at `at`, in world units, may open: nothing its frame hides there,
     /// as a press finds nothing there ([`Self::element_at`]).
     fn selectable_at(&self, at: crate::camera::Point) -> Vec<DrawElement> {
-        let previews = self.previews();
+        let sight = self.sight();
         self.scene
             .iter_ordered()
-            .filter(|el| !self.untouchable(el) && self.in_sight_at(el, at, false, &previews))
+            .filter(|el| !self.untouchable(el) && self.in_sight_at(el, at, false, &sight))
             .cloned()
             .collect()
     }

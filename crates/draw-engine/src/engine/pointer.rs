@@ -1234,7 +1234,7 @@ impl DrawEngine {
         }
         let label = self.live_label(element)?;
         if !crate::hit_test_element(label, world.x, world.y, self.collision_tolerance())
-            || !self.in_sight_at(label, world, false, &self.previews())
+            || !self.in_sight_at(label, world, false, &self.sight())
         {
             return None;
         }

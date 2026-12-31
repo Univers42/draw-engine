@@ -14,9 +14,10 @@
 //! real state. Here the marking is session state beside the scene, like the selection,
 //! and the fade exists only in the painter.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use crate::camera::Point;
+use crate::engine::frame::Sight;
 use crate::engine::DrawEngine;
 use crate::scene::DrawElement;
 
@@ -136,7 +137,7 @@ impl DrawEngine {
     /// deletes what the frame hides there.
     pub(crate) fn mark_along(&mut self, from: Point, to: Point) {
         let tolerance = self.eraser_reach();
-        let previews = self.previews();
+        let sight = self.sight();
         let touched: Vec<String> = self
             .scene
             .iter_ordered()
@@ -146,7 +147,7 @@ impl DrawEngine {
             .filter(|el| {
                 !self.untouchable(el)
                     && crate::segment_hits_element(el, from, to, tolerance)
-                    && self.hits_in_sight(el, from, to, tolerance, &previews)
+                    && self.hits_in_sight(el, from, to, tolerance, &sight)
             })
             .map(|el| el.id.clone())
             .collect();
@@ -179,17 +180,17 @@ impl DrawEngine {
     }
 
     /// Whether a sweep that touches `element` touches it where it is painted: cut off as the
-    /// painter cuts it ([`Self::frame_hiding`]), or not at all. `previews` is read once for
-    /// a sweep ([`Self::previews`]).
+    /// painter cuts it ([`Self::frame_hiding`]), or not at all. `sight` is read once for
+    /// a sweep ([`Self::sight`]).
     pub(super) fn hits_in_sight<'a>(
         &'a self,
         element: &DrawElement,
         from: Point,
         to: Point,
         reach: f64,
-        previews: &HashMap<&'a str, &'a DrawElement>,
+        sight: &Sight<'a>,
     ) -> bool {
-        self.frame_hiding(element, false, previews)
+        self.frame_hiding(element, false, sight)
             .is_none_or(|frame| {
                 let clip = crate::scene::frame_clip_bounds(frame);
                 crate::scene::geometry::segment_hits_clipped(element, from, to, reach, &clip)

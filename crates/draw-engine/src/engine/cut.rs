@@ -18,6 +18,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::camera::Point;
+use crate::engine::frame::Sight;
 use crate::engine::types::Notice;
 use crate::engine::DrawEngine;
 use crate::scene::clip::{carve, CarveOptions, Region};
@@ -237,13 +238,13 @@ impl DrawEngine {
             return;
         }
         let reach = self.eraser_reach();
-        let previews = self.previews();
+        let sight = self.sight();
         let passed = self.scene.iter_ordered().any(|element| {
             !element.is_deleted
                 && whole(cut_class(element))
                 && !self.untouchable(element)
                 && crate::segment_hits_element(element, from, to, reach)
-                && self.hits_in_sight(element, from, to, reach, &previews)
+                && self.hits_in_sight(element, from, to, reach, &sight)
         });
         self.cutting.passed = passed;
     }
@@ -257,16 +258,16 @@ impl DrawEngine {
         element: &DrawElement,
         from: Point,
         to: Point,
-        previews: &HashMap<&'a str, &'a DrawElement>,
+        sight: &Sight<'a>,
     ) -> Option<(Point, Point)> {
         let ink = self.eraser_reach() + element.stroke_width / 2.0;
         if !crate::scene::geometry::segment_box_overlaps(from, to, element, ink) {
             return Some((from, to));
         }
-        let Some(frame) = self.frame_cutting(element, false, previews) else {
+        let Some(frame) = self.frame_cutting(element, false, sight) else {
             return Some((from, to));
         };
-        if !self.hits_in_sight(element, from, to, self.eraser_reach(), previews) {
+        if !self.hits_in_sight(element, from, to, self.eraser_reach(), sight) {
             return None;
         }
         let seen = crate::scene::frame_clip_bounds(frame);
@@ -299,9 +300,9 @@ impl DrawEngine {
         &'a self,
         element: &DrawElement,
         mut left: Left,
-        previews: &HashMap<&'a str, &'a DrawElement>,
+        sight: &Sight<'a>,
     ) -> CutEntry {
-        let frame = self.frame_cutting(element, false, previews);
+        let frame = self.frame_cutting(element, false, sight);
         let mut label_goes = false;
         if let Some(frame) = frame {
             let seen = |piece: &DrawElement| element_overlaps_frame(piece, frame);
@@ -374,7 +375,7 @@ impl DrawEngine {
     pub(crate) fn cut_along(&mut self, from: Point, to: Point) {
         let reach = self.eraser_reach();
         self.note_passed(from, to, |class| class.is_none());
-        let previews = self.previews();
+        let sight = self.sight();
         let mut changes: Vec<(String, Option<CutEntry>)> = Vec::new();
         let mut refused = 0;
         for element in self.scene.iter_ordered().filter(|el| !el.is_deleted) {
@@ -387,7 +388,7 @@ impl DrawEngine {
                 }
                 continue;
             }
-            let Some((from, to)) = self.sweep_in_sight(element, from, to, &previews) else {
+            let Some((from, to)) = self.sweep_in_sight(element, from, to, &sight) else {
                 continue;
             };
             let (left, failed) = match existing {
@@ -408,7 +409,7 @@ impl DrawEngine {
             let Some(left) = left else {
                 continue;
             };
-            let entry = self.entry_of(element, left, &previews);
+            let entry = self.entry_of(element, left, &sight);
             changes.push((element.id.clone(), Some(entry)));
         }
         self.cutting.refused += refused;
@@ -471,7 +472,7 @@ impl DrawEngine {
     pub(crate) fn trim_along(&mut self, from: Point, to: Point) {
         let reach = self.eraser_reach();
         self.note_passed(from, to, |class| !trimmable(class));
-        let previews = self.previews();
+        let sight = self.sight();
         let pixel = 1.0 / self.camera.scale;
         // Every stroke on the board, as it stands.
         let board: Vec<OnBoard<'_>> = self
@@ -503,7 +504,7 @@ impl DrawEngine {
             {
                 continue;
             }
-            let Some((from, to)) = self.sweep_in_sight(element, from, to, &previews) else {
+            let Some((from, to)) = self.sweep_in_sight(element, from, to, &sight) else {
                 continue;
             };
             let half_width = element.stroke_width / 2.0;
@@ -529,7 +530,7 @@ impl DrawEngine {
                 for (other, bounding) in board.iter().enumerate() {
                     let other_half = bounding.element.stroke_width / 2.0;
                     let window = self
-                        .frame_hiding(bounding.element, false, &previews)
+                        .frame_hiding(bounding.element, false, &sight)
                         .map(crate::scene::frame_clip_bounds);
                     let paths = bounding
                         .strokes
@@ -567,7 +568,7 @@ impl DrawEngine {
                 pieces: left,
                 areas: Vec::new(),
             };
-            changes.push((element.id.clone(), self.entry_of(element, left, &previews)));
+            changes.push((element.id.clone(), self.entry_of(element, left, &sight)));
         }
         if changes.is_empty() {
             return;

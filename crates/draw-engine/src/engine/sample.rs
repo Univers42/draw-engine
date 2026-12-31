@@ -150,18 +150,18 @@ impl DrawEngine {
         let typed = self.editing_text_id();
         let underlays = self.paints_underlays();
         // As it is on the screen, where a peer has it now ([`Self::paint_view`]).
-        let previews = self.previews();
+        let sight = self.sight();
         self.scene
             .iter_ordered()
             .rev()
-            .map(|el| previews.get(el.id.as_str()).copied().unwrap_or(el))
+            .map(|el| sight.previews.get(el.id.as_str()).copied().unwrap_or(el))
             .filter(|el| !el.is_deleted && el.opacity > 0.0 && typed != Some(el.id.as_str()))
             .filter(|el| underlays || !el.is_underlay())
             .filter(|el| crate::render::bounds::intersects_viewport(el, &under))
             // Nor what its scene cuts off here, all of the square being past its edge. What
             // the edge crosses is painted, and cut off there ([`Self::sample_view`]).
             .filter(|el| {
-                self.frame_cutting(el, false, &previews)
+                self.frame_cutting(el, false, &sight)
                     .is_none_or(|frame| crate::render::bounds::intersects_viewport(frame, &under))
             })
             .map(|el| {
@@ -208,7 +208,7 @@ impl DrawEngine {
         );
         let under: Vec<&DrawElement> = under.iter().map(|(element, _)| element).collect();
         view.frame_clips
-            .extend(self.clips_of(&under, &self.previews()));
+            .extend(self.clips_of(&under, &self.sight()));
         view
     }
 

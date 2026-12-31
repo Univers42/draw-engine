@@ -211,8 +211,18 @@ impl<'a> PaintView<'a> {
 type FrameClips = std::collections::HashMap<String, WorldBounds>;
 /// What peers are doing right now, by id (`peers.rs`).
 pub(super) type Previews<'a> = std::collections::HashMap<&'a str, &'a DrawElement>;
-/// Whether any of a group overlaps a frame, by the two ids, as far as it has been asked.
-type GroupsInFrames = std::cell::RefCell<std::collections::HashMap<(String, String), bool>>;
+/// What of the board is in sight, asked of many things in one go ([`DrawEngine::sight`]): the
+/// peers' previews, and the groups as they come to be asked after. Good for as long as nothing
+/// changes, so it is made for a frame painted or a point hit, and dropped.
+#[derive(Default)]
+pub(super) struct Sight<'a> {
+    pub(super) previews: Previews<'a>,
+    /// Each outermost group with its members, as shown: one pass over the board, made for the
+    /// first grouped thing that lies outside its frame, and none for a board without one.
+    groups: std::cell::OnceCell<std::collections::HashMap<&'a str, Vec<&'a DrawElement>>>,
+    /// Whether any of a group overlaps a frame, by the two ids, as far as it has been asked.
+    reached: std::cell::RefCell<std::collections::HashMap<(&'a str, &'a str), bool>>,
+}
 /// Each frame's name anchor, with its label and the frame it belongs to.
 type FrameNames = Vec<(crate::camera::Point, String, String)>;
 
@@ -380,16 +390,18 @@ impl DrawEngine {
     /// (`packages/excalidraw/renderer/staticScene.ts@1118751f:330-391`,
     /// `packages/element/src/frame.ts@1118751f:790-813`).
     ///
-    /// `previews` is what of it a peer is changing, as `painted` has it: a frame is where it
-    /// is **shown**, as its children are (`staticScene.ts@1118751f:361-365`). Empty for a
-    /// picture of the committed scene.
-    pub(super) fn clips_of(&self, painted: &[&DrawElement], previews: &Previews<'_>) -> FrameClips {
-        // Each group is asked after once, however many of it are painted.
-        let groups = GroupsInFrames::default();
+    /// `sight` has what of it a peer is changing, as `painted` has it: a frame is where it
+    /// is **shown**, as its children are (`staticScene.ts@1118751f:361-365`). With no previews
+    /// for a picture of the committed scene.
+    pub(super) fn clips_of<'a>(
+        &'a self,
+        painted: &[&DrawElement],
+        sight: &Sight<'a>,
+    ) -> FrameClips {
         painted
             .iter()
             .filter_map(|child| {
-                let frame = self.frame_cutting_among(child, false, previews, &groups)?;
+                let frame = self.frame_cutting(child, false, sight)?;
                 Some((child.id.clone(), crate::scene::frame_clip_bounds(frame)))
             })
             .collect()
@@ -410,20 +422,11 @@ impl DrawEngine {
         &'a self,
         element: &DrawElement,
         moved: bool,
-        previews: &Previews<'a>,
-    ) -> Option<&'a DrawElement> {
-        self.frame_cutting_among(element, moved, previews, &GroupsInFrames::default())
-    }
-
-    fn frame_cutting_among<'a>(
-        &'a self,
-        element: &DrawElement,
-        moved: bool,
-        previews: &Previews<'a>,
-        groups: &GroupsInFrames,
+        sight: &Sight<'a>,
     ) -> Option<&'a DrawElement> {
         let shape = element.container_id.as_deref().and_then(|id| {
-            previews
+            sight
+                .previews
                 .get(id)
                 .copied()
                 .or_else(|| self.scene.get(id))
@@ -434,10 +437,10 @@ impl DrawEngine {
             Some(frame) => frame.as_deref(),
             None => owner.frame_id.as_deref(),
         };
-        let frame = self.shown_frame(holder?, previews)?;
+        let frame = self.shown_frame(holder?, &sight.previews)?;
         (moved
             || crate::scene::needs_frame_clip(owner, frame)
-            || self.cut_with_its_group(owner, frame, previews, groups))
+            || self.cut_with_its_group(owner, frame, sight))
         .then_some(frame)
     }
 
@@ -450,12 +453,11 @@ impl DrawEngine {
     /// arrow keys move a group without asking which frame it is in
     /// (`arrange.rs` › `nudge_selection`), so by that rule one nudged clear of its frame would
     /// go out of sight with nothing to say where.
-    fn cut_with_its_group(
-        &self,
+    fn cut_with_its_group<'a>(
+        &'a self,
         element: &DrawElement,
-        frame: &DrawElement,
-        previews: &Previews<'_>,
-        groups: &GroupsInFrames,
+        frame: &'a DrawElement,
+        sight: &Sight<'a>,
     ) -> bool {
         let Some(group) = self.outermost_group_shown(element) else {
             return false;
@@ -463,18 +465,47 @@ impl DrawEngine {
         if crate::scene::element_in_frame_bounds(element, frame) {
             return false;
         }
-        let asked = (group.to_string(), frame.id.clone());
-        if let Some(&reaches) = groups.borrow().get(&asked) {
-            return reaches;
+        let groups = sight
+            .groups
+            .get_or_init(|| self.groups_on_the_board(&sight.previews));
+        let Some((&group, members)) = groups.get_key_value(group) else {
+            return false;
+        };
+        let mut reached = sight.reached.borrow_mut();
+        *reached.entry((group, &frame.id)).or_insert_with(|| {
+            members
+                .iter()
+                .any(|el| crate::scene::element_overlaps_frame(el, frame))
+        })
+    }
+
+    /// The outermost group of everything on the board that is shown in one, with its members.
+    fn groups_on_the_board<'a>(
+        &'a self,
+        previews: &Previews<'a>,
+    ) -> std::collections::HashMap<&'a str, Vec<&'a DrawElement>> {
+        let mut groups = std::collections::HashMap::<_, Vec<_>>::new();
+        for element in self.scene.iter_ordered() {
+            let shown = previews
+                .get(element.id.as_str())
+                .copied()
+                .unwrap_or(element);
+            let group = self
+                .outermost_group_shown(shown)
+                .filter(|_| !shown.is_deleted);
+            if let Some(group) = group {
+                groups.entry(group).or_default().push(shown);
+            }
         }
-        let reaches = self
-            .scene
-            .iter_ordered()
-            .map(|el| previews.get(el.id.as_str()).copied().unwrap_or(el))
-            .filter(|el| !el.is_deleted && self.outermost_group_shown(el) == Some(group))
-            .any(|el| crate::scene::element_overlaps_frame(el, frame));
-        groups.borrow_mut().insert(asked, reaches);
-        reaches
+        groups
+    }
+
+    /// What the painter and a hand ask what is in sight with, as the board is now.
+    pub(super) fn sight(&self) -> Sight<'_> {
+        Sight {
+            previews: self.previews(),
+            ..Sight::default()
+        }
     }
 
     /// The outermost group `element` is shown in: its own, less the ones that letting go of
@@ -504,12 +535,12 @@ impl DrawEngine {
         &'a self,
         element: &DrawElement,
         moved: bool,
-        previews: &Previews<'a>,
+        sight: &Sight<'a>,
     ) -> Option<&'a DrawElement> {
         if element.kind == crate::scene::DrawElementType::Embed {
             return None;
         }
-        self.frame_cutting(element, moved, previews)
+        self.frame_cutting(element, moved, sight)
     }
 
     /// Whether `element` is not hidden by its frame at `at`, in world units.
@@ -518,9 +549,9 @@ impl DrawEngine {
         element: &DrawElement,
         at: crate::camera::Point,
         moved: bool,
-        previews: &Previews<'a>,
+        sight: &Sight<'a>,
     ) -> bool {
-        self.frame_hiding(element, moved, previews)
+        self.frame_hiding(element, moved, sight)
             .is_none_or(|frame| {
                 let seen = crate::scene::frame_clip_bounds(frame);
                 (seen.min_x..=seen.max_x).contains(&at.x)
@@ -554,11 +585,11 @@ impl DrawEngine {
     ///
     /// Only on screen (`paint_view`). An export is the drawing as it is, and none of the
     /// show is in it.
-    fn clip_what_the_show_moves(
-        &self,
+    fn clip_what_the_show_moves<'a>(
+        &'a self,
         clips: &mut FrameClips,
         motion: &std::collections::HashMap<String, crate::scene::motion::Moved>,
-        previews: &Previews<'_>,
+        sight: &Sight<'a>,
     ) {
         let travelling = self
             .reveal
@@ -574,7 +605,7 @@ impl DrawEngine {
             let frame = self
                 .scene
                 .get(id)
-                .and_then(|element| self.frame_cutting(element, true, previews));
+                .and_then(|element| self.frame_cutting(element, true, sight));
             if let Some(frame) = frame {
                 clips.insert(id.clone(), crate::scene::frame_clip_bounds(frame));
             }
@@ -686,7 +717,7 @@ impl DrawEngine {
         frame: &crate::export::ExportFrame,
     ) -> (FrameClips, FrameNames) {
         let clips = if frame.frame_clip {
-            self.clips_of(painted, &Previews::new())
+            self.clips_of(painted, &Sight::default())
         } else {
             FrameClips::new()
         };
@@ -819,7 +850,8 @@ impl DrawEngine {
 
         // What peers are doing right now, painted in place of what is committed: a shape
         // moves on every screen while it is being moved. See `peers.rs`.
-        let previews = self.previews();
+        let sight = self.sight();
+        let previews = &sight.previews;
         let cutting = !self.cutting.is_empty();
         let underlays = self.paints_underlays();
         let mut elements: Vec<&DrawElement> = Vec::new();
@@ -874,8 +906,8 @@ impl DrawEngine {
                 }
             }
         }
-        let mut frame_clips = self.clips_of(&elements, &previews);
-        self.clip_what_the_show_moves(&mut frame_clips, &motion, &previews);
+        let mut frame_clips = self.clips_of(&elements, &sight);
+        self.clip_what_the_show_moves(&mut frame_clips, &motion, &sight);
         // The flowchart cluster being previewed while Ctrl/Cmd is held: not in the scene
         // either, until the commit adds it. See `engine/flowchart.rs`.
         let flowchart_pending: Vec<&DrawElement> = self
@@ -957,14 +989,14 @@ impl DrawEngine {
             binding_midpoint: self.binding_midpoint(),
             frame_highlight: self
                 .landing()
-                .and_then(|to| self.shown_frame(to.target.as_deref()?, &previews)),
+                .and_then(|to| self.shown_frame(to.target.as_deref()?, previews)),
             linear_handles,
             linear_handles_framed,
             active_handle,
             radius_handles,
             active_radius_handle,
             peer_marks,
-            previews,
+            previews: sight.previews,
             eraser_ring: self.eraser_ring(),
             joint_marks,
             pinned_to: self.pinned_to(),

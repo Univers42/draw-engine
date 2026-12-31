@@ -204,6 +204,36 @@ fn erase(c: &mut Criterion) {
     group.finish();
 }
 
+/// One frame of a board where groups lie across the edge of their scene, one of each past it:
+/// whether that one is seen is asked of its whole group (`engine/frame.rs` › `cut_with_its_group`).
+fn groups_across_an_edge(c: &mut Criterion) {
+    let mut group = c.benchmark_group("groups_across_an_edge");
+    for (n, groups) in [(5000usize, 100usize), (5000, 500), (20000, 500)] {
+        let mut elements = board_of(n);
+        let frame = a_scene(-700.0);
+        // The scene ends at x = -100: one of each pair is across that, the other past it.
+        for index in 0..groups * 2 {
+            let element = &mut elements[n - 1 - index];
+            element.x = if index % 2 == 0 { -130.0 } else { -60.0 };
+            element.y = -690.0;
+            element.width = 60.0;
+            element.frame_id = Some(frame.id.clone());
+            element.group_ids = vec![format!("g{}", index / 2)];
+        }
+        elements.push(frame);
+        let mut engine = DrawEngine::new();
+        engine.set_viewport(1280.0, 800.0, 1.0);
+        engine.set_scene(Scene::new(elements));
+        engine.camera.x = 900.0;
+        engine.camera.y = 900.0;
+        assert_eq!(engine.paint_view().frame_clips.len(), groups * 2);
+        group.bench_function(format!("paint_view_{n}_of_which_{groups}_groups"), |b| {
+            b.iter(|| black_box(engine.paint_view().frame_clips.len()));
+        });
+    }
+    group.finish();
+}
+
 fn moving(c: &mut Criterion) {
     let mut group = c.benchmark_group("move");
 
@@ -615,6 +645,7 @@ criterion_group!(
     duplicate,
     erase,
     flowchart,
+    groups_across_an_edge,
     joining,
     moving,
     painting,
