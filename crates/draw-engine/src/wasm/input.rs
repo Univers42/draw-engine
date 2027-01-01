@@ -314,7 +314,7 @@ impl WasmEngine {
         was: &str,
     ) -> Option<String> {
         let cell = self.cell.borrow();
-        super::thumbnail::scene_picture(&cell.engine, frame_id, canvas, longest, was)
+        super::thumbnail::scene_picture(&cell.engine, &cell.paths, frame_id, canvas, longest, was)
     }
 
     #[wasm_bindgen(js_name = getTool)]

@@ -129,8 +129,13 @@ impl WasmEngine {
 /// One scene of the board, small, on a canvas of the host's: its paper and what is drawn in
 /// it, as the board has them (`DrawEngine::scene_picture`), and none of the board's marks.
 /// What it was painted from, which is `was` when there was nothing to paint again.
+///
+/// From `paths`, the ones `engine` keeps, which the board has made already: with nobody's, they
+/// would be made a second time and held for as long as the page lives. Straight onto `canvas`,
+/// and through none of the layers the board keeps (`paint.rs` › `LAYERS`).
 pub(super) fn scene_picture(
     engine: &crate::engine::DrawEngine,
+    paths: &std::cell::RefCell<super::paint::BoardPaths>,
     frame_id: &str,
     canvas: &HtmlCanvasElement,
     longest: f64,
@@ -146,6 +151,8 @@ pub(super) fn scene_picture(
     canvas.set_height(scope.frame.pixel_height().max(1));
     let ctx: CanvasRenderingContext2d = canvas.get_context("2d").ok()??.dyn_into().ok()?;
     let view = engine.export_view_of(&scope.frame, &scope.elements);
-    super::paint::paint_static(&ctx, &view, None, super::paint::Sheet::Painted);
+    super::paint::with_paths_of(paths, || {
+        super::paint::paint_static(&ctx, &view, None, super::paint::Sheet::Painted);
+    });
     Some(of)
 }
