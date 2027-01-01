@@ -20,6 +20,7 @@ use std::collections::HashSet;
 
 use crate::camera::{Camera, WorldBounds};
 use crate::render::bounds::{intersects_viewport, render_bounds};
+use crate::render::ink::PaintedFor;
 use crate::render::opts::is_coloured_loop;
 use crate::render::scroll::{
     chrome_digest, kept_key, layer_key, live_span, motion_repaint_camera, plan_carry, plan_layer,
@@ -256,6 +257,60 @@ pub fn plan_moving<'a>(
     *base = Some((PictureBase::whole(view), chrome_digest(view)));
     let kept = Kept::Ahead(ahead);
     Some(MovingPlan { kept, blit })
+}
+
+/// The exact picture of a frame at rest, painted into the second canvas a part at each frame
+/// while the kept one is shown where the camera is: a board too heavy to paint inside a frame
+/// ([`Reach::HEAVY`]) stood still for the whole of it each time the camera came to rest, which
+/// is after every notch of a wheel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slices {
+    /// The frame it is a picture of. Another one is another picture, begun again.
+    pub key: LayerKey,
+    pub camera: Camera,
+    /// How many elements the frame holds, and how many of them are in it, from the bottom of
+    /// the stack. The key says they are the same ones for as long as it is the same; counted
+    /// all the same, since one more or one less would put every one after it out of step.
+    pub of: usize,
+    pub done: usize,
+    /// What is on the screen over the kept picture shown meanwhile: the frames' names as they
+    /// were painted, or `None` with any chrome there or nothing shown yet.
+    pub over: Option<u64>,
+}
+
+/// How many elements a slice paints at most, whatever the clock says: a frame's worth on a slow
+/// machine, and what makes a slice the same on every machine for a test.
+pub const SLICE_AT_MOST: usize = 2_000;
+
+/// How long a slice paints for, in milliseconds, before it leaves the rest to the next frame.
+pub const SLICE_MS: f64 = 6.0;
+
+/// Where the kept picture is shown while the exact one of `view` is painted in [`Slices`], or
+/// `None` when that one is painted at once, as it always was: a frame that is not at rest, one
+/// with something live, a show, a film's, one light enough to paint inside a frame, and one the
+/// kept picture is not of, or does not cover but for strips that hold little
+/// ([`strips_are_light`]).
+pub fn plan_slices(painted: Option<(LayerKey, Camera)>, view: &PaintView) -> Option<MotionBlit> {
+    let (old_key, from) = painted?;
+    let scale = old_key.scale;
+    let at_rest = !view.in_motion && view.live.is_empty() && !view.showing && view.onion.is_empty();
+    let on_the_board = view.painted_for == PaintedFor::Board;
+    let reach = Reach::of(view);
+    if !at_rest || !on_the_board || reach != Reach::HEAVY {
+        return None;
+    }
+    if old_key
+        != (LayerKey {
+            scale,
+            ..layer_key(view)
+        })
+    {
+        return None;
+    }
+    let device = |side: f64| (side * view.dpr).round().max(1.0);
+    let (width, height) = (device(view.width), device(view.height));
+    plan_motion_within(reach, from, view.camera, view.dpr, width, height)
+        .filter(|blit| strips_are_light(view, reach, blit))
 }
 
 /// What to do with the kept picture when `view` is to be shown exactly. One without a base is
