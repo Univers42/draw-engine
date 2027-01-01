@@ -8,6 +8,7 @@
 mod common;
 use common::*;
 use draw_engine::render::ink::PaintedFor;
+use draw_engine::scene::geometry::paths_walked;
 use draw_engine::*;
 
 fn scene_at(id: &str, x: f64, y: f64, width: f64, height: f64) -> DrawElement {
@@ -518,4 +519,26 @@ fn asked_again_on_the_way_it_goes_on_and_does_not_begin_again() {
         }
     }
     panic!("it never gets there");
+}
+
+/// `line` in scene `id`.
+fn of_scene(mut line: DrawElement, id: &str) -> DrawElement {
+    line.frame_id = Some(id.to_owned());
+    line
+}
+
+#[test]
+fn what_a_scene_cuts_off_far_from_a_button_is_not_traced_for_it() {
+    let uprights = (0..20).map(|i| {
+        let x = 20.0 + f64::from(i) * 10.0;
+        of_scene(upright(&format!("line {i}"), x), "one")
+    });
+    let scenes = [
+        scene_at("one", 0.0, 200.0, 300.0, 300.0),
+        scene_at("two", 600.0, 200.0, 300.0, 300.0),
+    ];
+    let engine = board(scenes.into_iter().chain(uprights).collect());
+    let before = paths_walked();
+    assert!(drawn_beside(&engine).is_empty());
+    assert_eq!(paths_walked() - before, 0);
 }

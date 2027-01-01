@@ -1027,6 +1027,20 @@ pub(crate) fn segment_hits_clipped(
     tolerance: f64,
     clip: &WorldBounds,
 ) -> bool {
+    // What is in sight is inside the clip, whatever the element is: a sweep that misses the
+    // one has missed the other, and its outline need not be traced to say so.
+    !certainly_outside((a, b), clip, tolerance)
+        && sweep_hits_in_sight(element, a, b, tolerance, clip)
+}
+
+/// [`segment_hits_clipped`] without the boxes that spare it: what they must never change.
+fn sweep_hits_in_sight(
+    element: &DrawElement,
+    a: Point,
+    b: Point,
+    tolerance: f64,
+    clip: &WorldBounds,
+) -> bool {
     let outline = painted_outline(element);
     let half = half_ink(element);
     let inked = if let [only] = outline.as_slice() {
@@ -1170,6 +1184,19 @@ fn segment_distance(a: Point, b: Point, p: Point, q: Point) -> f64 {
         .min(distance_to_segment(q.x, q.y, a.x, a.y, b.x, b.y))
 }
 
+/// Whether the segment `a -> b` is further than `reach` from everything inside `bounds`, by
+/// enough that no rounding could say otherwise: twice `reach` past one of its sides.
+///
+/// Only ever a reason not to look. Asked as being past a side and not as overlapping, so that
+/// a number that is not one is past none of them and what it belongs to is looked at.
+fn certainly_outside((a, b): (Point, Point), bounds: &WorldBounds, reach: f64) -> bool {
+    let room = 2.0 * reach.max(0.0);
+    a.x.max(b.x) < bounds.min_x - room
+        || a.x.min(b.x) > bounds.max_x + room
+        || a.y.max(b.y) < bounds.min_y - room
+        || a.y.min(b.y) > bounds.max_y + room
+}
+
 /// Whether the segment's bounding box overlaps the element's, allowing `tolerance`.
 ///
 /// A cheap reject, and only a reject: two boxes overlapping says nothing about whether
@@ -1186,4 +1213,120 @@ pub(crate) fn segment_box_overlaps(
         && a.x.max(b.x) >= bounds.min_x - tolerance
         && a.y.min(b.y) <= bounds.max_y + tolerance
         && a.y.max(b.y) >= bounds.min_y - tolerance
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::element::{create_element, DrawElementStyle, Geometry};
+    use DrawElementType::{Arrow, Diamond, Ellipse, Figure, Freedraw, Line, Rectangle};
+
+    fn of(kind: DrawElementType, points: &[[f64; 2]]) -> DrawElement {
+        let place = Geometry {
+            x: 100.0,
+            y: 100.0,
+            width: 120.0,
+            height: 80.0,
+        };
+        let style = DrawElementStyle {
+            stroke_width: 2.0,
+            roundness: None,
+            ..DrawElementStyle::default()
+        };
+        let mut element = create_element(kind, place, style, 0.0);
+        if !points.is_empty() {
+            element.points = Some(points.to_vec());
+        }
+        element
+    }
+
+    fn with(mut element: DrawElement, change: impl FnOnce(&mut DrawElement)) -> DrawElement {
+        change(&mut element);
+        element
+    }
+
+    /// One of everything whose box could be taken for less than what is drawn.
+    fn zoo() -> Vec<DrawElement> {
+        const BENT: [[f64; 2]; 4] = [[0.0, 0.0], [120.0, 0.0], [120.0, 80.0], [0.0, 80.0]];
+        const RING: [[f64; 2]; 4] = [[0.0, 0.0], [120.0, 10.0], [60.0, 80.0], [0.0, 0.0]];
+        let round = |element: &mut DrawElement| element.roundness = Some(8.0);
+        let filled = |element: &mut DrawElement| element.background_color = "#ff0000".into();
+        let elbow = |element: &mut DrawElement| element.elbowed = Some(true);
+        let mut every = vec![
+            of(Line, &BENT),
+            with(of(Line, &BENT), round),
+            with(
+                of(Arrow, &[[0.0, 0.0], [-120.0, 80.0], [-90.0, 0.0]]),
+                round,
+            ),
+            with(of(Arrow, &[[0.0, 0.0], [60.0, 0.0], [60.0, 80.0]]), elbow),
+            with(of(Arrow, &[[0.0, 0.0], [60.0, 50.0], [-20.0, 80.0]]), elbow),
+            with(of(Line, &RING), filled),
+            with(with(of(Line, &RING), filled), round),
+            with(of(Line, &BENT), |line| line.stroke_width = 60.0),
+            of(Line, &[[0.0, 0.0], [120.0, 0.0]]),
+            of(Line, &[[0.0, 0.0], [0.0, -80.0]]),
+            of(Line, &[[30.0, 40.0]]),
+            with(of(Line, &[]), |line| line.width = -120.0),
+            with(of(Line, &BENT), |line| line.x = f64::NAN),
+            of(
+                Line,
+                &[[0.0, 0.0], [120.0, 0.0], [f64::NAN, 5.0], [0.0, 80.0]],
+            ),
+            of(Freedraw, &BENT),
+            with(of(Freedraw, &RING), filled),
+            of(Rectangle, &[]),
+            with(of(Rectangle, &[]), |shape| shape.width = -120.0),
+            with(of(Ellipse, &[]), filled),
+            with(of(Diamond, &[]), filled),
+            with(of(Figure, &[]), filled),
+            with(of(Figure, &[]), |shape| shape.height = -80.0),
+        ];
+        let turned = every
+            .iter()
+            .cloned()
+            .map(|element| with(element, |it| it.angle = 0.7));
+        every.extend(turned.collect::<Vec<_>>());
+        every
+    }
+
+    /// Everywhere on and around [`zoo`].
+    fn everywhere() -> impl Iterator<Item = Point> {
+        (-10..38)
+            .flat_map(|i| (-10..33).map(move |j| (i, j)))
+            .map(|(i, j)| Point {
+                x: f64::from(i) * 10.0,
+                y: f64::from(j) * 10.0,
+            })
+    }
+
+    #[test]
+    fn a_box_never_spares_a_look_at_what_a_sweep_touches_in_sight() {
+        let clip = WorldBounds {
+            min_x: 60.0,
+            min_y: 90.0,
+            max_x: 190.0,
+            max_y: 300.0,
+        };
+        let mut touched = 0;
+        for (i, element) in zoo().iter().enumerate() {
+            for a in everywhere() {
+                for tolerance in [0.0, 4.0, 60.0] {
+                    for b in [
+                        a,
+                        Point {
+                            x: a.x + 30.0,
+                            y: a.y - 20.0,
+                        },
+                    ] {
+                        let want = sweep_hits_in_sight(element, a, b, tolerance, &clip);
+                        let got = segment_hits_clipped(element, a, b, tolerance, &clip);
+                        assert_eq!(got, want, "{i}: {element:?} from {a:?} within {tolerance}");
+                        touched += u32::from(want);
+                    }
+                }
+            }
+        }
+        assert!(touched > 1_000, "only {touched} touches to tell apart");
+    }
 }
