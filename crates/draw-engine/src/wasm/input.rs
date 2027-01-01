@@ -713,8 +713,7 @@ impl WasmEngine {
 
     #[wasm_bindgen(js_name = zoomAt)]
     pub fn zoom_at(&self, sx: f64, sy: f64, factor: f64) {
-        self.cell.borrow_mut().engine.zoom_at(sx, sy, factor);
-        self.flush();
+        self.with_now(|eng| eng.zoom_at(sx, sy, factor));
     }
 
     /// One wheel event's worth of zoom, anchored at the cursor.
@@ -724,8 +723,7 @@ impl WasmEngine {
     /// it belongs here where every host shares one answer.
     #[wasm_bindgen(js_name = wheelZoom)]
     pub fn wheel_zoom(&self, sx: f64, sy: f64, delta_y: f64) {
-        self.cell.borrow_mut().engine.wheel_zoom(sx, sy, delta_y);
-        self.flush();
+        self.with_now(|eng| eng.wheel_zoom(sx, sy, delta_y));
     }
 
     /// Everything the engine knows about itself, in one call.
@@ -813,8 +811,7 @@ impl WasmEngine {
 
     #[wasm_bindgen(js_name = panBy)]
     pub fn pan_by(&self, dx: f64, dy: f64) {
-        self.cell.borrow_mut().engine.pan_by(dx, dy);
-        self.flush();
+        self.with_now(|eng| eng.pan_by(dx, dy));
     }
 
     pub fn fit(&self, padding: Option<f64>) {

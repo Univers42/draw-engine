@@ -124,12 +124,15 @@ Object.defineProperty(globalThis, "performance", { value: { now: () => now } });
 
 const { DrawEngine } = createRequire(import.meta.url)(process.env.PAINTER);
 
+/** The frame asked for next. */
+function turn() {
+  now += 16;
+  for (const frame of frames.splice(0)) frame(now);
+}
+
 /** Every frame asked for, until the board is at rest. */
 function settle() {
-  for (let turn = 0; turn < 60; turn += 1) {
-    now += 16;
-    for (const frame of frames.splice(0)) frame(now);
-  }
+  for (let turns = 0; turns < 60; turns += 1) turn();
 }
 
 const element = (id, x, colour, more) => ({
@@ -157,10 +160,10 @@ const element = (id, x, colour, more) => ({
 });
 
 /** The board of `elements`, at rest, and what of it is on the screen: nothing of it twice. */
-function board(elements) {
+function board(elements, dpr = 1) {
   const canvas = new HTMLCanvasElement();
   const engine = new DrawEngine(canvas);
-  engine.setViewport(800, 600, 1);
+  engine.setViewport(800, 600, dpr);
   assert.ok(engine.loadScene(JSON.stringify({ type: "osidraw", version: 1, elements })));
   settle();
   const inColour = (colour) => canvas.context.marks.filter((mark) => mark.colour === colour);
@@ -172,11 +175,31 @@ function board(elements) {
       return marks.length > 0;
     });
   };
-  return { engine, inColour, seen };
+  const work = () => JSON.parse(engine.debugSnapshotJson()).rendering;
+  return { engine, canvas, inColour, seen, work };
 }
 
 const RED = "#e03131";
 const BLUE = "#1971c2";
+
+test("the first frame of a camera move is one in motion, however long the board was at rest", () => {
+  const moves = {
+    panBy: [-40, 0],
+    zoomAt: [400, 300, 1.05],
+    wheelZoom: [400, 300, -20],
+  };
+  for (const [move, by] of Object.entries(moves)) {
+    const { engine, canvas, work } = board([element("x", 100, RED)], 2);
+    now += 10_000;
+    const { wholeRepaints } = work();
+    engine[move](...by);
+    turn();
+    assert.equal(canvas.width, 800, `${move} is shown at the resolution of a moving board`);
+    settle();
+    assert.equal(canvas.width, 1600, `${move} has settled`);
+    assert.equal(work().wholeRepaints - wholeRepaints, 2, `${move}: as it starts and as it ends`);
+  }
+});
 
 test("what a peer carries out of sight leaves the board, and is back when they let it go", () => {
   const x = element("x", 100, RED);
