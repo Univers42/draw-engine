@@ -94,20 +94,25 @@ fn a_stroke_let_go_further_on_than_its_last_move_ends_there() {
 }
 
 /// The release of a mouse that had already said where it was: the stroke of before, to the bit.
+/// The oracle writes the same place down twice there, which paints the same. Only a pen's second
+/// pressure has something to say: a mouse has none, and nor has a finger, which says 1 all the
+/// way on most glass.
 #[test]
 fn let_go_where_it_last_moved_it_is_the_stroke_it_always_was() {
-    let line = [
-        (100.0, 100.0, MOUSE),
-        (120.0, 104.0, MOUSE),
-        (150.0, 90.0, MOUSE),
-    ];
-    let mut told = drawn(&line);
-    lift(&mut told, 150.0, 90.0);
-    let mut untold = drawn(&line);
-    untold.end_pointer();
-    let (told, untold) = (stroke(&told), stroke(&untold));
-    assert_eq!(told.points, untold.points);
-    assert_eq!(told.pressures, untold.pressures);
+    for pressed in [MOUSE, 1.0] {
+        let line = [
+            (100.0, 100.0, pressed),
+            (120.0, 104.0, pressed),
+            (150.0, 90.0, pressed),
+        ];
+        let mut told = drawn(&line);
+        lift(&mut told, 150.0, 90.0);
+        let mut untold = drawn(&line);
+        untold.end_pointer();
+        let (told, untold) = (stroke(&told), stroke(&untold));
+        assert_eq!(told.points, untold.points, "pressed {pressed}");
+        assert_eq!(told.pressures, None, "pressed {pressed}");
+    }
 }
 
 #[test]
@@ -143,6 +148,38 @@ fn the_last_point_of_a_pen_is_pressed_as_the_release_was() {
     let ended = stroke(&engine);
     assert_eq!(ended.pressures, Some(vec![0.3, 0.6, 0.8, 0.0]));
     assert_eq!(ended.points.unwrap().len(), 4, "one for each point");
+}
+
+/// A real pen is nearly always lifted where it last moved, since any other place would have
+/// come as a move. The release is a point of its own there too (`App.tsx@1118751f:11686-11693`
+/// asks nothing of where it is), pressed as the pen was when it left: without it the stroke
+/// ended as wide as the last move had it.
+#[test]
+fn a_pen_lifted_where_it_last_moved_ends_pressed_as_the_release_was() {
+    let line = [
+        (100.0, 100.0, 0.3),
+        (120.0, 100.0, 0.6),
+        (140.0, 100.0, 0.8),
+    ];
+    let mut engine = drawn(&line);
+    let under_way = places(&stroke(&engine));
+    lift(&mut engine, 140.0, 100.0);
+    let ended = stroke(&engine);
+    assert_eq!(ended.pressures, Some(vec![0.3, 0.6, 0.8, 0.0]));
+    let ended = places(&ended);
+    assert_eq!(ended.len(), 4, "one for each pressure");
+    for (moved, kept) in under_way.iter().zip(&ended) {
+        assert!(same(*moved, *kept), "{moved:?} was moved to {kept:?}");
+    }
+    assert!(same(ended[3], [140.0, 100.0]), "ends at {:?}", ended[3]);
+}
+
+/// Nobody saw it lifted, so nothing says how hard it pressed as it was: no point is made up.
+#[test]
+fn a_pen_taken_away_keeps_the_pressure_of_its_last_move() {
+    let mut engine = drawn(&[(100.0, 100.0, 0.3), (120.0, 100.0, 0.6)]);
+    engine.end_pointer();
+    assert_eq!(stroke(&engine).pressures, Some(vec![0.3, 0.6]));
 }
 
 /// A lifted mouse presses 0 where it pressed a half all along: that is not a device that

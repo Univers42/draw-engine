@@ -54,12 +54,18 @@ pub(crate) fn record_pressure(element: &mut DrawElement, pressure: f64, pressed:
     }
 }
 
+/// Whether a stroke being drawn has shown that what draws it reads pressure: its width is then
+/// its record's ([`record_pressure`]), and not worked out from the hand's speed.
+pub(crate) fn reads_pressure(element: &DrawElement) -> bool {
+    element.pressures.is_some() && element.simulate_pressure != Some(true)
+}
+
 /// Ends the record of a stroke's pressures at the release: kept when the device showed
 /// that it reads pressure, and dropped when every sample said the same — the stroke is
 /// then one a mouse drew, as the oracle drops the pressures of a simulated stroke
 /// (`pressures = newElement.simulatePressure ? [] : …`, `App.tsx@1118751f:11686-11688`).
 pub(crate) fn settle_pressures(element: &mut DrawElement) {
-    let read = element.simulate_pressure != Some(true)
+    let read = reads_pressure(element)
         && element
             .pressures
             .as_ref()

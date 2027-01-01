@@ -30,18 +30,29 @@ impl DrawEngine {
     /// ([`Self::set_pointer_pressure`]). Every gesture ends as it does at
     /// [`Self::end_pointer`], which is the end of one nobody saw let go, but a stroke: it
     /// reaches the release (`App.tsx@1118751f:11670-11698`).
+    ///
+    /// The oracle adds the point wherever the release is. Here a stroke whose width is not the
+    /// pen's gets none where it last moved: it would be the same place twice, which paints the
+    /// same to the pixel, and its last move is put there instead (`end_freedraw`).
     pub fn release_pointer(&mut self, sx: f64, sy: f64) {
         if let Some(Interaction::Freedraw { id, start }) = &self.interaction {
-            if self.pointer_at != Some(Point { x: sx, y: sy }) {
-                let (id, start) = (id.clone(), *start);
+            let further_on = self.pointer_at != Some(Point { x: sx, y: sy });
+            let (id, start) = (id.clone(), *start);
+            if further_on
+                || self
+                    .scene
+                    .get(&id)
+                    .is_some_and(super::pointer::reads_pressure)
+            {
                 self.draw_to_release(&id, start, sx, sy);
             }
         }
         self.end_pointer();
     }
 
-    /// Adds to the stroke the point it was let go at, when that is further on than its last
-    /// move.
+    /// Adds to the stroke the point it was let go at. A pen's last move stays where it was
+    /// smoothed to, short of the release, so the line thins over what is between them, as the
+    /// oracle's does (it smooths as it paints, and ends on the release as it is).
     ///
     /// Its pressure joins a record there is and begins none: a lifted mouse presses 0 where
     /// it pressed a half all along, and that is not a device that reads pressure
@@ -447,9 +458,9 @@ impl DrawEngine {
                     // The stroke ends where the pen was lifted, not a part of a step short
                     // of it: the oracle's last point is the release itself
                     // (`App.tsx@1118751f:11690-11692`, drawn with `last: true`), so a loop
-                    // drawn back onto its start closes on it. Let go where it last moved,
-                    // the last point is moved there and none is added, so the pressures stay
-                    // one for each; further on, the point is there (`draw_to_release`).
+                    // drawn back onto its start closes on it. Where the release added no point
+                    // of its own (`release_pointer`), the last move is put there, so the
+                    // pressures stay one for each.
                     if let Some(at) = self.pointer_at {
                         let lifted = self.screen_to_world(at.x, at.y);
                         let end = points.len() - 1;
