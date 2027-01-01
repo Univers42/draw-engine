@@ -519,6 +519,19 @@ describe("a release the canvas never hears of", () => {
     }
   });
 
+  it("lets only the pointer that is drawing say where the stroke ends", () => {
+    // A pen draws while a second finger, or the side of the hand, is lifted somewhere else on
+    // the board. It ends the gesture, as in the oracle, whose release listener is on the
+    // window and asks no pointer its name (`App.tsx@1118751f:9015-9020`) — but where it was
+    // is nowhere the pen has been, and nor is how hard it pressed anything of the pen's.
+    const engine = stubEngine();
+    const { fire } = bound(engine);
+    fire("pointerdown", left({ pointerId: 7, pressure: 0.3, clientX: 400 }));
+    fire("pointermove", left({ pointerId: 7, button: -1, pressure: 0.6, clientX: 440 }));
+    fire("pointerup", left({ pointerId: 9, buttons: 0, pressure: 0, clientX: 700, clientY: 500 }));
+    assert.deepEqual(engine.pressed, ["0.3", "press", "0.6", "move", "up"]);
+  });
+
   it("counts Command and not Ctrl at the press on a Mac, where Ctrl asks for the menu", () => {
     // The key that reaches into a group and starts a band: Ctrl, and Command on a Mac
     // (`CTRL_OR_CMD`, `packages/common/src/keys.ts@1118751f:39`).

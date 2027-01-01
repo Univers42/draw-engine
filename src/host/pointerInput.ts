@@ -106,6 +106,7 @@ export function attachPointerInput(session: HostSession): () => void {
    * it, so `event.type` says which — or its own half of the gesture stays open too.
    */
   const endGesture = (event: PointerEvent) => {
+    const itsOwn = event.pointerId === gesturePointer;
     gesturePointer = null;
     callbacks.onPointerUp?.(localPoint(canvas, event), event);
     if (intercepted) {
@@ -116,10 +117,13 @@ export function attachPointerInput(session: HostSession): () => void {
     }
     // The move the frame was still holding first, then where the pointer was let go: a
     // stroke ends there (`App.tsx@1118751f:11416-11418`, `:11670-11698`). Only a release
-    // says so. What stands in for one comes from elsewhere, or later.
+    // says so, and only of the pointer that pressed. What stands in for one comes from
+    // elsewhere, or later; and another pointer's release ends the gesture, as the oracle's
+    // does (its listener is on the window and asks for no id, `:9015-9020`), but where a
+    // second finger was lifted is nowhere the pen has been.
     flushPendingMove(session);
     session.down = false;
-    if (event.type === "pointerup") {
+    if (itsOwn && event.type === "pointerup") {
       engine.setPointerPressure(event.pressure);
       engine.endPointer(localPoint(canvas, event));
     } else {
