@@ -75,12 +75,16 @@ pub enum Change {
     Appended(String),
     /// An existing element, changed where it stands.
     Touched(String),
-    /// Anything that moves elements in the stack or takes one out of it.
+    /// These, put side by side somewhere in the stack; the rest keeps its order.
+    Placed(Vec<String>),
+    /// Taken out of the stack for good, and in no group.
+    Removed(String),
+    /// Anything else that moves elements in the stack or takes one out of it.
     Rearranged,
 }
 
-/// How many changes the journal keeps. A painter whose picture is older than that simply
-/// draws it again.
+/// How many changes the journal keeps, at least three quarters of it. A painter whose
+/// picture is older than that simply draws it again.
 const JOURNAL_CAP: usize = 1024;
 
 thread_local! {
@@ -214,10 +218,11 @@ impl Scene {
     fn record(&mut self, change: Change) {
         self.revision = next_revision();
         if self.journal.len() >= JOURNAL_CAP {
-            // Nothing older is provable any more; the picture that old is redrawn.
-            self.journal.clear();
-            self.journal_from = Some(self.revision);
-            return;
+            // The oldest go: a picture that old is redrawn. Not all of them, or the one
+            // brought up to date at every frame would be too old as well, once per stroke
+            // of a thousand points.
+            let dropped = self.journal.drain(..JOURNAL_CAP / 4).next_back();
+            self.journal_from = dropped.map(|(revision, _)| revision);
         }
         self.journal.push((self.revision, change));
     }
@@ -513,7 +518,14 @@ impl Scene {
     /// begins with, so a click with a shape tool left every selection after it unsettled
     /// and undo gave back the one before (`engine/stamp.rs`).
     pub fn discard(&mut self, id: &str) {
-        self.record(Change::Rearranged);
+        // Gone, it can no longer be asked its group, and a group is cut at a frame or not
+        // for what is in it.
+        let alone = self.get(id).is_some_and(|el| el.group_ids.is_empty());
+        self.record(if alone {
+            Change::Removed(id.to_string())
+        } else {
+            Change::Rearranged
+        });
         // Live or not: every place after it is another's.
         self.static_revision = next_revision();
         if let Some(&i) = self.index.get(id) {
@@ -581,7 +593,7 @@ impl Scene {
         if in_place || moving.contains(anchor) {
             return;
         }
-        self.record(Change::Rearranged);
+        self.record(Change::Placed(ids.to_vec()));
         self.static_revision = next_revision();
         // Where an element created since the last commit goes is part of its creation, not
         // a reorder for undo to record: undo tombstones it where it stands and redo brings

@@ -1608,6 +1608,11 @@ fn paint_live(
             .partition(|element| view.live.contains(&element.id))
     };
 
+    if let Some((base, _)) = &mut layers.base {
+        if let Some(now) = crate::render::append::caught_up(base, view.scene) {
+            *base = now;
+        }
+    }
     let below_key = kept_key(view, KeptPart::Below, below.len());
     let mut drew_below = false;
     if !matches!(
