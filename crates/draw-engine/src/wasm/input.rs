@@ -360,9 +360,13 @@ impl WasmEngine {
         self.cell.borrow_mut().engine.set_ctrl_held(held);
     }
 
+    /// Where the pointer was let go, or neither where nobody saw it go.
     #[wasm_bindgen(js_name = endPointer)]
-    pub fn end_pointer(&self) {
-        self.with_now(DrawEngine::end_pointer);
+    pub fn end_pointer(&self, sx: Option<f64>, sy: Option<f64>) {
+        self.with_now(|engine| match sx.zip(sy) {
+            Some((sx, sy)) => engine.release_pointer(sx, sy),
+            None => engine.end_pointer(),
+        });
     }
 
     #[wasm_bindgen(js_name = cancelPointer)]

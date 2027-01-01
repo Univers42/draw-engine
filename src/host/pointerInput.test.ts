@@ -33,7 +33,7 @@ interface PanEngine {
   getSelection(): string[];
   selectElement(id: string): void;
   beginPointer(x: number, y: number, shift: boolean, alt: boolean): void;
-  endPointer(): void;
+  endPointer(at?: { x: number; y: number }): void;
   hoverPointer(x: number, y: number): void;
   endHover(): void;
   movePointer(x: number, y: number, shift: boolean, invert: boolean): void;
@@ -120,7 +120,10 @@ function stubEngine(
       gesture.push("beginPointer");
       pressed.push("press");
     },
-    endPointer: () => void gesture.push("endPointer"),
+    endPointer: (at) => {
+      gesture.push("endPointer");
+      pressed.push(at ? `up at ${at.x},${at.y}` : "up");
+    },
     hoverPointer: () => void gesture.push("hoverPointer"),
     endHover: () => {},
     movePointer: () => {
@@ -490,6 +493,30 @@ describe("a release the canvas never hears of", () => {
     fire("pointercancel", left({ pointerId: 9, buttons: 0 }));
     runFrames();
     assert.deepEqual(engine.gesture, ["beginPointer", "movePointer"], "still a drag");
+  });
+
+  it("ends a stroke on the release, and on the move the frame was still holding before it", () => {
+    // The move and the release of one frame: the engine has the move first, and then where
+    // the pen was lifted, with how hard it pressed there.
+    const engine = stubEngine();
+    const { fire } = bound(engine);
+    fire("pointerdown", left({ pressure: 0.3 }));
+    fire("pointermove", left({ button: -1, pressure: 0.6, clientX: 420 }));
+    fire("pointerup", left({ buttons: 0, pressure: 0, clientX: 460, clientY: 310 }));
+    runFrames();
+    assert.deepEqual(engine.pressed, ["0.3", "press", "0.6", "move", "0", "up at 460,310"]);
+  });
+
+  it("says nowhere of a press that ended with no release", () => {
+    // What ends it then is a cancel, a capture gone, or a hover somewhere else: where that
+    // was says nothing of where the pen left the board.
+    for (const end of ["pointercancel", "lostpointercapture", "pointermove", "pointerdown"]) {
+      const engine = stubEngine();
+      const { fire } = bound(engine);
+      fire("pointerdown", left({ pressure: 0.5 }));
+      fire(end, left({ buttons: 0, pressure: 0, clientX: 700 }));
+      assert.deepEqual(engine.pressed.slice(0, 3), ["0.5", "press", "up"], end);
+    }
   });
 
   it("counts Command and not Ctrl at the press on a Mac, where Ctrl asks for the menu", () => {

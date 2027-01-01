@@ -1285,8 +1285,9 @@ export class DrawEngine {
     this.inner.movePointer(sx, sy, square, invertSnap);
   }
 
-  endPointer(): void {
-    this.inner.endPointer();
+  /** `at` is where the pointer was let go, in canvas pixels; left out, nobody saw it go. */
+  endPointer(at?: { x: number; y: number }): void {
+    this.inner.endPointer(at?.x, at?.y);
   }
 
   cancelPointer(): void {

@@ -26,6 +26,48 @@ impl DrawEngine {
         self.refresh_live();
     }
 
+    /// The pointer was let go at `(sx, sy)` on the canvas, pressed as last reported
+    /// ([`Self::set_pointer_pressure`]). Every gesture ends as it does at
+    /// [`Self::end_pointer`], which is the end of one nobody saw let go, but a stroke: it
+    /// reaches the release (`App.tsx@1118751f:11670-11698`).
+    pub fn release_pointer(&mut self, sx: f64, sy: f64) {
+        if let Some(Interaction::Freedraw { id, start }) = &self.interaction {
+            if self.pointer_at != Some(Point { x: sx, y: sy }) {
+                let (id, start) = (id.clone(), *start);
+                self.draw_to_release(&id, start, sx, sy);
+            }
+        }
+        self.end_pointer();
+    }
+
+    /// Adds to the stroke the point it was let go at, when that is further on than its last
+    /// move.
+    ///
+    /// Its pressure joins a record there is and begins none: a lifted mouse presses 0 where
+    /// it pressed a half all along, and that is not a device that reads pressure
+    /// (`newElement.simulatePressure ? [] : [...newElement.pressures, childEvent.pressure]`).
+    fn draw_to_release(&mut self, id: &str, start: Point, sx: f64, sy: f64) {
+        self.track_pointer(sx, sy);
+        let at = self.screen_to_world(sx, sy);
+        let pressure = self.pointer_pressure;
+        let Some(mut element) = self.scene.get(id).cloned() else {
+            return;
+        };
+        let Some(points) = element.points.as_mut() else {
+            return;
+        };
+        points.push([at.x - start.x, at.y - start.y]);
+        if let Some(pressures) = element.pressures.as_mut() {
+            let last = pressures.last().copied().unwrap_or_default();
+            pressures.push(if pressure.is_finite() {
+                super::pointer::recorded(pressure)
+            } else {
+                last
+            });
+        }
+        self.scene.put(element);
+    }
+
     fn end_pointer_step(&mut self) {
         // Where an elbow arrow's end was dragged to, which its release binds on.
         let released_at = self.binding_point;
@@ -405,8 +447,9 @@ impl DrawEngine {
                     // The stroke ends where the pen was lifted, not a part of a step short
                     // of it: the oracle's last point is the release itself
                     // (`App.tsx@1118751f:11690-11692`, drawn with `last: true`), so a loop
-                    // drawn back onto its start closes on it. The last point is moved there
-                    // and none is added, so the pressures stay one for each.
+                    // drawn back onto its start closes on it. Let go where it last moved,
+                    // the last point is moved there and none is added, so the pressures stay
+                    // one for each; further on, the point is there (`draw_to_release`).
                     if let Some(at) = self.pointer_at {
                         let lifted = self.screen_to_world(at.x, at.y);
                         let end = points.len() - 1;

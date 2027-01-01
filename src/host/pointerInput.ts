@@ -114,9 +114,17 @@ export function attachPointerInput(session: HostSession): () => void {
       releaseCapture(event.pointerId);
       return;
     }
+    // The move the frame was still holding first, then where the pointer was let go: a
+    // stroke ends there (`App.tsx@1118751f:11416-11418`, `:11670-11698`). Only a release
+    // says so. What stands in for one comes from elsewhere, or later.
     flushPendingMove(session);
     session.down = false;
-    engine.endPointer();
+    if (event.type === "pointerup") {
+      engine.setPointerPressure(event.pressure);
+      engine.endPointer(localPoint(canvas, event));
+    } else {
+      engine.endPointer();
+    }
     releaseCapture(event.pointerId);
     if (session.toolBeforePenEraser !== null) {
       engine.setTool(session.toolBeforePenEraser);
