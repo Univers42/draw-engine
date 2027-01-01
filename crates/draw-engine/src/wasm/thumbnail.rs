@@ -81,7 +81,9 @@ impl WasmEngine {
             let mut view = engine.export_view_of(&scope.frame, &[]);
             view.frame_names.clear();
             super::paint::dark_export(dark && !view.theme.dark_ink);
-            super::paint::paint_static(&ctx, &view, None, sheet);
+            super::paint::with_paths_of(&cell.paths, || {
+                super::paint::paint_static(&ctx, &view, None, sheet);
+            });
             super::paint::dark_export(false);
             job = Some(Job {
                 of,
@@ -103,7 +105,9 @@ impl WasmEngine {
                 view.frame_names.clear();
             }
             super::paint::dark_export(dark && !view.theme.dark_ink);
-            super::paint::paint_static(&job.run_ctx, &view, None, beneath);
+            super::paint::with_paths_of(&cell.paths, || {
+                super::paint::paint_static(&job.run_ctx, &view, None, beneath);
+            });
             super::paint::dark_export(false);
             let _ = job.ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
             job.ctx.set_global_alpha(1.0);

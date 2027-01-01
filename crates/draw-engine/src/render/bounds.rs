@@ -33,12 +33,23 @@ pub(crate) fn lettering_reach(element: &DrawElement) -> f64 {
         * crate::scene::resolved_squeeze(element).max(1.0)
 }
 
+thread_local! {
+    static BOXES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many boxes [`render_bounds`] has worked out on this thread. A running total: read
+/// it either side of a frame.
+pub fn boxes_worked_out() -> u64 {
+    BOXES.with(std::cell::Cell::get)
+}
+
 /// The world-space box an element can paint into.
 ///
 /// Rotation-aware: the element's corners are rotated about its centre and the axis-
 /// aligned box of the result is returned, which is what the painter's transform
 /// actually sweeps.
 pub fn render_bounds(element: &DrawElement) -> WorldBounds {
+    BOXES.with(|boxes| boxes.set(boxes.get() + 1));
     // Through `element_bounds`, so a line or arrow is measured by its points. Reading a
     // leftward arrow's box as `[x, x + width]` put it a full width to the right of where
     // it is drawn, which culled it from view while it was still on screen.

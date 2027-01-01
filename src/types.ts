@@ -1091,6 +1091,33 @@ export interface DebugSnapshot {
     pathCacheMisses: number;
     pathCacheLen: number;
     /**
+     * The longest frame: our own CPU, building and painting.
+     *
+     * This and the ones after it, down to `boxesWorkedOut`, say what this board's own frames
+     * did **since the counters were last reset**, by `resetDebugCounters()` or `paintStats()`.
+     * All but this one are counts, the same on every machine. Of frames only: no export, small
+     * picture or item's picture is in them.
+     */
+    longestFrameMs: number;
+    /** The most elements any one frame painted. */
+    mostElementsPainted: number;
+    /** Frames that painted the whole board again, rather than move or copy its picture. */
+    wholeRepaints: number;
+    /**
+     * Strokes issued in a colour that paints nothing, the ink of a freehand line included and
+     * a text's letters not. None on a board; a film's pictures have them, as every file does.
+     */
+    clearStrokes: number;
+    /**
+     * `Path2D` objects made, whether kept afterwards or not. A shape with a fill and an outline
+     * has two, where `pathCacheMisses` counts the shape once.
+     */
+    pathsMade: number;
+    /** Colours turned into a value of the page's: one already set on the canvas needs none. */
+    coloursLookedUp: number;
+    /** Boxes worked out from an element's points and size, to know what is on screen. */
+    boxesWorkedOut: number;
+    /**
      * How many times a picture's faint box was painted in place of the picture, by a frame
      * or by an export, since the page loaded. A played scene and a picture of the board
      * never should, but for a picture the browser cannot read: read it either side of one.

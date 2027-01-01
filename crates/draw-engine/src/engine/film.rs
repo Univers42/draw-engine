@@ -19,6 +19,7 @@ use serde::Serialize;
 
 use super::{DrawEngine, PaintView};
 use crate::camera::Camera;
+use crate::render::ink::PaintedFor;
 use crate::render::DrawTheme;
 use crate::scene::film::{
     film_bars, film_fit, film_paper, film_size, film_window, window_between, FilmShape, FilmSize,
@@ -279,6 +280,7 @@ impl DrawEngine {
         if self.film.is_none() {
             return view;
         }
+        view.painted_for = PaintedFor::File;
         view.grid.enabled = false;
         view.selected.clear();
         view.group_box = None;

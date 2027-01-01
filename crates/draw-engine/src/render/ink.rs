@@ -113,3 +113,56 @@ impl InkMemo {
         self.computed
     }
 }
+
+/// Sets a canvas style: `value` of `color` when it is not the one `held` — what the context
+/// is known to have — and `None` when there is nothing to set.
+///
+/// The comparison comes first. `value` turns a string into one of the page's, which the
+/// painter did for every colour of every element it painted, the ones already set too: tens
+/// of thousands of look-ups in a repaint of a large board, to find that nothing changes.
+pub fn restyle<V>(
+    held: &mut Option<String>,
+    color: &str,
+    value: impl FnOnce(&str) -> V,
+) -> Option<V> {
+    match held {
+        Some(held) if held == color => return None,
+        // In the string there is: the fills of a coloured drawing change at every element.
+        Some(held) => {
+            held.clear();
+            held.push_str(color);
+        }
+        None => *held = Some(color.to_string()),
+    }
+    Some(value(color))
+}
+
+/// What a picture is painted for: the board as it is looked at, or something that is kept
+/// or sent — an export, the gallery's picture, a colour picked off the board, a film.
+///
+/// **It is part of what a kept picture is** ([`crate::PaintView::painted_for`],
+/// `render/scroll.rs` › `chrome_digest`, `still_digest`): a film is painted out of the layers
+/// the board keeps, and a board at the film's size, camera and moment once handed it the
+/// picture without its clear strokes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaintedFor {
+    Board,
+    File,
+}
+
+/// Whether a stroke in `color` is painted at all.
+///
+/// A line in no colour paints nothing, and costs what any line does. An element with no
+/// outline has one all the same, stored as `transparent`: on a board of filled shapes that
+/// was 9,000 strokes a repaint. So the board leaves them out.
+///
+/// **A file does not.** WebKit rounds what is under such a stroke, now and then, by 1 or 2 of
+/// 255, and a picture that is kept or sent is the one it always was, value for value.
+///
+/// **The one place this is decided**, for every element's line on every canvas.
+///
+/// Caveat: `color` is read by [`crate::scene::is_transparent`], so a clear colour written
+/// another way — `rgba(0, 0, 0, 0)` — is stroked on the board too.
+pub fn stroke_is_painted(color: &str, picture: PaintedFor) -> bool {
+    picture == PaintedFor::File || !crate::scene::is_transparent(color)
+}

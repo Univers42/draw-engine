@@ -8,6 +8,7 @@ use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 use crate::engine::{DrawEngine, Painter};
+use crate::render::ruler::{FrameWork, Ruler};
 
 mod camera_api;
 mod convert_api;
@@ -85,6 +86,8 @@ pub(crate) struct FrameLog {
     /// engine's frames only, for the same reason — an export draws every stroke at rest
     /// at a scale of its own, and looks each of them up.
     pub paths: (u64, u64),
+    /// What those frames did since the counters were last reset (`paintStatsJson`).
+    pub ruler: Ruler,
 }
 
 impl Default for FrameLog {
@@ -97,6 +100,7 @@ impl Default for FrameLog {
             total: 0,
             painted: 0,
             paths: (0, 0),
+            ruler: Ruler::default(),
         }
     }
 }
@@ -161,6 +165,8 @@ pub(crate) struct EngineCell {
     pub stats: PaintStats,
     pub frames: FrameLog,
     pub(crate) engine: DrawEngine,
+    /// The paths this engine's pictures are painted from (`paint.rs` › `with_paths_of`).
+    pub(crate) paths: RefCell<paint::BoardPaths>,
     /// `None` once the engine is destroyed.
     pub(crate) surface: Option<Surface>,
     pub(crate) raf: Option<i32>,
@@ -254,6 +260,7 @@ impl WasmEngine {
             stats: PaintStats::default(),
             frames: FrameLog::default(),
             engine,
+            paths: RefCell::default(),
             surface: Some(Surface { canvas, ctx }),
             raf: None,
             on_camera: None,
@@ -345,6 +352,7 @@ impl WasmEngine {
         cell.on_scene = None;
         cell.on_notice = None;
         cell.thumbnail = RefCell::new(None);
+        cell.paths = RefCell::default();
     }
 }
 
@@ -454,6 +462,7 @@ fn paint_frame(cell: &Rc<RefCell<EngineCell>>) {
     let Some(surface) = cell.surface.as_ref() else {
         return;
     };
+    let boxes_before = crate::render::bounds::boxes_worked_out();
     let started = now_ms();
     cell.engine.set_now(now_ms());
     let view = cell.engine.paint_view();
@@ -470,7 +479,13 @@ fn paint_frame(cell: &Rc<RefCell<EngineCell>>) {
     let visible = view.elements.len();
     let painted_before = paint::elements_painted();
     let paths_before = paint::path_cache_stats();
-    CanvasPainter { ctx: &surface.ctx }.paint(&view);
+    let asked_before = paint::asked_of_the_page();
+    let mut painter = CanvasPainter {
+        ctx: &surface.ctx,
+        whole: false,
+    };
+    paint::with_paths_of(&cell.paths, || painter.paint(&view));
+    let whole = painter.whole;
     let painted = now_ms();
     let painted_elements = paint::elements_painted() - painted_before;
     let paths_after = paint::path_cache_stats();
@@ -494,6 +509,16 @@ fn paint_frame(cell: &Rc<RefCell<EngineCell>>) {
         paths_after.0 - paths_before.0,
         paths_after.1 - paths_before.1,
     ));
+    let asked = paint::asked_of_the_page();
+    cell.frames.ruler.add(FrameWork {
+        cpu_ms: painted - started,
+        painted: painted_elements,
+        whole,
+        clear_strokes: asked[0] - asked_before[0],
+        paths_made: asked[1] - asked_before[1],
+        colours_looked_up: asked[2] - asked_before[2],
+        boxes: crate::render::bounds::boxes_worked_out() - boxes_before,
+    });
 }
 
 fn emit_events(cell: &Rc<RefCell<EngineCell>>) {

@@ -434,11 +434,12 @@ pub fn is_transparent(color: &str) -> bool {
         return true;
     }
     // #RRGGBBAA and #RGBA, the two hex forms that can carry alpha.
-    match c.len() {
-        9 => c.starts_with('#') && c[7..].eq_ignore_ascii_case("00"),
-        5 => c.starts_with('#') && c[4..].eq_ignore_ascii_case("0"),
-        _ => false,
-    }
+    // Bytes and not slices of the string: any string can be stored as a colour, and a slice
+    // that lands inside a letter is a panic.
+    matches!(
+        c.as_bytes(),
+        [b'#', _, _, _, _, _, _, b'0', b'0'] | [b'#', _, _, _, b'0']
+    )
 }
 
 /// Whether the element's inside is part of it, or only its outline is.

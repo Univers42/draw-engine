@@ -31,6 +31,8 @@ use crate::engine::{DrawEngine, Sampled};
 /// on-screen frame cannot inherit it — the flag is thread-local state and this is a
 /// one-shot render in the middle of a page's life.
 ///
+/// `paths` are the ones `engine` keeps: whoever owns the engine owns them.
+///
 /// The payload is built here, from **this scope's** elements, and is why the answer is a
 /// promise: a `toBlob` result is an immutable `Blob`, and the scene has to be *inside* the
 /// file rather than beside it. The oracle has the same shape and reaches it the same way —
@@ -39,6 +41,7 @@ use crate::engine::{DrawEngine, Sampled};
 /// `new Blob([encodePng(chunks)], { type: MIME_TYPES.png })` (`data/image.ts:111`… `:46`).
 pub fn export_png(
     engine: &DrawEngine,
+    paths: &std::cell::RefCell<super::paint::BoardPaths>,
     scope: &crate::export::ExportScope<'_>,
     options: &crate::export::ExportOptions,
 ) -> Option<js_sys::Promise> {
@@ -48,12 +51,14 @@ pub fn export_png(
     // A theme that stores its ink for a light sheet is already the dark picture, as in
     // `ExportPalette::of`: the switch decides nothing there.
     super::paint::dark_export(options.dark_mode && !view.theme.dark_ink);
-    super::paint::paint_static(
-        &ctx,
-        &view,
-        None,
-        super::paint::Sheet::of(options.background),
-    );
+    super::paint::with_paths_of(paths, || {
+        super::paint::paint_static(
+            &ctx,
+            &view,
+            None,
+            super::paint::Sheet::of(options.background),
+        );
+    });
     super::paint::dark_export(false);
     let scene = options
         .embed_scene
@@ -246,7 +251,12 @@ thread_local! {
 /// The colour at a screen point: of the topmost thing with ink there, and of the paper where
 /// nothing has (`engine/sample.rs`, which says how it is chosen). `None` where the browser
 /// gives no canvas.
-pub fn sample_colour(engine: &DrawEngine, sx: f64, sy: f64) -> Option<Sampled> {
+pub fn sample_colour(
+    engine: &DrawEngine,
+    paths: &std::cell::RefCell<super::paint::BoardPaths>,
+    sx: f64,
+    sy: f64,
+) -> Option<Sampled> {
     let side = crate::engine::SAMPLE_SIDE;
     let (_, ctx) = SAMPLE.with(|kept| {
         let mut kept = kept.borrow_mut();
@@ -260,7 +270,9 @@ pub fn sample_colour(engine: &DrawEngine, sx: f64, sy: f64) -> Option<Sampled> {
     for (element, own) in &under {
         view.elements = vec![element];
         // On nothing: its colours are the stored ones, and what it does not cover is clear.
-        super::paint::paint_static(&ctx, &view, None, super::paint::Sheet::None);
+        super::paint::with_paths_of(paths, || {
+            super::paint::paint_static(&ctx, &view, None, super::paint::Sheet::None);
+        });
         let Ok(pixels) = ctx.get_image_data(0.0, 0.0, f64::from(side), f64::from(side)) else {
             // A picture from another site makes a canvas unreadable for good: the next colour
             // is read off a new one.
