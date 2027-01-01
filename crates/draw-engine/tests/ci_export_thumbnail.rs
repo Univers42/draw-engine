@@ -126,3 +126,37 @@ fn the_scene_is_not_embedded_by_the_thumbnail_options() {
     assert!(ExportOptions::default().embed_scene);
     assert!(!thumbnail_options(false).embed_scene);
 }
+
+// --- What a run of the picture costs -------------------------------------------------------------
+
+#[test]
+fn a_run_of_the_small_picture_works_out_no_box_of_the_board() {
+    use draw_engine::render::bounds::boxes_worked_out;
+    let engine = engine_with_scene(grid_of(2_000));
+    let scope = engine.export_scope(false, &thumbnail_options(false));
+    let frame = fit_thumbnail(scope.frame);
+
+    let before = boxes_worked_out();
+    let paper = engine.export_view_of(&frame, &[]);
+    assert_eq!(boxes_worked_out() - before, 0, "the paper alone");
+    assert!(paper.elements.is_empty());
+
+    let before = boxes_worked_out();
+    let run = engine.export_view_of(&frame, &scope.elements[..8]);
+    assert_eq!(run.elements.len(), 8);
+    let boxes = boxes_worked_out() - before;
+    assert!(boxes <= 8, "{boxes} boxes for a run of eight");
+}
+
+#[test]
+fn an_export_while_a_scene_is_played_is_on_the_films_paper() {
+    let mut film = frame_at_origin(300.0);
+    film.id = "film".into();
+    let mut engine = engine_with_scene(vec![film]);
+    engine.set_film(None, Some(Some("#fffce8")));
+    let frame = engine.export_scope(false, &thumbnail_options(false)).frame;
+    let paper = |engine: &DrawEngine| engine.export_view_of(&frame, &[]).theme.background;
+    assert_eq!(paper(&engine), engine.theme().background, "at rest");
+    engine.set_playback("film", 0.0);
+    assert_eq!(paper(&engine).to_lowercase(), "#fffce8");
+}

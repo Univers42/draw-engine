@@ -263,8 +263,8 @@ fn no_reveal() -> &'static std::collections::HashMap<String, crate::scene::playb
 
 /// Strips a view of everything that is the editor over the drawing rather than the
 /// drawing: no selection, no handles, no marquee, no guides, no peers, no laser, no
-/// previews, no eraser ring. An export is a picture of the drawing, so a host that wants one asks for it
-/// and does not get to pick which of these to leave in.
+/// previews, no eraser ring. For [`DrawEngine::bare_view`] alone, which keeps the clips of the
+/// frame on screen: an export starts with none of it ([`DrawEngine::empty_view`]).
 fn without_editor_chrome(view: &mut PaintView<'_>) {
     view.painted_for = PaintedFor::File;
     view.selected = Vec::new();
@@ -708,7 +708,7 @@ impl DrawEngine {
         let visible = crate::camera::visible_world_rect(camera, frame.width, frame.height);
         let elements = self.export_elements(elements);
         let (frame_clips, frame_names) = self.export_frame_chrome(&visible, &elements, frame);
-        let mut view = self.paint_view();
+        let mut view = self.empty_view();
         view.camera = camera;
         view.width = frame.width;
         view.height = frame.height;
@@ -716,8 +716,82 @@ impl DrawEngine {
         view.elements = elements;
         view.frame_clips = frame_clips;
         view.frame_names = frame_names;
-        without_editor_chrome(&mut view);
         view
+    }
+
+    /// A view of nothing: what an export takes from the engine, and no element, no clip and
+    /// none of the editor's furniture. What [`Self::export_view_of`] starts from, so that a
+    /// picture of eight elements does not first work out the board's own frame
+    /// ([`Self::paint_view`]) to throw it away: every field here is read, and none
+    /// walks the scene (while a show is on, its paper asks the frames: [`Self::theme_shown`]).
+    ///
+    /// Written out to the last field, with no `..`: a new field of [`PaintView`] does not
+    /// compile until somebody says what an export does with it.
+    fn empty_view(&self) -> PaintView<'_> {
+        PaintView {
+            // The engine's, as a frame has them.
+            scene: &self.scene,
+            theme: self.theme_shown(),
+            scene_revision: self.scene.revision(),
+            fonts_epoch: self.fonts_epoch,
+            text_cache: &self.text_cache,
+            live: self.scene.live(),
+            static_revision: self.scene.static_revision(),
+            erasing_revision: self.erasing_revision,
+            reveal_revision: self.reveal_revision,
+            waiting_revision: self.waiting_revision,
+            film_bars: self.film_bars(),
+            laser_color: crate::interaction::DEFAULT_LASER_COLOR.to_string(),
+            rotate_gap: super::ROTATE_GAP_PX / self.camera.scale,
+            handle_px: super::HANDLE_PX,
+            handle_layout: self.handle_layout(),
+            // The picture's own, which whoever asked fills in.
+            camera: self.camera,
+            width: self.width,
+            height: self.height,
+            dpr: 1.0,
+            detail_scale: 1.0,
+            in_motion: false,
+            grid: GridSettings {
+                enabled: false,
+                ..self.grid
+            },
+            elements: Vec::new(),
+            frame_clips: FrameClips::new(),
+            frame_names: Vec::new(),
+            // The editor's, and a show's: none of it is the drawing.
+            painted_for: PaintedFor::File,
+            selected: Vec::new(),
+            group_box: None,
+            marquee: None,
+            lasso: Vec::new(),
+            flowchart_pending: Vec::new(),
+            laser: Vec::new(),
+            peer_lasers: Vec::new(),
+            peer_marks: Vec::new(),
+            snap_guides: Vec::new(),
+            linear_handles: Vec::new(),
+            linear_handles_framed: false,
+            active_handle: None,
+            radius_handles: Vec::new(),
+            active_radius_handle: None,
+            previews: std::collections::HashMap::new(),
+            binding_highlight: None,
+            binding_midpoint: None,
+            frame_highlight: None,
+            erasing: no_marks(),
+            eraser_ring: None,
+            joint_marks: Vec::new(),
+            pinned_to: Vec::new(),
+            posed: None,
+            reveal: no_reveal(),
+            showing: false,
+            motion: std::rc::Rc::default(),
+            hand: None,
+            scratch: std::collections::HashMap::new(),
+            onion: std::collections::HashMap::new(),
+            underlays: false,
+        }
     }
 
     /// The elements an export paints: the subset, less the text being typed.
