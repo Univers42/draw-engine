@@ -974,6 +974,13 @@ impl DrawEngine {
         crate::export::export_scope(&self.scene, &ids, selection_only, options)
     }
 
+    /// What [`Self::export_scope`] of the whole scene paints, in the same order, with no box
+    /// measured: for a picture made over several calls, which has its frame already
+    /// (`wasm/thumbnail.rs`).
+    pub fn exported_elements(&self) -> Vec<&DrawElement> {
+        crate::export::exported(&self.scene).collect()
+    }
+
     /// The box and the camera a whole-scene PNG export is framed by.
     ///
     /// The raster half is `crate::wasm::export`'s; this is the half that decides how big

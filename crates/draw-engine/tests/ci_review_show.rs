@@ -365,7 +365,7 @@ fn a_thumbnail_part_way_is_begun_again_when_a_font_arrives_or_the_theme_changes(
     words.text = Some("Hi".into());
     words.font_family = Some(5);
     let mut engine = engine_with_measure(vec![words]);
-    let of = |engine: &DrawEngine| ThumbnailOf::now(engine, false, (480, 270));
+    let of = |engine: &DrawEngine| ThumbnailOf::now(engine, false);
     engine.fonts_loaded();
 
     let begun = of(&engine);
@@ -388,7 +388,7 @@ fn a_thumbnail_part_way_is_begun_again_when_a_font_arrives_or_the_theme_changes(
     assert_ne!(begun, of(&engine), "the paper is another colour");
     assert_ne!(
         of(&engine),
-        ThumbnailOf::now(&engine, true, (480, 270)),
+        ThumbnailOf::now(&engine, true),
         "dark or light"
     );
 }

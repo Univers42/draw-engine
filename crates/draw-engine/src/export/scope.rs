@@ -92,7 +92,7 @@ pub fn export_scope<'a>(
 /// (`engine/underlay.rs`), which are for drawing over and are in no picture of the drawing.
 /// Every arm below starts here, so one is left out of what is painted, of the box that is
 /// measured and of the scene that is embedded alike.
-fn exported(scene: &Scene) -> impl Iterator<Item = &DrawElement> + Clone {
+pub(crate) fn exported(scene: &Scene) -> impl Iterator<Item = &DrawElement> + Clone {
     scene
         .iter_ordered()
         .filter(|element| !element.is_underlay())

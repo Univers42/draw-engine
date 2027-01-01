@@ -18,7 +18,7 @@ use wasm_bindgen::prelude::*;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 use super::WasmEngine;
-use crate::export::ThumbnailOf;
+use crate::export::{ExportFrame, ThumbnailOf};
 
 /// How many elements are painted between two looks at the clock.
 const ELEMENTS_A_RUN: usize = 8;
@@ -28,6 +28,9 @@ const ELEMENTS_A_RUN: usize = 8;
 pub(crate) struct Job {
     /// What it was begun from: an edit, a font or a theme since starts the picture again.
     of: ThumbnailOf,
+    /// The box and the scale of the picture, worked out when it was begun, which measures
+    /// every element of the board: good for as long as `of` is.
+    frame: ExportFrame,
     /// The picture so far.
     canvas: HtmlCanvasElement,
     ctx: CanvasRenderingContext2d,
@@ -36,6 +39,15 @@ pub(crate) struct Job {
     run_ctx: CanvasRenderingContext2d,
     /// How many elements of the scope are on the picture.
     painted: usize,
+}
+
+/// `frame` for a piece of the picture that shows no frame's name. Said here rather than taken
+/// off the view: the names are then not looked for, which is a walk of the board a run.
+fn without_names(frame: ExportFrame) -> ExportFrame {
+    ExportFrame {
+        frame_labels: false,
+        ..frame
+    }
 }
 
 #[wasm_bindgen(js_class = DrawEngine)]
@@ -68,18 +80,17 @@ impl WasmEngine {
         };
         let cell = self.cell.borrow();
         let engine = &cell.engine;
-        let mut scope = engine.export_scope(false, &options);
-        scope.frame = crate::export::fit_thumbnail(scope.frame);
-        let size = (scope.frame.pixel_width(), scope.frame.pixel_height());
-        let of = ThumbnailOf::now(engine, dark, size);
+        // Before anything is worked out: what a picture part-way needs, it has.
+        let of = ThumbnailOf::now(engine, dark);
 
         let mut job = cell.thumbnail.take().filter(|job| job.of == of);
         if job.is_none() {
+            let frame = crate::export::fit_thumbnail(engine.export_scope(false, &options).frame);
+            let size = (frame.pixel_width(), frame.pixel_height());
             let (canvas, ctx) = super::paint::make_layer(size.0, size.1)?;
             let (run, run_ctx) = super::paint::make_layer(size.0, size.1)?;
             // The paper, and nothing on it yet.
-            let mut view = engine.export_view_of(&scope.frame, &[]);
-            view.frame_names.clear();
+            let view = engine.export_view_of(&without_names(frame), &[]);
             super::paint::dark_export(dark && !view.theme.dark_ink);
             super::paint::with_paths_of(&cell.paths, || {
                 super::paint::paint_static(&ctx, &view, None, sheet);
@@ -87,6 +98,7 @@ impl WasmEngine {
             super::paint::dark_export(false);
             job = Some(Job {
                 of,
+                frame,
                 canvas,
                 ctx,
                 run,
@@ -96,14 +108,18 @@ impl WasmEngine {
         }
         let mut job = job?;
 
-        while job.painted < scope.elements.len() {
-            let end = (job.painted + ELEMENTS_A_RUN).min(scope.elements.len());
-            let last = end == scope.elements.len();
-            let mut view = engine.export_view_of(&scope.frame, &scope.elements[job.painted..end]);
+        // Once a step, and not kept between two: it borrows the scene, which an edit changes.
+        let elements = engine.exported_elements();
+        while job.painted < elements.len() {
+            let end = (job.painted + ELEMENTS_A_RUN).min(elements.len());
+            let last = end == elements.len();
             // A frame's name goes on once, over everything: with the last run.
-            if !last {
-                view.frame_names.clear();
-            }
+            let frame = if last {
+                job.frame
+            } else {
+                without_names(job.frame)
+            };
+            let view = engine.export_view_of(&frame, &elements[job.painted..end]);
             super::paint::dark_export(dark && !view.theme.dark_ink);
             super::paint::with_paths_of(&cell.paths, || {
                 super::paint::paint_static(&job.run_ctx, &view, None, beneath);

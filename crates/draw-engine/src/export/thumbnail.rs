@@ -62,6 +62,10 @@ fn is_under_a_pixel(side_in_pixels: f64) -> bool {
 /// Everything a thumbnail made over several calls (`wasm/thumbnail.rs`) is painted from: a
 /// picture part-way is gone on with only while all of it is the same, and begun again when
 /// any of it is not.
+///
+/// The picture's own size is not here: it follows from the scene, so `revision` says it. That
+/// is what lets a step ask this first and measure nothing. Nor are the camera and the
+/// selection, which the picture of a whole scene does not depend on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThumbnailOf {
     /// The scene, as of its last edit.
@@ -71,18 +75,16 @@ pub struct ThumbnailOf {
     /// The paper, and the ink on it.
     theme: DrawTheme,
     dark: bool,
-    size: (u32, u32),
 }
 
 impl ThumbnailOf {
     /// What a thumbnail of `engine`'s board would be painted from now.
-    pub fn now(engine: &DrawEngine, dark: bool, size: (u32, u32)) -> Self {
+    pub fn now(engine: &DrawEngine, dark: bool) -> Self {
         Self {
             revision: engine.scene_revision(),
             fonts: engine.fonts_epoch(),
             theme: engine.theme().clone(),
             dark,
-            size,
         }
     }
 }

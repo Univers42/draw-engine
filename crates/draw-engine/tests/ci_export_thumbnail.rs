@@ -160,3 +160,105 @@ fn an_export_while_a_scene_is_played_is_on_the_films_paper() {
     engine.set_playback("film", 0.0);
     assert_eq!(paper(&engine).to_lowercase(), "#fffce8");
 }
+
+// --- A picture made over several calls -----------------------------------------------------------
+
+/// What a picture part-way keeps is good for as long as `ThumbnailOf` is what it was, so
+/// whatever changes what is painted, or the box it is painted in, has to change it.
+#[test]
+fn a_picture_part_way_is_begun_again_by_whatever_changes_it_and_by_nothing_else() {
+    let mut frame = frame_at_origin(300.0);
+    frame.id = "frame".into();
+    let named = |id: &str, x: f64| {
+        let mut shape = box_at(x, 0.0, 50.0, 50.0);
+        shape.id = id.into();
+        shape
+    };
+    // A font's arrival is only something to a board with words on it.
+    let mut words = text_at(0.0, 400.0, 100.0, 25.0);
+    words.text = Some("Hi".into());
+    words.font_family = Some(5);
+    let mut engine = engine_with_measure(vec![named("a", 400.0), named("b", 500.0), words, frame]);
+    engine.select(vec!["a".into(), "b".into()]);
+
+    let begun = ThumbnailOf::now(&engine, false);
+    engine.pan_by(40.0, 30.0);
+    engine.zoom_at(10.0, 10.0, 0.25);
+    assert_eq!(begun, ThumbnailOf::now(&engine, false), "the camera");
+    engine.select(vec!["a".into()]);
+    engine.select(vec!["a".into(), "b".into()]);
+    assert_eq!(begun, ThumbnailOf::now(&engine, false), "the selection");
+    assert_ne!(begun, ThumbnailOf::now(&engine, true), "dark or light");
+
+    type Edit = fn(&mut DrawEngine);
+    let edits: [(&str, Edit); 11] = [
+        ("a move", |engine| engine.nudge_selection(5.0, 0.0)),
+        ("a resize", |engine| {
+            engine.set_camera(Camera::default());
+            engine.select(vec!["b".into()]);
+            let shape = engine.get_selected_elements().pop().expect("there");
+            let layout = HandleLayout::screen(8.0, 26.0, engine.camera.scale);
+            let corner = selection_handles(&shape, layout)
+                .into_iter()
+                .find(|handle| handle.kind == HandleKind::Se)
+                .expect("a corner");
+            engine.begin_pointer(corner.x, corner.y, false, false);
+            engine.move_pointer(corner.x + 20.0, corner.y + 20.0, false, false);
+            engine.end_pointer();
+            let now = engine.get_selected_elements().pop().expect("there");
+            assert!(now.width > shape.width, "setup: the corner was taken");
+        }),
+        ("a turn", |engine| engine.set_selection_angle(30.0)),
+        ("the order", |engine| {
+            engine.select(vec!["a".into()]);
+            engine.reorder_selection(ZOrderMode::Front);
+            engine.select(vec!["a".into(), "b".into()]);
+        }),
+        ("a group", DrawEngine::group_selection),
+        ("an undo", DrawEngine::undo),
+        ("a frame round them", |engine| {
+            assert!(engine.wrap_selection_in_frame().is_some());
+        }),
+        ("a peer's patch", |engine| {
+            let mut theirs = engine.get_selected_elements().pop().expect("there");
+            theirs.width = 80.0;
+            theirs.version += 10;
+            let patch = serde_json::json!({
+                "type": "osidraw", "version": 1, "elements": [theirs],
+            });
+            assert!(engine.apply_remote_patch(&patch.to_string()));
+        }),
+        ("a deletion", |engine| {
+            engine.select(vec!["a".into()]);
+            engine.delete_selection();
+        }),
+        ("a font", DrawEngine::fonts_loaded),
+        ("a theme", |engine| {
+            let mut theme = engine.theme().clone();
+            theme.background = "#123456".into();
+            engine.set_theme(theme);
+        }),
+    ];
+    for (what, edit) in edits {
+        let begun = ThumbnailOf::now(&engine, false);
+        edit(&mut engine);
+        assert_ne!(begun, ThumbnailOf::now(&engine, false), "{what}");
+    }
+}
+
+/// The step asks for the elements alone once it has its frame: the same ones, in the same
+/// order, as the scope it took the frame from, and with no tracing picture among them.
+#[test]
+fn the_elements_of_the_picture_are_the_scopes() {
+    let mut shapes = grid_of(20);
+    shapes[3].is_deleted = true;
+    shapes[7].kind = DrawElementType::Image;
+    shapes[7].underlay = Some(true);
+    let engine = engine_with_scene(shapes);
+    let ids = |elements: &[&DrawElement]| -> Vec<String> {
+        elements.iter().map(|element| element.id.clone()).collect()
+    };
+    let scope = engine.export_scope(false, &thumbnail_options(false));
+    assert_eq!(scope.elements.len(), 18, "setup: one deleted, one underlay");
+    assert_eq!(ids(&engine.exported_elements()), ids(&scope.elements));
+}
