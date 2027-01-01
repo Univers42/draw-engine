@@ -208,3 +208,139 @@ fn a_right_button_that_takes_over_a_marquee_asks_for_a_frame_to_clear_it() {
     }));
     assert!(engine.paint_view().marquee.is_none());
 }
+
+// ---------------------------------------------------------------------------
+// The frames that are due, and the ones that would paint the same picture again
+// ---------------------------------------------------------------------------
+
+/// A frame of the host's loop at `now`: whether the board was painted.
+fn painted_at(engine: &mut DrawEngine, now: f64) -> bool {
+    let due = engine.frame_due(now);
+    if due {
+        engine.take_dirty();
+    }
+    due
+}
+
+/// A camera that has moved is in motion for a while after, and the loop turns until the
+/// settled picture is painted. In between there is nothing to paint.
+#[test]
+fn a_camera_standing_still_in_the_motion_window_owes_no_frame() {
+    let moves: [fn(&mut DrawEngine); 3] = [
+        |e| e.pan_by(14.0, 9.0),
+        |e| e.wheel_zoom(400.0, 300.0, 50.0),
+        |e| e.zoom_at(400.0, 300.0, 1.1),
+    ];
+    let painted = moves.map(|step| {
+        let (mut engine, _) = board();
+        painted_at(&mut engine, 0.0);
+        step(&mut engine);
+        let (mut now, mut painted) = (0.0, 0);
+        while engine.needs_frame() {
+            now += 16.0;
+            painted += u32::from(painted_at(&mut engine, now));
+        }
+        assert!(now > 140.0, "the loop stopped before the settled picture");
+        assert!(!engine.in_motion());
+        painted
+    });
+    assert_eq!(painted, [2, 2, 2], "the move, and the settled picture");
+}
+
+#[test]
+fn a_camera_that_moves_at_every_frame_is_painted_at_every_frame() {
+    let (mut engine, _) = board();
+    for step in 1..30 {
+        engine.pan_by(3.0, 1.0);
+        assert!(painted_at(&mut engine, f64::from(step) * 16.0));
+    }
+}
+
+#[test]
+fn what_changes_while_the_camera_settles_is_painted_at_once() {
+    let (mut engine, id) = board();
+    engine.pan_by(14.0, 9.0);
+    painted_at(&mut engine, 16.0);
+
+    engine.select(vec![id]);
+    assert!(painted_at(&mut engine, 32.0), "a selection");
+    engine.delete_selection();
+    assert!(painted_at(&mut engine, 48.0), "a deletion");
+    engine.undo();
+    assert!(painted_at(&mut engine, 64.0), "an undo");
+    engine.set_viewport(700.0, 500.0, 1.0);
+    assert!(painted_at(&mut engine, 80.0), "a resized window");
+}
+
+/// A short stroke of this screen's laser, or of a peer's, let go at 8 ms.
+fn flick(peers: bool) -> DrawEngine {
+    let (mut engine, _) = board();
+    if peers {
+        engine.set_now(0.0);
+        engine.peer_laser("ana", "#2f9e44", 10.0, 10.0, true);
+        engine.set_now(8.0);
+        engine.peer_laser("ana", "#2f9e44", 60.0, 10.0, true);
+        engine.peer_laser("ana", "#2f9e44", 60.0, 10.0, false);
+    } else {
+        engine.set_tool(DrawTool::Laser);
+        engine.set_now(0.0);
+        engine.begin_pointer(10.0, 10.0, false, false);
+        engine.set_now(8.0);
+        engine.move_pointer(60.0, 10.0, false, false);
+        engine.end_pointer();
+    }
+    engine
+}
+
+/// The stroke is dropped whenever the clock moves, and that is not always the frame's doing:
+/// any call of the host's moves it. The frame that takes the stroke off is due either way.
+#[test]
+fn a_laser_that_dies_while_the_camera_settles_is_taken_off_at_once() {
+    let taken_off =
+        [(false, false), (false, true), (true, false), (true, true)].map(|(peers, host_call)| {
+            let mut engine = flick(peers);
+            engine.set_now(950.0);
+            engine.pan_by(14.0, 9.0);
+            assert!(painted_at(&mut engine, 960.0));
+            assert!(painted_at(&mut engine, 976.0), "it fades in every frame");
+            if host_call {
+                engine.set_now(1010.0);
+            }
+            let taken_off = painted_at(&mut engine, 1016.0);
+            assert!(engine.in_motion(), "setup: the camera is still settling");
+            assert!(!painted_at(&mut engine, 1032.0), "gone, and painted so");
+            taken_off
+        });
+    assert_eq!(
+        taken_off, [true; 4],
+        "own, own + call, peer's, peer's + call"
+    );
+}
+
+/// A camera on its way is somewhere else in every frame, to the last, where it lands.
+#[test]
+fn an_eased_camera_is_painted_at_every_step_to_the_last() {
+    let (mut engine, _) = board();
+    engine.pan_by(14.0, 9.0);
+    painted_at(&mut engine, 16.0);
+    engine.zoom_in();
+    let mut now = 16.0;
+    while engine.needs_frame() {
+        now += 16.0;
+        assert!(painted_at(&mut engine, now), "not painted at {now}");
+    }
+    assert!(now > 250.0, "setup: it took its time");
+    assert_close(engine.camera.scale, 1.2);
+}
+
+/// Every picture of a film is painted, asked for or not: the host takes each from the canvas.
+#[test]
+fn every_picture_of_a_film_is_painted() {
+    let (mut engine, _) = board();
+    engine.set_now(1000.0);
+    engine.pan_by(14.0, 9.0);
+    engine.begin_film(1920, 1080);
+    for picture in 0..5 {
+        assert!(painted_at(&mut engine, 1000.0 + f64::from(picture)));
+    }
+}

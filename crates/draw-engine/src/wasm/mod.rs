@@ -106,6 +106,12 @@ impl Default for FrameLog {
 }
 
 impl FrameLog {
+    /// A turn of the loop with nothing to paint is no frame, but the next one's interval is
+    /// counted from it: otherwise it would read as a frame the page was late for.
+    fn skipped(&mut self, started: f64) {
+        self.last_start = started;
+    }
+
     fn record(&mut self, started: f64, build_ms: f64, paint_ms: f64, painted: u64) {
         // The first frame has no predecessor, so it has no interval — recording one
         // would put the whole time since page load into the distribution.
@@ -464,7 +470,12 @@ fn paint_frame(cell: &Rc<RefCell<EngineCell>>) {
     };
     let boxes_before = crate::render::bounds::boxes_worked_out();
     let started = now_ms();
-    cell.engine.set_now(now_ms());
+    // Nothing new to show: the canvas keeps the picture it has. The loop still turns, so the
+    // settled picture comes.
+    if !cell.engine.frame_due(started) {
+        cell.frames.skipped(started);
+        return;
+    }
     let view = cell.engine.paint_view();
     let dpr = view.dpr;
     let bw = (view.width * dpr).round().max(1.0) as u32;

@@ -636,12 +636,14 @@ impl LaserTrails {
         self.past.clear();
     }
 
-    /// Drop the strokes that have finished fading.
+    /// Drop the strokes that have finished fading, and say whether there was one.
     ///
     /// Called once per frame. Without it a long session accumulates one dead stroke per
     /// flick, and every frame walks all of them to produce nothing.
-    pub fn prune(&mut self, now: f64) {
+    pub fn prune(&mut self, now: f64) -> bool {
+        let before = self.past.len();
         self.past.retain(|stroke| stroke.is_visible(now));
+        self.past.len() != before
     }
 
     /// Whether anything is still on screen, and therefore whether the next frame is worth

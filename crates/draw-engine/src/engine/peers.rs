@@ -315,14 +315,18 @@ impl DrawEngine {
     }
 
     /// Settles every peer's trails at `now`: ends a stroke whose release never came,
-    /// drops what has faded, and forgets a peer with nothing left on screen.
-    pub(crate) fn prune_peer_lasers(&mut self, now: f64) {
+    /// drops what has faded, and forgets a peer with nothing left on screen. Says whether
+    /// anything went.
+    pub(crate) fn prune_peer_lasers(&mut self, now: f64) -> bool {
+        let peers = self.peer_lasers.len();
+        let mut gone = false;
         for laser in self.peer_lasers.values_mut() {
             laser.trails.end_if_idle(now);
-            laser.trails.prune(now);
+            gone |= laser.trails.prune(now);
         }
         self.peer_lasers
             .retain(|_, laser| laser.trails.is_active(now));
+        gone || self.peer_lasers.len() != peers
     }
 
     /// Whether any peer's trail is still on screen.

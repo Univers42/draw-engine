@@ -654,8 +654,13 @@ impl DrawEngine {
         // Faded laser strokes are dropped here rather than while painting, so the paint
         // view can stay borrow-only. Without it a long presentation keeps one dead stroke
         // per flick and walks all of them every frame to draw nothing.
-        self.laser.prune(now_ms);
-        self.prune_peer_lasers(now_ms);
+        //
+        // A dropped stroke may still be on the canvas, and a host call moves the clock here
+        // between two frames: the drop asks for the frame that takes it off.
+        let own = self.laser.prune(now_ms);
+        if self.prune_peer_lasers(now_ms) || own {
+            self.request_draw();
+        }
         self.tick_camera_anim(now_ms);
     }
 
@@ -1018,12 +1023,29 @@ impl DrawEngine {
     /// Answering here rather than in each host is the point — otherwise every frontend
     /// has to learn, separately, every reason the engine might still have work to do.
     pub fn needs_frame(&self) -> bool {
-        !self.disposed
-            && (self.dirty
-                || self.in_motion()
-                || self.laser.is_active(self.now_ms)
-                || self.peer_laser_active()
-                || self.camera_anim.is_some())
+        !self.disposed && (self.owes_a_picture() || self.in_motion())
+    }
+
+    /// Whether the picture on the canvas is not, or will not stay, the one to show. Motion is
+    /// no reason here: a camera that has stopped shows the same picture until it has settled.
+    fn owes_a_picture(&self) -> bool {
+        self.dirty
+            || self.laser.is_active(self.now_ms)
+            || self.peer_laser_active()
+            || self.camera_anim.is_some()
+    }
+
+    /// Starts the frame at `now_ms`: moves the clock there, and says whether there is
+    /// anything to paint. When there is not, the host paints nothing and lets its loop turn
+    /// for as long as [`Self::needs_frame`] says, so the settled picture is reached.
+    ///
+    /// Everything that changes the picture calls `request_draw`, and so does the clock for
+    /// what ends as it moves: a stroke that has faded, a camera that has landed. Out of
+    /// motion every frame is due: the settled picture, and each one of a film (`in_motion` is
+    /// false while one is made), which the host takes off the canvas.
+    pub fn frame_due(&mut self, now_ms: f64) -> bool {
+        self.set_now(now_ms);
+        self.owes_a_picture() || !self.in_motion()
     }
 
     pub fn is_disposed(&self) -> bool {
