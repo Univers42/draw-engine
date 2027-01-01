@@ -992,6 +992,7 @@ fn with_element_transform(
         m = mul(m, about_centre);
     }
     let _ = ctx.set_transform(m[0], m[1], m[2], m[3], m[4], m[5]);
+    TRANSFORMS_SET.with(|count| count.set(count.get() + 1));
     ELEMENT_MATRIX.with(|matrix| matrix.set(m));
 
     body();
@@ -1361,15 +1362,18 @@ thread_local! {
     static PATHS_MADE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Colours turned into a value of the page's ([`color_value`]), ever.
     static COLOURS_LOOKED_UP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Matrices set to paint an element through ([`with_element_transform`]), ever.
+    static TRANSFORMS_SET: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Running totals of what was asked of the page, as [`elements_painted`] is of what was
-/// painted: strokes in no colour, paths, then colours looked up.
-pub fn asked_of_the_page() -> [u64; 3] {
+/// painted: strokes in no colour, paths, colours looked up, then elements' matrices.
+pub fn asked_of_the_page() -> [u64; 4] {
     [
         CLEAR_STROKES.with(std::cell::Cell::get),
         PATHS_MADE.with(std::cell::Cell::get),
         COLOURS_LOOKED_UP.with(std::cell::Cell::get),
+        TRANSFORMS_SET.with(std::cell::Cell::get),
     ]
 }
 
@@ -2879,7 +2883,8 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
     // shapes in order (`renderElement.ts@1118751f:496-520`). The fill is a drawable like
     // any shape's (`render/shape.rs`), cached and brushed in the same way.
     let coloured = crate::render::opts::is_coloured_loop(element);
-    if coloured {
+    let traced_or_reshaped = tracing(element).is_some() || FRESH.with(std::cell::Cell::get);
+    if coloured && traced_or_reshaped {
         with_element_transform(ctx, view, element, || replay(ctx, element));
     }
     // Still being traced as its scene is played: the stroke so far, along its length. Not
@@ -2923,6 +2928,11 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
     }
     let key = crate::render::path_data::freehand_key_of(ink, element.stroke_width, unit, detail);
     with_element_transform(ctx, view, element, || {
+        // Through the one matrix, and the ink last: a size scale is laid on top of it. The
+        // colour leaves it as it found it, far larger than the canvas too (`Deep::fill`).
+        if coloured {
+            replay(ctx, element);
+        }
         // Far larger than the canvas: its outline clipped here, as a shape's is.
         if let Some(deep) = Deep::of(ctx, element) {
             let width = element.stroke_width;

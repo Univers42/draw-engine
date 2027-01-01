@@ -25,6 +25,7 @@ fn a_size_is_the_most_of_any_frame_and_a_count_is_the_sum_of_them() {
         colours_looked_up: 5,
         boxes: 100,
         shapes: 4,
+        transforms: 6,
     });
     ruler.add(FrameWork {
         cpu_ms: 8.0,
@@ -35,6 +36,7 @@ fn a_size_is_the_most_of_any_frame_and_a_count_is_the_sum_of_them() {
         colours_looked_up: 3,
         boxes: 100,
         shapes: 4,
+        transforms: 6,
     });
     assert_eq!(
         ruler,
@@ -47,6 +49,7 @@ fn a_size_is_the_most_of_any_frame_and_a_count_is_the_sum_of_them() {
             colours_looked_up: 8,
             boxes: 200,
             shapes: 8,
+            transforms: 12,
         }
     );
 }

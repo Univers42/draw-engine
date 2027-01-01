@@ -531,6 +531,7 @@ fn paint_frame(cell: &Rc<RefCell<EngineCell>>) {
         colours_looked_up: asked[2] - asked_before[2],
         boxes: crate::render::bounds::boxes_worked_out() - boxes_before,
         shapes: crate::render::cache::shapes_fingerprinted() - shapes_before,
+        transforms: asked[3] - asked_before[3],
     });
 }
 

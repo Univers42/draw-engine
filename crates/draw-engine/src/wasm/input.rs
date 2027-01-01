@@ -84,6 +84,7 @@ struct DebugRendering {
     colours_looked_up: u64,
     boxes_worked_out: u64,
     shapes_fingerprinted: u64,
+    transforms_set: u64,
     /// How many times a picture's faint box was painted in place of the picture, by a
     /// frame or by an export, since the page loaded. A played scene and a picture of the
     /// board never should: read it either side of one (`wasm/pictures.rs`).
@@ -785,6 +786,7 @@ impl WasmEngine {
                 colours_looked_up: cell.frames.ruler.colours_looked_up,
                 boxes_worked_out: cell.frames.ruler.boxes,
                 shapes_fingerprinted: cell.frames.ruler.shapes,
+                transforms_set: cell.frames.ruler.transforms,
                 picture_placeholders: crate::wasm::pictures::placeholders_painted(),
                 canvas_width: cell.surface.as_ref().map_or(0, |s| s.canvas.width()),
                 canvas_height: cell.surface.as_ref().map_or(0, |s| s.canvas.height()),
