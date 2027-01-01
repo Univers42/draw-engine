@@ -54,7 +54,9 @@ pub fn paths_walked() -> u64 {
 }
 
 /// The boxes of one element, kept from one question to the next: [`local_box`] and
-/// [`crate::render::bounds::render_bounds`], which read nothing but the element itself.
+/// [`crate::render::bounds::render_bounds`], which read nothing but the element itself. And
+/// the fingerprint of its shape, which reads nothing else either
+/// ([`crate::render::cache::shape_fingerprint`]).
 ///
 /// **Only an element the scene holds keeps any**, and only the scene says so: it empties
 /// them wherever it changes an element, and it is the one place that does
@@ -66,6 +68,7 @@ pub struct KeptBoxes {
     on: Cell<bool>,
     local: Cell<Option<Rect>>,
     paints: Cell<Option<WorldBounds>>,
+    shape: Cell<Option<u64>>,
 }
 
 impl KeptBoxes {
@@ -84,6 +87,7 @@ impl KeptBoxes {
         self.on.set(false);
         self.local.set(None);
         self.paints.set(None);
+        self.shape.set(None);
     }
 
     pub(crate) fn local(&self, work: impl FnOnce() -> Rect) -> Rect {
@@ -92,6 +96,10 @@ impl KeptBoxes {
 
     pub(crate) fn paints(&self, work: impl FnOnce() -> WorldBounds) -> WorldBounds {
         self.kept(&self.paints, work)
+    }
+
+    pub(crate) fn shape(&self, work: impl FnOnce() -> u64) -> u64 {
+        self.kept(&self.shape, work)
     }
 
     fn kept<T: Copy>(&self, cell: &Cell<Option<T>>, work: impl FnOnce() -> T) -> T {

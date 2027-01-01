@@ -848,7 +848,7 @@ pub struct DrawElement {
     pub version_nonce: u32,
     pub updated: f64,
     pub is_deleted: bool,
-    /// What the scene keeps of this element's extent: no part of it, never written, and
+    /// What the scene keeps of this element's extent and shape: no part of it, never written, and
     /// empty in a copy ([`KeptBoxes`]).
     #[serde(skip)]
     #[doc(hidden)]

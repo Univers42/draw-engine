@@ -47,8 +47,8 @@ fn next_revision() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// An element as the scene holds it. From here on its boxes are kept, which is safe because
-/// nothing edits it but [`change`].
+/// An element as the scene holds it. From here on its boxes and its shape are kept,
+/// which is safe because nothing edits it but [`change`].
 fn held(element: DrawElement) -> Rc<DrawElement> {
     element.boxes.start();
     Rc::new(element)
@@ -56,10 +56,11 @@ fn held(element: DrawElement) -> Rc<DrawElement> {
 
 /// Changes an element behind its `Rc`, copying it first when somebody else holds it too.
 ///
-/// **The one `Rc::make_mut` of an element there is**: it lets go of the boxes kept of it
+/// **The one `Rc::make_mut` of an element there is**: it lets go of what is kept of it
 /// ([`crate::scene::geometry::KeptBoxes`]). One anywhere else would leave the element with
-/// the box it had — hidden while it is in view, or missed by the pointer. None is kept
-/// while `f` runs, which may measure what it is half way through changing.
+/// the box it had — hidden while it is in view, or missed by the pointer — or painted in the
+/// shape it had. None is kept while `f` runs, which may measure what it is half way through
+/// changing.
 pub(crate) fn change(element: &mut Rc<DrawElement>, f: impl FnOnce(&mut DrawElement)) {
     let element = Rc::make_mut(element);
     element.boxes.stop();

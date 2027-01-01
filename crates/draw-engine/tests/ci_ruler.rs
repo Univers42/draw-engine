@@ -8,7 +8,9 @@
 mod common;
 use common::*;
 use draw_engine::render::bounds::{boxes_worked_out, render_bounds};
+use draw_engine::render::cache::{shape_fingerprint, shapes_fingerprinted};
 use draw_engine::render::ruler::{FrameWork, Ruler};
+use draw_engine::scene::element::{FillStyle, StrokeStyle};
 use draw_engine::*;
 
 #[test]
@@ -22,6 +24,7 @@ fn a_size_is_the_most_of_any_frame_and_a_count_is_the_sum_of_them() {
         paths_made: 7,
         colours_looked_up: 5,
         boxes: 100,
+        shapes: 4,
     });
     ruler.add(FrameWork {
         cpu_ms: 8.0,
@@ -31,6 +34,7 @@ fn a_size_is_the_most_of_any_frame_and_a_count_is_the_sum_of_them() {
         paths_made: 2,
         colours_looked_up: 3,
         boxes: 100,
+        shapes: 4,
     });
     assert_eq!(
         ruler,
@@ -42,6 +46,7 @@ fn a_size_is_the_most_of_any_frame_and_a_count_is_the_sum_of_them() {
             paths_made: 9,
             colours_looked_up: 8,
             boxes: 200,
+            shapes: 8,
         }
     );
 }
@@ -165,4 +170,115 @@ fn an_element_being_edited_keeps_no_box() {
         });
     }
     assert_eq!(*widths.borrow(), [10.0, 50.0, 50.0, 90.0]);
+}
+
+/// How many fingerprints a repaint of everything in view works out: the painter, which is not
+/// in a native build, asks for the one of each thing it paints.
+fn shapes_of_a_repaint(engine: &DrawEngine) -> u64 {
+    let before = shapes_fingerprinted();
+    for element in engine.paint_view().elements {
+        shape_fingerprint(element);
+    }
+    shapes_fingerprinted() - before
+}
+
+#[test]
+fn a_second_repaint_of_an_unchanged_board_works_out_no_shape() {
+    let mut engine = engine_with_scene(ten_shapes());
+    let first = shapes_of_a_repaint(&engine);
+    let again = shapes_of_a_repaint(&engine);
+    engine.pan_by(-40.0, 15.0);
+    engine.set_viewport(1000.0, 500.0, 2.0);
+    let moved = shapes_of_a_repaint(&engine);
+    assert_eq!([first, again, moved], [9, 0, 0]);
+}
+
+/// With somebody else in the room: what they are doing is a copy of theirs, worked out at each
+/// repaint, and what they have done is worked out once.
+#[test]
+fn a_drag_works_out_the_shape_of_what_changes_and_no_other() {
+    let shapes: Vec<_> = ten_shapes().into_iter().map(filled).collect();
+    let [dragged, previewed, patched] = [2, 4, 6].map(|at| shapes[at].clone());
+    let mut engine = engine_with_scene(shapes);
+    engine.set_tool(DrawTool::Select);
+    engine.select(vec![dragged.id.clone()]);
+    shapes_of_a_repaint(&engine);
+    engine.begin_pointer(95.0, 115.0, false, false);
+    let mut step = 0.0;
+    let mut drag = |engine: &mut DrawEngine| {
+        step += 1.0;
+        engine.move_pointer(95.0 + step * 20.0, 115.0 + step * 50.0, false, true);
+        shapes_of_a_repaint(engine)
+    };
+    assert_eq!([drag(&mut engine), drag(&mut engine)], [1, 1]);
+
+    let mut theirs = previewed.clone();
+    theirs.width = 70.0;
+    let shown = shape_fingerprint(&theirs);
+    let peer = |preview| Peer {
+        id: "ana".into(),
+        name: "Ana".into(),
+        color: "#e03131".into(),
+        holds: vec![previewed.id.clone()],
+        preview,
+    };
+    engine.set_peers(vec![peer(vec![theirs])]);
+    assert_eq!([drag(&mut engine), drag(&mut engine)], [2, 2]);
+    let of = |engine: &DrawEngine, id: &str| {
+        let view = engine.paint_view();
+        let element = view.elements.iter().find(|element| element.id == id);
+        shape_fingerprint(element.expect("in view"))
+    };
+    assert_eq!(of(&engine, &previewed.id), shown);
+    engine.set_peers(vec![peer(Vec::new())]);
+    assert_eq!(drag(&mut engine), 1);
+    assert_eq!(of(&engine, &previewed.id), shape_fingerprint(&previewed));
+
+    let mut theirs = patched.clone();
+    theirs.height = 80.0;
+    theirs.version += 10;
+    let patch = serde_json::json!({ "type": "osidraw", "version": 1, "elements": [theirs] });
+    assert!(engine.apply_remote_patch(&patch.to_string()));
+    assert_eq!([drag(&mut engine), drag(&mut engine)], [2, 1]);
+    assert_eq!(of(&engine, &patched.id), shape_fingerprint(&theirs));
+    engine.end_pointer();
+    assert_eq!(shapes_of_a_repaint(&engine), 1, "let go: the last of it");
+    assert_eq!(shapes_of_a_repaint(&engine), 0);
+}
+
+/// Every field a shape is made from, edited where the element stands.
+#[test]
+fn an_element_edited_in_place_has_another_shape() {
+    let mut line = connector(0.0, 0.0, 10.0, 10.0, DrawElementType::Arrow);
+    line.points = Some(vec![[0.0, 0.0], [10.0, 30.0], [40.0, 5.0]]);
+    let id = line.id.clone();
+    let mut scene = Scene::new([line]);
+    let edits: [fn(&mut DrawElement); 16] = [
+        |element| element.points.as_mut().expect("points")[1][0] += 300.0,
+        |element| element.points.as_mut().expect("points").push([7.0, 7.0]),
+        |element| element.seed = element.seed.wrapping_add(1),
+        |element| element.width += 9.0,
+        |element| element.height += 9.0,
+        |element| element.stroke_width += 9.0,
+        |element| element.roughness += 1.0,
+        |element| element.stroke_style = StrokeStyle::Dashed,
+        |element| element.fill_style = FillStyle::Zigzag,
+        |element| element.background_color = "#ffec99".into(),
+        |element| element.roundness = Some(4.0),
+        |element| element.roundness = None,
+        |element| element.corner_radius = Some(4.0),
+        |element| element.elbowed = Some(true),
+        |element| element.size_scale = Some(3.0),
+        |element| element.kind = DrawElementType::Line,
+    ];
+    let of = |scene: &Scene| shape_fingerprint(scene.get(&id).expect("the line"));
+    let mut last = of(&scene);
+    for (at, edit) in edits.into_iter().enumerate() {
+        scene.update(&id, edit);
+        let kept = of(&scene);
+        assert_ne!(kept, last, "edit {at} makes another shape");
+        let copy = scene.get(&id).expect("the line").clone();
+        assert_eq!(kept, shape_fingerprint(&copy), "edit {at}");
+        last = kept;
+    }
 }
