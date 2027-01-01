@@ -1092,8 +1092,11 @@ impl DrawEngine {
     /// drawing, and pressing where a stroke lies would let go of it.
     pub(crate) fn pressed_at(&self, sx: f64, sy: f64) -> Option<&DrawElement> {
         let tolerance = self.collision_tolerance();
-        if let Some(held) = self.element_at(sx, sy, tolerance, |el| self.is_adjusting(&el.id)) {
-            return Some(held);
+        // Only when there is one: a look for what is not there goes through the whole board.
+        if self.underlay_in_hand().is_some() {
+            if let Some(held) = self.element_at(sx, sy, tolerance, |el| self.is_adjusting(&el.id)) {
+                return Some(held);
+            }
         }
         let top = self.element_at(sx, sy, tolerance, |_| true)?;
         if !self.untouchable(top) {

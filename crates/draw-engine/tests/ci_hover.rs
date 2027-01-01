@@ -7,6 +7,7 @@
 
 mod common;
 use common::*;
+use draw_engine::scene::store::scene_walks;
 use draw_engine::*;
 
 fn engine_with(elements: Vec<DrawElement>) -> DrawEngine {
@@ -264,4 +265,18 @@ fn a_hollow_shape_offers_a_move_on_its_outline_until_it_is_selected() {
 
     engine.select(vec!["r1".to_string()]);
     assert_eq!(engine.hover_cursor(550.0, 400.0), HoverCursor::Move);
+}
+
+/// Over an empty part of a board no look for what is there ends early: with no tracing
+/// picture in hand there is one to take, and not one for the picture first.
+#[test]
+fn a_hover_over_nothing_looks_through_the_board_once() {
+    let drawn = (0..20)
+        .map(|i| box_at(f64::from(i) * 50.0, 400.0, 40.0, 40.0))
+        .collect();
+    let mut engine = engine_with(drawn);
+    engine.set_tool(DrawTool::Select);
+    let before = scene_walks();
+    assert_eq!(engine.hover_cursor(600.0, 50.0), HoverCursor::Default);
+    assert_eq!(scene_walks() - before, 1);
 }
