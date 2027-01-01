@@ -15,21 +15,40 @@ const through = (a, b) => [
   a[1] * b[4] + a[3] * b[5] + a[5],
 ];
 
+/** Where `[x, y, width, height]` is on the canvas through the upright matrix `m`. */
+const placed = (m, [x, y, w, h]) => [m[0] * x + m[4], m[3] * y + m[5], m[0] * w, m[3] * h];
+const holds = ([x, y, w, h], [px, py]) => px >= x && px < x + w && py >= y && py < y + h;
+/** What a mark is cut to: a list of boxes it is in one of, for each time it was cut. */
+const CUT = Symbol("cut");
+/** What two boxes share. */
+const shared = ([ax, ay, aw, ah], [bx, by, bw, bh]) => {
+  const [x, y] = [Math.max(ax, bx), Math.max(ay, by)];
+  return [x, y, Math.min(ax + aw, bx + bw) - x, Math.min(ay + ah, by + bh) - y];
+};
+
 class Path2D {
   ops = [];
   constructor(from) {
     if (from) this.ops.push(from instanceof Path2D ? from.ops.join() : from);
   }
 }
-/** What is drawn on one canvas, oldest first: what was there when it was cleared is gone. */
+/**
+ * What is drawn on one canvas, oldest first: what was there when it was cleared is gone, and a
+ * clearing of a part of it is a mark of no colour.
+ */
 class CanvasRenderingContext2D {
   marks = [];
   path = [];
+  boxes = [];
   stack = [];
-  state = { matrix: [1, 0, 0, 1, 0, 0], fillStyle: "", strokeStyle: "", globalAlpha: 1 };
+  state = { matrix: [1, 0, 0, 1, 0, 0], fillStyle: "", strokeStyle: "", globalAlpha: 1, cut: [] };
+  constructor(canvas) {
+    this.canvas = canvas;
+  }
   mark(colour, path) {
     const drawn = path instanceof Path2D ? path.ops : this.path;
-    this.marks.push({ colour, matrix: this.state.matrix, drawn: drawn.join() });
+    const { matrix, cut } = this.state;
+    this.marks.push({ colour, matrix, drawn: drawn.join(), [CUT]: cut });
   }
   fill(path) {
     this.mark(this.state.fillStyle, path);
@@ -39,15 +58,53 @@ class CanvasRenderingContext2D {
   }
   beginPath() {
     this.path = [];
+    this.boxes = [];
+  }
+  rect(...box) {
+    this.path.push("rect" + box);
+    this.boxes.push(placed(this.state.matrix, box));
+  }
+  clip() {
+    this.state.cut = [...this.state.cut, this.boxes];
   }
   fillText(text, ...at) {
-    this.marks.push({ colour: this.state.fillStyle, matrix: this.state.matrix, drawn: [text, at] });
+    const { matrix, cut, fillStyle: colour } = this.state;
+    this.marks.push({ colour, matrix, drawn: [text, at], [CUT]: cut });
   }
-  clearRect() {
-    this.marks = [];
+  /** Whether a box drawn now is the whole canvas, and hides or clears all there is on it. */
+  isWhole(box) {
+    const { width, height } = this.canvas;
+    const corners = [[0, 0], [width - 1, height - 1]];
+    return this.state.cut.length === 0 && corners.every((at) => holds(box, at));
   }
-  drawImage(canvas) {
-    this.marks.push(...canvas.context.marks);
+  clearRect(...box) {
+    const cleared = placed(this.state.matrix, box);
+    if (this.isWhole(cleared)) this.marks = [];
+    else this.marks.push({ colour: null, [CUT]: [...this.state.cut, [cleared]] });
+  }
+  fillRect(...box) {
+    if (this.isWhole(placed(this.state.matrix, box))) this.marks = [];
+  }
+  drawImage({ context, width, height }, x = 0, y = 0) {
+    const at = through(this.state.matrix, [1, 0, 0, 1, x, y]);
+    const edge = placed(at, [0, 0, width, height]);
+    for (const mark of context.marks) {
+      // The edge of the canvas first, in one box with that of any it was drawn from before.
+      const cuts = mark[CUT].map((boxes) => boxes.map((box) => placed(at, box)));
+      const box = cuts.filter((boxes) => boxes.length === 1).flat().reduce(shared, edge);
+      if (box[2] <= 0 || box[3] <= 0) continue;
+      const cut = [[box], ...cuts.filter((boxes) => boxes.length !== 1), ...this.state.cut];
+      const matrix = mark.matrix && through(at, mark.matrix);
+      this.marks.push({ ...mark, matrix, [CUT]: cut });
+    }
+  }
+  /** The colours put down at a point and not cleared since, of those drawn across it or not. */
+  coloursAt(x, y) {
+    const there = this.marks.filter((mark) =>
+      mark[CUT].every((boxes) => boxes.some((box) => holds(box, [x, y]))),
+    );
+    const cleared = there.findLastIndex((mark) => mark.colour === null);
+    return new Set(there.slice(cleared + 1).map((mark) => mark.colour));
   }
   save() {
     this.stack.push({ ...this.state });
@@ -74,7 +131,7 @@ class CanvasRenderingContext2D {
     return { width: text.length * 7 };
   }
 }
-const steps = ["moveTo", "lineTo", "bezierCurveTo", "quadraticCurveTo", "closePath", "rect"];
+const steps = ["moveTo", "lineTo", "bezierCurveTo", "quadraticCurveTo", "closePath"];
 for (const step of [...steps, "arc", "ellipse", "roundRect", "arcTo"]) {
   Path2D.prototype[step] = function (...at) {
     this.ops.push(step + at);
@@ -83,8 +140,11 @@ for (const step of [...steps, "arc", "ellipse", "roundRect", "arcTo"]) {
     this.path.push(step + at);
   };
 }
+Path2D.prototype.rect = function (...box) {
+  this.ops.push("rect" + box);
+};
 // What no test here asks after.
-for (const other of ["clip", "setLineDash", "fillRect", "strokeRect", "strokeText"]) {
+for (const other of ["setLineDash", "strokeRect", "strokeText"]) {
   CanvasRenderingContext2D.prototype[other] = () => {};
 }
 for (const style of ["fillStyle", "strokeStyle", "globalAlpha"]) {
@@ -99,7 +159,7 @@ for (const style of ["fillStyle", "strokeStyle", "globalAlpha"]) {
 }
 
 class HTMLCanvasElement {
-  context = new CanvasRenderingContext2D();
+  context = new CanvasRenderingContext2D(this);
   getContext() {
     return this.context;
   }
@@ -182,6 +242,49 @@ function board(elements, dpr = 1) {
 const RED = "#e03131";
 const BLUE = "#1971c2";
 
+/** Shapes every 100 px over a long board, and one line through all of it. */
+function longBoard() {
+  const shapes = Array.from({ length: 240 }, (_, i) =>
+    element(`s${i}`, Math.floor(i / 4) * 100, RED, { y: (i % 4) * 140 + 20 }),
+  );
+  const points = [[0, 0], [6000, 0]];
+  const line = { type: "line", y: 300, width: 6000, height: 0, points, backgroundColor: "transparent" };
+  return [...shapes, element("through", 0, BLUE, line)];
+}
+
+/** Pans `times` steps of `by` pixels, a frame each; `each` is asked after every one. */
+function pan(engine, times, by, each = () => {}) {
+  for (let step = 0; step < times; step += 1) {
+    engine.panBy(by, 0);
+    turn();
+    each(step);
+  }
+}
+
+/** What of a canvas of curves is in sight: one painted while the camera moved has more beside. */
+function marksInSight({ width, context }) {
+  return context.marks.filter(({ colour, matrix, drawn }) => {
+    if (colour === null) return true;
+    const across = [...drawn.matchAll(/(-?[\d.e-]+),-?[\d.e-]+/g)].map(([, x]) => x * matrix[0]);
+    const reach = matrix[4] + 4;
+    return Math.max(...across) + reach > 0 && Math.min(...across) + reach - 8 < width;
+  });
+}
+
+/** That what is on the screen at rest is what a board painted whole there has. */
+function isPaintedWhole({ engine, canvas }, name) {
+  settle();
+  const shown = marksInSight(canvas);
+  // Another size and back: no kept picture outlives it.
+  const [width, height] = [canvas.width, canvas.height];
+  engine.setViewport(400, 300, 1);
+  settle();
+  const dpr = width / 800;
+  engine.setViewport(800, height / dpr, dpr);
+  settle();
+  assert.deepEqual(shown, marksInSight(canvas), name);
+}
+
 test("the first frame of a camera move is one in motion, however long the board was at rest", () => {
   const moves = {
     panBy: [-40, 0],
@@ -198,6 +301,80 @@ test("the first frame of a camera move is one in motion, however long the board 
     settle();
     assert.equal(canvas.width, 1600, `${move} has settled`);
     assert.equal(work().wholeRepaints - wholeRepaints, 2, `${move}: as it starts and as it ends`);
+  }
+});
+
+test("a long pan paints the board whole no more than twice, and what comes in as it comes", () => {
+  for (const dpr of [1, 2]) {
+    for (const by of [-40, 40]) {
+      const at = board(longBoard(), dpr);
+      if (by > 0) at.engine.panBy(-4400, 0);
+      settle();
+      const before = at.work().wholeRepaints;
+      let last = before;
+      let most = 0;
+      pan(at.engine, 100, by, (step) => {
+        const { wholeRepaints, elementsPainted } = at.work();
+        if (wholeRepaints === last) most = Math.max(most, elementsPainted);
+        last = wholeRepaints;
+        // Nothing of the line is missing, wherever a picture was joined to the next: a gap
+        // would stay in sight for twenty steps.
+        if (step % 10 !== 9) return;
+        const bare = [];
+        for (let x = 0; x < at.canvas.width; x += 1) {
+          if (!at.canvas.context.coloursAt(x, 300).has(BLUE)) bare.push(x);
+        }
+        assert.deepEqual(bare, [], `dpr ${dpr}, step ${step} of ${by}`);
+      });
+      assert.ok(most < 20, `${most} elements in one frame, dpr ${dpr}, by ${by}`);
+      settle();
+      const whole = at.work().wholeRepaints - before;
+      assert.ok(whole <= 2, `${whole} whole repaints, dpr ${dpr}, by ${by}`);
+      isPaintedWhole(at, `dpr ${dpr}, by ${by}`);
+    }
+  }
+});
+
+test("a carried picture is not what the board is left with, whatever comes before it is at rest", () => {
+  const theirs = element("s20", 560, BLUE, { y: 20, version: 90 });
+  const theme = { background: "#121212", grid: "#eeeeee", accent: "#6965db" };
+  const meanwhile = {
+    nothing: () => {},
+    "a stroke": (engine) => {
+      engine.setTool("freedraw");
+      engine.beginPointer(300, 90, false, false);
+      turn();
+      engine.movePointer(340, 110, false, false);
+      turn();
+      engine.endPointer();
+    },
+    "a patch": (engine) => {
+      const patch = { type: "osidraw", version: 1, elements: [theirs] };
+      assert.ok(engine.applyRemotePatch(JSON.stringify(patch)));
+    },
+    "a preview": (engine) => {
+      const peer = { id: "p", name: "p", color: "#000000", preview: [theirs] };
+      engine.setPeers(JSON.stringify([peer]));
+      turn();
+      engine.setPeers("[]");
+    },
+    "a theme": (engine) => engine.setTheme(JSON.stringify(theme)),
+    "a resize": (engine, dpr) => {
+      engine.setViewport(700, 500, dpr);
+      turn();
+      engine.setViewport(800, 600, dpr);
+    },
+  };
+  for (const [what, happens] of Object.entries(meanwhile)) {
+    for (const dpr of [1, 2]) {
+      for (const after of [0, 9]) {
+        const at = board(longBoard(), dpr);
+        pan(at.engine, 9, -40);
+        happens(at.engine, dpr);
+        pan(at.engine, after, 40);
+        isPaintedWhole(at, `${what}, then ${after} steps more, at dpr ${dpr}`);
+      }
+    }
   }
 });
 

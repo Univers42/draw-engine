@@ -22,7 +22,8 @@ use crate::camera::{Camera, WorldBounds};
 use crate::render::bounds::{intersects_viewport, render_bounds};
 use crate::render::opts::is_coloured_loop;
 use crate::render::scroll::{
-    chrome_digest, kept_key, live_span, plan_layer, KeptPart, LayerKey, LayerPlan,
+    chrome_digest, kept_key, layer_key, live_span, motion_repaint_camera, plan_carry, plan_layer,
+    plan_motion, Carry, KeptPart, LayerKey, LayerPlan, MotionBlit,
 };
 use crate::scene::{Change, DrawElement, DrawElementType, Scene};
 use crate::PaintView;
@@ -187,6 +188,78 @@ pub fn plan_live<'a>(
         above,
         paint_above,
     }
+}
+
+/// What is done to the kept picture before a frame in motion shows it.
+pub enum Kept<'a> {
+    /// Nothing: it is near enough as it is.
+    AsItIs,
+    /// It follows the pan.
+    Carried(Carry<'a>),
+    /// The board is painted whole, for this camera, further out than the frame's.
+    Ahead(Camera),
+}
+
+/// How a frame is made while the camera moves and nothing is live: what becomes of the kept
+/// picture, and where it is then shown. What it does not cover is painted over it.
+pub struct MovingPlan<'a> {
+    pub kept: Kept<'a>,
+    pub blit: MotionBlit,
+}
+
+/// Plans a frame of `view` from the picture kept of the same board, or `None` when that has to
+/// be painted where the camera is, as at rest. Records the picture as it is once the plan is
+/// carried out, as [`plan_live`] does.
+///
+/// A carried picture is for the motion alone. Its parts are joined on whole pixels, which is
+/// not to the last level what painting it whole gives, so it is recorded with no base: nothing
+/// is painted on top of it, and [`plan_still`] does not take it for the board.
+pub fn plan_moving<'a>(
+    painted: &mut Option<(LayerKey, Camera)>,
+    base: &mut Option<(PictureBase, u64)>,
+    view: &PaintView<'a>,
+) -> Option<MovingPlan<'a>> {
+    let (old_key, from) = (*painted)?;
+    let key = layer_key(view);
+    let scale = old_key.scale;
+    if !view.in_motion || old_key != (LayerKey { scale, ..key }) {
+        return None;
+    }
+    let shown = |from: Camera| {
+        let device = |side: f64| (side * view.dpr).round().max(1.0);
+        let (width, height) = (device(view.width), device(view.height));
+        plan_motion(from, view.camera, view.dpr, width, height)
+    };
+    if let Some(blit) = shown(from) {
+        let kept = Kept::AsItIs;
+        return Some(MovingPlan { kept, blit });
+    }
+    if let Some(carry) = plan_carry((old_key, from), view) {
+        let blit = shown(carry.camera)?;
+        *painted = Some((key, carry.camera));
+        *base = None;
+        let kept = Kept::Carried(carry);
+        return Some(MovingPlan { kept, blit });
+    }
+    // Zooming out, the repaint is drawn further out than the camera, so the steps after this
+    // one are served by it too.
+    let ahead = motion_repaint_camera(from, view.camera, view.width, view.height)?;
+    let blit = shown(ahead)?;
+    let scale = ahead.scale;
+    *painted = Some((LayerKey { scale, ..key }, ahead));
+    *base = Some((PictureBase::whole(view), chrome_digest(view)));
+    let kept = Kept::Ahead(ahead);
+    Some(MovingPlan { kept, blit })
+}
+
+/// What to do with the kept picture when `view` is to be shown exactly. One without a base is
+/// not the board to the pixel, whatever its key says ([`plan_moving`]).
+pub fn plan_still(
+    painted: Option<(LayerKey, Camera)>,
+    base: Option<&(PictureBase, u64)>,
+    view: &PaintView,
+) -> LayerPlan {
+    plan_layer(painted.and(base).and(painted), layer_key(view), view.camera)
 }
 
 /// What the kept picture holds as the layer below a gesture whose elements are `live`, when

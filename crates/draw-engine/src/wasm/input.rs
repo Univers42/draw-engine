@@ -48,7 +48,8 @@ struct DebugRendering {
     /// between. Frames only — what an export paints onto its own canvas is not in it.
     elements_painted_total: u64,
     /// How many board-sized offscreen canvases the painter holds: one at rest, two while
-    /// a gesture or a show has something over what is live. Shared by every engine on
+    /// a gesture or a show has something over what is live or a pan has carried the
+    /// picture. Shared by every engine on
     /// the page, as the counters below are.
     kept_layers: usize,
     /// How each frame was served. **Read these first.** They are the outermost of three

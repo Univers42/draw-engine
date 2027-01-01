@@ -24,7 +24,7 @@ use crate::render::reveal::{
     picture_uncovered, picture_uncovered_by_pen, placed, pop_scale, scratch_marks, scribble,
     sketch_so_far, travels, uncovers, wipe_clip, Placed, Uncovered,
 };
-use crate::render::scroll::{chrome_digest, layer_key, LayerKey};
+use crate::render::scroll::{chrome_digest, device_bounds, intersects_any, layer_key};
 use crate::scene::element::StrokeStyle;
 use crate::scene::motion::{element_matrix, mul};
 use crate::scene::playback::{EnterKind, Reveal};
@@ -1294,10 +1294,9 @@ fn set_ink_stroke(ctx: &CanvasRenderingContext2d, color: &str) {
 
 /// The offscreen layer the static scene is kept in.
 ///
-/// One canvas, because the strip path that needed a second one to scroll through is not
-/// taken — see the note on `LayerPlan::Scroll` in `paint`. When it is, this gains a back
-/// buffer: a scroll copies the layer onto itself offset, and a self-blit with overlap is
-/// a copy whose result depends on the order pixels happen to be read in.
+/// A pan carries it through the second canvas, `above`, and the two change places
+/// ([`carry_picture`]): copied onto itself offset, what came of it would depend on the order
+/// pixels happen to be read in.
 struct Layers {
     front: web_sys::HtmlCanvasElement,
     front_ctx: CanvasRenderingContext2d,
@@ -1326,12 +1325,14 @@ struct Layers {
     /// While a gesture runs or a show is on: what sits above the live elements, cached
     /// like `front`, which then holds what sits below them. Made the first time it is
     /// needed, and let go when nothing is live any more: it is a second canvas the size
-    /// of the first, and a board at rest has no use for it.
+    /// of the first, and a board at rest has no use for it. With `above_painted` empty
+    /// nothing is kept in it, and a moving camera has the use of it.
     above: Option<(web_sys::HtmlCanvasElement, CanvasRenderingContext2d)>,
     above_painted: Option<(crate::render::scroll::LayerKey, crate::camera::Camera)>,
     /// What `front` holds in terms of the scene, for bringing it up to date by painting
     /// on top of it — with the chrome digest it was painted under. `None` when it holds
-    /// something that cannot be: what is below a live element with more above it.
+    /// something that cannot be: what is below a live element with more above it, or a
+    /// picture carried along with a pan, which is not the board to the pixel.
     base: Option<(crate::render::append::PictureBase, u64)>,
 }
 
@@ -1423,9 +1424,9 @@ pub fn path_cache_stats() -> (u64, u64) {
 
 /// How many offscreen canvases the painter is holding, each the size of the board: none
 /// before the first frame, one at rest, two while a gesture or a show has something
-/// over what is live.
+/// over what is live or a pan has carried the picture.
 ///
-/// The second is let go when nothing is live any more, and nothing else would say
+/// The second is let go when nothing is live any more and the camera is still, and nothing else would say
 /// whether it was: a canvas kept for no reason paints the same picture as one let go.
 pub fn kept_layers() -> usize {
     LAYERS.with(|cell| {
@@ -1543,23 +1544,6 @@ pub(crate) fn make_layer(
     Some((canvas, ctx))
 }
 
-/// The box an element can paint into, in device pixels: where the show has it at this
-/// moment, when one moves it (`render/bounds.rs` › `shown_bounds`).
-fn device_bounds(view: &PaintView, element: &DrawElement) -> crate::scene::geometry::Rect {
-    let world = match view.motion.get(element.id.as_str()) {
-        Some(moved) if !moved.is_still() => crate::render::bounds::shown_bounds(element, moved),
-        _ => crate::render::bounds::render_bounds(element),
-    };
-    let top_left = crate::world_to_screen(view.camera, world.min_x, world.min_y);
-    let bottom_right = crate::world_to_screen(view.camera, world.max_x, world.max_y);
-    crate::scene::geometry::Rect {
-        x: top_left.x * view.dpr,
-        y: top_left.y * view.dpr,
-        width: (bottom_right.x - top_left.x) * view.dpr,
-        height: (bottom_right.y - top_left.y) * view.dpr,
-    }
-}
-
 /// Paints a frame while a gesture runs or a show is on: cached pictures of everything
 /// that stands still, and only what changes drawn fresh.
 ///
@@ -1642,6 +1626,37 @@ fn paint_live(
     // the canvas".
     layers.over = None;
     drew_below && drew_above
+}
+
+/// Moves the kept picture to where `carry` has it, in the second canvas, and takes that one for
+/// the kept picture: the strips that came into view with all that spills out of them, then the
+/// old picture over the spill. `None` when the browser refused the canvas.
+fn carry_picture(
+    layers: &mut Layers,
+    view: &PaintView,
+    carry: &crate::render::scroll::Carry,
+) -> Option<()> {
+    let (w, h) = layers.device;
+    let (canvas, ctx) = match layers.above.take() {
+        Some(spare) => spare,
+        None => make_layer(w, h)?,
+    };
+    let there = PaintView {
+        camera: carry.camera,
+        ..view.clone()
+    };
+    paint_layer(&ctx, &there, &carry.elements, true);
+    let _ = ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+    ctx.set_global_alpha(1.0);
+    ctx.clear_rect(carry.dx, carry.dy, f64::from(w), f64::from(h));
+    let _ = ctx.draw_image_with_html_canvas_element(&layers.front, carry.dx, carry.dy);
+    let front = std::mem::replace(&mut layers.front, canvas);
+    let front_ctx = std::mem::replace(&mut layers.front_ctx, ctx);
+    layers.above = Some((front, front_ctx));
+    // A whole repaint lets go of the decoded pictures out of sight, and a pan carried all the
+    // way across a board of them has none.
+    evict_images(&view.elements);
+    Some(())
 }
 
 /// Draws a cached layer from scratch: the paper and the grid when it is the bottom one,
@@ -1968,9 +1983,7 @@ fn paint_board(
         Some(rects) => view
             .elements
             .iter()
-            .filter(|element| {
-                crate::render::scroll::intersects_any(device_bounds(view, element), rects)
-            })
+            .filter(|element| intersects_any(device_bounds(view, element), rects))
             .copied()
             .collect(),
         // Moving, the frame holds what is around the screen too (`motion_cull`). On
@@ -2000,7 +2013,8 @@ fn paint_board(
 
 impl Painter for CanvasPainter<'_> {
     fn paint(&mut self, view: &PaintView) {
-        use crate::render::scroll::{is_on_the_screen, over_the_picture, plan_layer, LayerPlan};
+        use crate::render::append::{plan_moving, plan_still, Kept};
+        use crate::render::scroll::{is_on_the_screen, over_the_picture, LayerPlan};
 
         follow_ink(&view.theme, true);
         PICTURE.with(|picture| picture.set(view.painted_for));
@@ -2038,98 +2052,65 @@ impl Painter for CanvasPainter<'_> {
             // outlives a frame of that, and painting two of them and the span is more
             // than painting the screen once — which is what the frames below do, as they
             // did before a show kept anything.
-            if !view.live.is_empty() && !(view.showing && view.in_motion) {
+            let live = !view.live.is_empty() && !(view.showing && view.in_motion);
+            // A second canvas the size of the board is not held for a board at rest. While
+            // the camera moves it is, with nothing kept in it, for the picture to be carried
+            // through.
+            if !view.in_motion && (!live || layers.above_painted.is_none()) {
+                layers.above = None;
+            }
+            if live {
                 return Some(paint_live(ctx, layers, view, device));
             }
-            // Nothing above what is live to keep: a second canvas the size of the board
-            // is not held for a board at rest.
-            layers.above = None;
             layers.above_painted = None;
 
             // While the camera is moving, the last picture moved or scaled to where the
-            // camera is now, instead of the whole board painted again — see
-            // `plan_motion`. Only for the same picture: anything else about the frame
-            // changing means painting it.
-            if view.in_motion {
-                if let Some((painted_key, painted_camera)) = layers.painted {
-                    let same_picture = painted_key.content == key.content
-                        && painted_key.chrome == key.chrome
-                        && painted_key.dpr == key.dpr
-                        && painted_key.width == key.width
-                        && painted_key.height == key.height;
-                    let motion = |from: crate::camera::Camera| {
-                        crate::render::scroll::plan_motion(
-                            from,
-                            view.camera,
-                            dpr,
-                            f64::from(device.0),
-                            f64::from(device.1),
-                        )
-                    };
-                    let mut blit = same_picture.then(|| motion(painted_camera)).flatten();
-                    // Zooming out, the repaint is drawn further out than the camera, so
-                    // the steps after this one are served by it too.
-                    let mut repainted = false;
-                    if same_picture && blit.is_none() {
-                        let ahead = crate::render::scroll::motion_repaint_camera(
-                            painted_camera,
-                            view.camera,
-                            view.width,
-                            view.height,
-                        );
-                        if let Some(ahead) = ahead {
-                            let ahead_view = PaintView {
-                                camera: ahead,
-                                ..view.clone()
-                            };
-                            count_plan(1, 0, 0);
-                            paint_board(&layers.front_ctx, &ahead_view, None, Sheet::Painted);
-                            layers.base = Some((
-                                crate::render::append::PictureBase::whole(&ahead_view),
-                                chrome_digest(view),
-                            ));
-                            layers.painted = Some((
-                                LayerKey {
-                                    scale: ahead.scale,
-                                    ..key
-                                },
-                                ahead,
-                            ));
-                            blit = motion(ahead);
-                            repainted = true;
+            // camera is now, instead of the whole board painted again — see `plan_moving`.
+            if let Some(moving) = plan_moving(&mut layers.painted, &mut layers.base, view) {
+                let repainted = matches!(moving.kept, Kept::Ahead(_));
+                count_plan(u32::from(repainted), u32::from(!repainted), 0);
+                match moving.kept {
+                    Kept::AsItIs => {}
+                    Kept::Carried(carry) => {
+                        if carry_picture(layers, view, &carry).is_none() {
+                            // The picture is still where it was, and recorded elsewhere.
+                            layers.painted = None;
+                            return None;
                         }
                     }
-                    if let Some(blit) = blit {
-                        if !repainted {
-                            count_plan(0, 1, 0);
-                        }
-                        STATE.with(|s| s.borrow_mut().reset());
-                        FONT.with(|f| *f.borrow_mut() = None);
-                        ctx.set_global_alpha(1.0);
-                        let _ = ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
-                        let (w, h) = (f64::from(device.0), f64::from(device.1));
-                        // The paper first: a scaled picture's edge is a fraction of a
-                        // pixel, and what shows through it must be the paper.
-                        set_fill(ctx, &view.theme.background);
-                        ctx.fill_rect(0.0, 0.0, w, h);
-                        let _ =
-                            ctx.set_transform(blit.scale, 0.0, 0.0, blit.scale, blit.dx, blit.dy);
-                        let _ = ctx.draw_image_with_html_canvas_element(&layers.front, 0.0, 0.0);
-                        // Then what the picture does not reach, painted for real.
-                        let exposed = blit.exposed(w, h);
-                        if !exposed.is_empty() {
-                            paint_board(ctx, view, Some(&exposed), Sheet::Painted);
-                        }
-                        paint_frame_names(ctx, view);
-                        layers.over = None;
-                        return Some(repainted);
+                    Kept::Ahead(camera) => {
+                        let ahead = PaintView {
+                            camera,
+                            ..view.clone()
+                        };
+                        paint_board(&layers.front_ctx, &ahead, None, Sheet::Painted);
                     }
                 }
+                let blit = moving.blit;
+                STATE.with(|s| s.borrow_mut().reset());
+                FONT.with(|f| *f.borrow_mut() = None);
+                ctx.set_global_alpha(1.0);
+                let _ = ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+                let (w, h) = (f64::from(device.0), f64::from(device.1));
+                // The paper first: a scaled picture's edge is a fraction of a pixel, and
+                // what shows through it must be the paper.
+                set_fill(ctx, &view.theme.background);
+                ctx.fill_rect(0.0, 0.0, w, h);
+                let _ = ctx.set_transform(blit.scale, 0.0, 0.0, blit.scale, blit.dx, blit.dy);
+                let _ = ctx.draw_image_with_html_canvas_element(&layers.front, 0.0, 0.0);
+                // Then what the picture does not reach, painted for real.
+                let exposed = blit.exposed(w, h);
+                if !exposed.is_empty() {
+                    paint_board(ctx, view, Some(&exposed), Sheet::Painted);
+                }
+                paint_frame_names(ctx, view);
+                layers.over = None;
+                return Some(repainted);
             }
 
             let digest = chrome_digest(view);
             let appended = paint_on_top(layers, view, key, digest);
-            let plan = plan_layer(layers.painted, key, view.camera);
+            let plan = plan_still(layers.painted, layers.base.as_ref(), view);
             let over = over_the_picture(view);
             let on_screen = is_on_the_screen(&plan, appended, layers.over, over);
 
@@ -2146,28 +2127,12 @@ impl Painter for CanvasPainter<'_> {
                     }
                     false
                 }
-                LayerPlan::Redraw => {
-                    count_plan(1, 0, 0);
-                    paint_board(&layers.front_ctx, view, None, Sheet::Painted);
-                    layers.base = Some((crate::render::append::PictureBase::whole(view), digest));
-                    true
-                }
-                // Not taken yet, deliberately. Redrawing only the strip that has come
-                // into view is the right idea and `plan_layer` works out the strips
-                // correctly, but the painting of it does not: a clipped redraw leaves a
-                // seam along the clip edge — about seventy pixels at a max channel
-                // difference of 30 — and because each scroll builds on the last, the seam
-                // travels with the picture and accumulates. `e2e/layer.spec.ts` catches
-                // it by comparing a panned frame against a freshly drawn one, exactly.
-                //
-                // It is also worth less than it looks. A strip runs the full width or
-                // height of the viewport, so on a board of large overlapping shapes it
-                // crosses nearly all of them: measured on 300 screen-sized shapes, the
-                // strip path came out at 1592ms against 1006ms for a plain redraw.
-                //
-                // So the frame is redrawn, and the saving that matters — skipping the
-                // frames where nothing changed at all — is untouched by this.
-                LayerPlan::Scroll { .. } => {
+                // A picture moved by whole pixels is painted whole as well: joined to the
+                // strips it does not reach it is near enough under a moving camera and no
+                // further (`plan_moving`). Patched through a clip and kept, it left a seam
+                // along the clip edge that travelled and accumulated: `e2e/layer.spec.ts`
+                // compares a panned frame against a freshly drawn one, exactly.
+                LayerPlan::Redraw | LayerPlan::Scroll { .. } => {
                     count_plan(1, 0, 0);
                     paint_board(&layers.front_ctx, view, None, Sheet::Painted);
                     layers.base = Some((crate::render::append::PictureBase::whole(view), digest));
