@@ -1317,11 +1317,12 @@ struct Layers {
     /// not have.
     painted: Option<(crate::render::scroll::LayerKey, crate::camera::Camera)>,
     device: (u32, u32),
-    /// Whether the frame on the target canvas has any chrome drawn over the layer.
+    /// What the target canvas has over the layer (`render/scroll.rs` › `over_the_picture`):
+    /// the frames' names as they were painted, or `None` with any chrome there.
     ///
-    /// When it has not, and nothing has changed, the canvas already shows the right
-    /// picture and the frame can be skipped entirely.
-    overlay_drawn: bool,
+    /// With the same names and no chrome, and nothing changed, the canvas already shows the
+    /// right picture and the frame can be skipped entirely.
+    over: Option<u64>,
     /// While a gesture runs or a show is on: what sits above the live elements, cached
     /// like `front`, which then holds what sits below them. Made the first time it is
     /// needed, and let go when nothing is live any more: it is a second canvas the size
@@ -1639,7 +1640,7 @@ fn paint_live(
     paint_frame_names(ctx, view);
     // The chrome is always redrawn over a live frame; nothing here is ever "already on
     // the canvas".
-    layers.overlay_drawn = true;
+    layers.over = None;
     drew_below && drew_above
 }
 
@@ -1999,7 +2000,7 @@ fn paint_board(
 
 impl Painter for CanvasPainter<'_> {
     fn paint(&mut self, view: &PaintView) {
-        use crate::render::scroll::{plan_layer, LayerPlan};
+        use crate::render::scroll::{is_on_the_screen, over_the_picture, plan_layer, LayerPlan};
 
         follow_ink(&view.theme, true);
         PICTURE.with(|picture| picture.set(view.painted_for));
@@ -2024,7 +2025,7 @@ impl Painter for CanvasPainter<'_> {
                     // empty canvas.
                     painted: None,
                     device,
-                    overlay_drawn: true,
+                    over: None,
                     above: None,
                     above_painted: None,
                     base: None,
@@ -2120,7 +2121,7 @@ impl Painter for CanvasPainter<'_> {
                             paint_board(ctx, view, Some(&exposed), Sheet::Painted);
                         }
                         paint_frame_names(ctx, view);
-                        layers.overlay_drawn = true;
+                        layers.over = None;
                         return Some(repainted);
                     }
                 }
@@ -2129,29 +2130,18 @@ impl Painter for CanvasPainter<'_> {
             let digest = chrome_digest(view);
             let appended = paint_on_top(layers, view, key, digest);
             let plan = plan_layer(layers.painted, key, view.camera);
-            let bare = crate::render::scroll::overlay_is_empty(
-                // The hand that draws a scene is over the picture as chrome is.
-                view.selected.len()
-                    + view.peer_marks.len()
-                    + view.flowchart_pending.len()
-                    + usize::from(view.hand.is_some()),
-                view.marquee.is_some(),
-                view.lasso.len(),
-                view.laser.len() + view.peer_lasers.len() + usize::from(view.eraser_ring.is_some()),
-                view.snap_guides.len(),
-                view.binding_highlight.is_some() || view.frame_highlight.is_some(),
-                view.linear_handles.len(),
-            );
+            let over = over_the_picture(view);
+            let on_screen = is_on_the_screen(&plan, appended, layers.over, over);
 
             let full = match plan {
                 LayerPlan::Reuse => {
                     count_plan(0, 0, 1);
-                    // Nothing changed and nothing is drawn over it: the canvas already
+                    // Nothing changed, nor the names over it: the canvas already
                     // holds this exact frame. Copying it onto itself would be a
                     // full-canvas memcpy to produce the picture that is already there.
                     // Unless the layer was just painted on: then the canvas does not
                     // have what is new yet.
-                    if bare && !layers.overlay_drawn && !appended {
+                    if on_screen {
                         return Some(false);
                     }
                     false
@@ -2186,7 +2176,7 @@ impl Painter for CanvasPainter<'_> {
             };
             // Recorded only here, after the arm above has actually painted into it.
             layers.painted = Some((key, view.camera));
-            layers.overlay_drawn = !bare;
+            layers.over = over;
 
             // The layer, one device pixel to one device pixel.
             STATE.with(|s| s.borrow_mut().reset());

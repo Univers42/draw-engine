@@ -10,13 +10,14 @@
 //! pixels). [`Kept`] is its choice at each frame, `wasm/paint.rs`, made with the same functions,
 //! and what its pictures then hold: at every frame of every test here, whatever it counts, the
 //! canvas has each element of the board once, as it is now and cut at its frame as it is now, and
-//! no other.
+//! no other, and every frame's name as it is now.
 
 mod common;
 use common::*;
 use draw_engine::render::append::{plan_live, plan_on_top, PictureBase};
 use draw_engine::render::scroll::{
-    chrome_digest, kept_key, layer_key, plan_layer, KeptPart, LayerKey, LayerPlan,
+    chrome_digest, is_on_the_screen, kept_key, layer_key, over_the_picture, plan_layer, KeptPart,
+    LayerKey, LayerPlan,
 };
 use draw_engine::*;
 
@@ -30,7 +31,13 @@ struct Kept {
     /// What is painted in the one picture and in the other, as it was then, in order.
     held: Vec<Painted>,
     held_above: Vec<Painted>,
+    /// What the screen has over them, and the names that were written there.
+    over: Option<u64>,
+    names: Vec<Name>,
 }
+
+/// A frame's name as it is written: its colour, what it says, where, and whether it is faded.
+type Name = (String, String, Point, bool);
 
 /// An element as it was painted, and the edge it was cut at.
 type Painted = (DrawElement, Option<WorldBounds>);
@@ -41,24 +48,34 @@ impl Kept {
         let view = engine.paint_view();
         let whole = layer_key(&view);
         let digest = chrome_digest(&view);
-        let good = |kept: Option<(LayerKey, Camera)>, key| {
-            matches!(plan_layer(kept, key, view.camera), LayerPlan::Reuse)
-        };
         if view.live.is_empty() {
             self.above = None;
+            let mut appended = false;
             if let Some(top) = plan_on_top(self.picture, self.base.as_ref(), &view) {
                 self.held.extend(painted(&top, &view));
-            } else if !good(self.picture, whole) {
+                self.picture = Some((whole, view.camera));
+                appended = true;
+            }
+            let plan = plan_layer(self.picture, whole, view.camera);
+            if plan != LayerPlan::Reuse {
                 self.drawn += 1;
                 self.held = painted(&view.elements, &view);
             }
             self.picture = Some((whole, view.camera));
             let base = PictureBase::whole(&view);
             self.base = Some((base, digest));
+            let over = over_the_picture(&view);
+            if !is_on_the_screen(&plan, appended, self.over, over) {
+                self.names = names(&view);
+            }
+            self.over = over;
+            assert_eq!(self.names, names(&view), "the names on the screen");
             assert_is_the_board(&self.held, &view);
             assert_hides_what_it_should(&self.held, &view);
             return;
         }
+        self.over = None;
+        self.names = names(&view);
         let plan = plan_live(&mut self.picture, &mut self.base, &mut self.above, &view);
         if plan.paint_below {
             self.held = painted(&view.elements[..plan.first], &view);
@@ -74,6 +91,16 @@ impl Kept {
         }
         assert_is_the_board(&shown, &view);
     }
+}
+
+/// The names of `view`'s frames as they are written on the screen.
+fn names(view: &PaintView) -> Vec<Name> {
+    let written = |(at, name, frame): &(Point, String, String)| {
+        let at = world_to_screen(view.camera, at.x, at.y);
+        let colour = view.theme.frame_name.clone();
+        (colour, name.clone(), at, view.erasing.contains(frame))
+    };
+    view.frame_names.iter().map(written).collect()
 }
 
 /// `elements` as they are painted in a frame of `view`.
@@ -736,4 +763,45 @@ fn what_is_here_before_its_frame_is_cut_when_the_frame_comes() {
     assert!(engine.apply_remote_patch(&patch(&[frame])));
     assert_the_label_is_cut(&engine.paint_view());
     kept.frame(&engine);
+}
+
+/// A frame's name is on the screen and in no kept picture: whatever it is written from has it
+/// written again, and nothing else does.
+#[test]
+fn a_frames_name_is_written_again_when_anything_of_it_changes() {
+    let [_, frame] = framed("f", 100.0, 100.0);
+    let mut engine = engine_with_scene(vec![frame]);
+    let mut kept = Kept::default();
+    kept.frame(&engine);
+    let drawn = kept.drawn;
+    let mut before = over_the_picture(&engine.paint_view());
+    assert!(before.is_some(), "only the name is over the picture");
+    let mut theme = engine.theme().clone();
+    for colour in ["#ff0000", "#0000ff", "transparent"] {
+        theme.frame_name = colour.into();
+        engine.set_theme(theme.clone());
+        kept.frame(&engine);
+        let now = over_the_picture(&engine.paint_view());
+        assert_ne!(now, before, "in {colour}");
+        before = now;
+    }
+    assert_eq!(kept.drawn, drawn, "the board is as it was");
+    engine.set_theme(theme);
+    assert_eq!(over_the_picture(&engine.paint_view()), before, "the same");
+
+    engine.rename_frame("f", "Another");
+    kept.frame(&engine);
+    let renamed = over_the_picture(&engine.paint_view());
+    assert_ne!(renamed, before, "renamed");
+
+    let mut view = engine.paint_view();
+    view.camera.x += 1.0;
+    assert_ne!(over_the_picture(&view), renamed, "somewhere else");
+    let marked = std::collections::HashSet::from(["f".to_string()]);
+    let mut view = engine.paint_view();
+    view.erasing = &marked;
+    assert_ne!(over_the_picture(&view), renamed, "faded");
+    let mut view = engine.paint_view();
+    view.frame_names.clear();
+    assert_ne!(over_the_picture(&view), renamed, "gone");
 }

@@ -40,6 +40,9 @@ class CanvasRenderingContext2D {
   beginPath() {
     this.path = [];
   }
+  fillText(text, ...at) {
+    this.marks.push({ colour: this.state.fillStyle, matrix: this.state.matrix, drawn: [text, at] });
+  }
   clearRect() {
     this.marks = [];
   }
@@ -81,7 +84,7 @@ for (const step of [...steps, "arc", "ellipse", "roundRect", "arcTo"]) {
   };
 }
 // What no test here asks after.
-for (const other of ["clip", "setLineDash", "fillRect", "strokeRect", "fillText", "strokeText"]) {
+for (const other of ["clip", "setLineDash", "fillRect", "strokeRect", "strokeText"]) {
   CanvasRenderingContext2D.prototype[other] = () => {};
 }
 for (const style of ["fillStyle", "strokeStyle", "globalAlpha"]) {
@@ -234,4 +237,14 @@ test("a loop's colour goes down in the matrix of its ink, and leaves it as it wa
     }
   }
   assert.ok(deep > 0, "its ink was seen from so near");
+});
+
+test("a theme that changes nothing but the colour of the names reaches them", () => {
+  const frame = { type: "frame", name: "Plan", width: 200, height: 150 };
+  const { engine, seen } = board([element("f", 100, "#bbbbbb", frame)]);
+  const theme = { background: "#ffffff", grid: "#eeeeee", accent: "#6965db" };
+  for (const [colour, other] of [[RED, BLUE], [BLUE, RED]]) {
+    engine.setTheme(JSON.stringify({ ...theme, frameName: colour }));
+    assert.deepEqual(seen(colour, other), [true, false], `in ${colour}`);
+  }
 });

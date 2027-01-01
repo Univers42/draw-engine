@@ -392,6 +392,53 @@ pub fn overlay_is_empty(
         && linear_handles == 0
 }
 
+/// What is over the kept picture on the screen in a frame of `view` at rest: a digest of the
+/// frames' names, or `None` with anything else there, which is drawn again at every frame.
+pub fn over_the_picture(view: &PaintView) -> Option<u64> {
+    let bare = overlay_is_empty(
+        // The hand that draws a scene is over the picture as chrome is.
+        view.selected.len()
+            + view.peer_marks.len()
+            + view.flowchart_pending.len()
+            + usize::from(view.hand.is_some()),
+        view.marquee.is_some(),
+        view.lasso.len(),
+        view.laser.len() + view.peer_lasers.len() + usize::from(view.eraser_ring.is_some()),
+        view.snap_guides.len(),
+        view.binding_highlight.is_some() || view.frame_highlight.is_some(),
+        view.linear_handles.len(),
+    );
+    bare.then(|| names_digest(view))
+}
+
+/// Everything the frames' names are painted from. They are on the screen and not in the kept
+/// picture, so no [`LayerKey`] answers for them. Not their font: it is the system's, which is
+/// never late.
+fn names_digest(view: &PaintView) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    view.theme.frame_name.hash(&mut hasher);
+    for (anchor, name, frame) in &view.frame_names {
+        let at = crate::world_to_screen(view.camera, anchor.x, anchor.y);
+        (at.x.to_bits(), at.y.to_bits()).hash(&mut hasher);
+        name.hash(&mut hasher);
+        view.erasing.contains(frame).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// Whether the screen holds this very frame already, so that nothing has to be painted: the
+/// kept picture is the one that was copied there, with nothing `appended` to it since, and
+/// what is over it `now` is what was put over it then.
+pub fn is_on_the_screen(
+    plan: &LayerPlan,
+    appended: bool,
+    shown: Option<u64>,
+    now: Option<u64>,
+) -> bool {
+    *plan == LayerPlan::Reuse && !appended && now.is_some() && shown == now
+}
+
 /// How to show a cached layer under a camera it was not drawn for: scale it by `scale`
 /// and move it by `(dx, dy)` device pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
