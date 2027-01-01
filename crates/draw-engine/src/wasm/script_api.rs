@@ -55,6 +55,19 @@ impl WasmEngine {
         after.map(|caption| caption.word().to_owned())
     }
 
+    /// Sets what the scene `frame_id` shows, in the maker's own words; empty takes it away.
+    /// Whether anything changed.
+    #[wasm_bindgen(js_name = setSceneAbout)]
+    pub fn set_scene_about(&self, frame_id: &str, about: &str) -> bool {
+        let changed = self
+            .cell
+            .borrow_mut()
+            .engine
+            .set_scene_about(frame_id, about);
+        self.flush();
+        changed
+    }
+
     /// How long a scene of `words` words is meant to last, in milliseconds: the estimate
     /// `addScenes` and `setSceneNote` write (`scene/script.rs` › `target_ms`). For a host
     /// that shows a script's length before any scene is made of it.

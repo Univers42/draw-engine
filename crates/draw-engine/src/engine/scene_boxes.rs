@@ -1,0 +1,235 @@
+//! Where each scene is on the screen, for what a host lays over one: the back of its card
+//! and the button that turns it (`docs/reference/flip.md` of the web app).
+//!
+//! No oracle: Excalidraw has no scenes. The camera is the engine's, and so is what a frame
+//! looks like at this instant: a host that worked either out would drift from the rectangle
+//! painted under it, as an embed's page would ([`super::image::EmbedFrame`]).
+
+use crate::camera::{Point, WorldBounds};
+use crate::engine::DrawEngine;
+use crate::render::bounds::intersects_viewport;
+use crate::scene::geometry::{element_outline_bounds, segment_hits_clipped, segment_hits_element};
+use crate::scene::{frame_clip_bounds, frame_display_name, is_frame, scene_order, DrawElement};
+use std::collections::HashMap;
+
+/// The part of a scene's box its words are written in. From the box's own corner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
+pub struct SceneSheet {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// One scene, as it is painted now. Lengths and places in screen pixels.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneBox {
+    pub id: String,
+    pub name: String,
+    /// Which scene of the film it is, from 1.
+    pub step: usize,
+    /// Where it lies in the stack: the higher of two is over the other.
+    pub layer: usize,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    /// How wide its name is painted, from the frame's left edge.
+    pub name_width: f64,
+    /// Whether any of it is on screen.
+    pub visible: bool,
+    /// The scene it lies in, when it lies in one.
+    pub within: Option<String>,
+    /// How round its corners are painted.
+    pub radius: f64,
+    /// All of it while it fits in the room the host's chrome leaves; larger than that, as
+    /// much as the room holds, kept in it as long as the scene reaches there.
+    pub sheet: SceneSheet,
+    /// Whether the whole sheet is in that room.
+    pub clear: bool,
+}
+
+/// The room from `from` to `to`, or all of a window `length` long when the chrome leaves none.
+fn room_between(from: f64, to: f64, length: f64) -> (f64, f64) {
+    if to > from {
+        (from, to)
+    } else {
+        (0.0, length)
+    }
+}
+
+/// Along one side: where the sheet of a box that begins at `at` and is `length` long goes,
+/// from the box's own edge, and how long it is, with room from `from` to `to`.
+fn sheet_along(at: f64, length: f64, from: f64, to: f64) -> (f64, f64) {
+    let size = length.min(to - from);
+    ((from - at).clamp(0.0, length - size), size)
+}
+
+/// Where the button beside a scene's name goes: the middle of it, on the board.
+struct ButtonPlace<'a> {
+    id: &'a str,
+    layer: usize,
+    at: Point,
+    drawn: bool,
+}
+
+/// Whether all of `inner` is in `outer`.
+fn holds(outer: WorldBounds, inner: WorldBounds) -> bool {
+    outer.min_x <= inner.min_x
+        && outer.min_y <= inner.min_y
+        && outer.max_x >= inner.max_x
+        && outer.max_y >= inner.max_y
+}
+
+impl DrawEngine {
+    /// Every scene's box, in the order the film plays them.
+    ///
+    /// Each frame **as it is seen**: where a drag has it, and where a peer who is moving it
+    /// has it now ([`Self::as_shown`]), neither of which is a change of the scene yet.
+    ///
+    /// Asked for on every step of a pan, of any board: one with no scene costs a look at
+    /// what each element is, and nothing more.
+    pub fn scene_boxes(&self) -> Vec<SceneBox> {
+        let frames: Vec<(usize, &DrawElement)> = self
+            .scene
+            .iter_ordered()
+            .enumerate()
+            .filter(|(_, element)| !element.is_deleted && is_frame(element))
+            .collect();
+        if frames.is_empty() {
+            return Vec::new();
+        }
+        let previews = self.previews();
+        let view = crate::camera::visible_world_rect(self.camera, self.width, self.height);
+        let by_id: HashMap<&str, (usize, &DrawElement)> = frames
+            .iter()
+            .map(|&(layer, frame)| (frame.id.as_str(), (layer, frame)))
+            .collect();
+        scene_order(frames.iter().map(|&(_, frame)| frame))
+            .into_iter()
+            .filter_map(|id| by_id.get(id))
+            .enumerate()
+            .map(|(place, &(layer, element))| {
+                let frame = Self::as_shown(element, &previews);
+                let bounds = frame_clip_bounds(frame);
+                let at = crate::world_to_screen(self.camera, bounds.min_x, bounds.min_y);
+                let end = crate::world_to_screen(self.camera, bounds.max_x, bounds.max_y);
+                let (width, height) = (end.x - at.x, end.y - at.y);
+                let (_, _, name_width, _) = self.frame_name_box(frame);
+                let side = (bounds.max_x - bounds.min_x).min(bounds.max_y - bounds.min_y);
+                let (sheet, clear) = self.sheet_in_the_room(at.x, at.y, width, height);
+                SceneBox {
+                    id: frame.id.clone(),
+                    name: frame_display_name(frame),
+                    step: place + 1,
+                    layer,
+                    x: at.x,
+                    y: at.y,
+                    width,
+                    height,
+                    name_width,
+                    visible: intersects_viewport(frame, &view),
+                    within: frame
+                        .frame_id
+                        .clone()
+                        .filter(|id| by_id.contains_key(id.as_str())),
+                    radius: crate::render::shape::corner_radius(side, frame) * self.camera.scale,
+                    sheet,
+                    clear,
+                }
+            })
+            .collect()
+    }
+
+    /// The scenes in sight with something drawn where a button beside their name goes: a
+    /// square `size` pixels wide, `gap` after the name.
+    ///
+    /// What a press there would be for: neither what is cut off at the edge of its own scene,
+    /// nor what is locked, nor a sheet the whole scene is laid on.
+    ///
+    /// Every drawing is looked at, so not for every frame of a pan: which only the scene and
+    /// the zoom change, and not where the camera is, but for what comes into sight.
+    pub fn scenes_drawn_beside(&self, gap: f64, size: f64) -> Vec<String> {
+        let view = crate::camera::visible_world_rect(self.camera, self.width, self.height);
+        let previews = self.previews();
+        let half = size / 2.0 / self.camera.scale;
+        let frames: HashMap<&str, WorldBounds> = self
+            .scene
+            .iter_ordered()
+            .filter(|element| !element.is_deleted && is_frame(element))
+            .map(|frame| {
+                let bounds = frame_clip_bounds(Self::as_shown(frame, &previews));
+                (frame.id.as_str(), bounds)
+            })
+            .collect();
+        let mut places: Vec<ButtonPlace> = self
+            .scene
+            .iter_ordered()
+            .enumerate()
+            .filter(|(_, element)| !element.is_deleted && is_frame(element))
+            .filter(|(_, frame)| intersects_viewport(Self::as_shown(frame, &previews), &view))
+            .map(|(layer, element)| {
+                let (x, y, width, height) = self.frame_name_box(Self::as_shown(element, &previews));
+                let left = x + width + gap;
+                let middle = y + height - size / 2.0;
+                ButtonPlace {
+                    id: &element.id,
+                    layer,
+                    at: self.screen_to_world(left + size / 2.0, middle),
+                    drawn: false,
+                }
+            })
+            .collect();
+        for (layer, element) in self.scene.iter_ordered().enumerate() {
+            if element.is_deleted || element.locked == Some(true) || is_frame(element) {
+                continue;
+            }
+            let shown = Self::as_shown(element, &previews);
+            let owner = element.frame_id.as_deref();
+            let bounds = std::cell::OnceCell::new();
+            for place in places.iter_mut().filter(|place| !place.drawn) {
+                if owner == Some(place.id) {
+                    continue;
+                }
+                let at = place.at;
+                place.drawn = match owner.and_then(|id| frames.get(id)) {
+                    Some(clip) => segment_hits_clipped(shown, at, at, half, clip),
+                    None => segment_hits_element(shown, at, at, half),
+                } && !(layer < place.layer
+                    && holds(
+                        *bounds.get_or_init(|| element_outline_bounds(shown)),
+                        frames[place.id],
+                    ));
+            }
+        }
+        places
+            .into_iter()
+            .filter(|place| place.drawn)
+            .map(|place| place.id.to_owned())
+            .collect()
+    }
+
+    /// Where the words of a box on the screen go, and whether they are all in the room the
+    /// host's chrome leaves ([`Self::set_viewport_offsets`]).
+    fn sheet_in_the_room(&self, x: f64, y: f64, width: f64, height: f64) -> (SceneSheet, bool) {
+        // A pixel's edge is not off the screen.
+        const NEAR: f64 = 0.5;
+        let ui = self.viewport_offsets;
+        let (left, right) = room_between(ui.left, self.width - ui.right, self.width);
+        let (top, bottom) = room_between(ui.top, self.height - ui.bottom, self.height);
+        let (in_x, wide) = sheet_along(x, width, left, right);
+        let (in_y, high) = sheet_along(y, height, top, bottom);
+        let clear = x + in_x >= left - NEAR
+            && x + in_x + wide <= right + NEAR
+            && y + in_y >= top - NEAR
+            && y + in_y + high <= bottom + NEAR;
+        let sheet = SceneSheet {
+            x: in_x,
+            y: in_y,
+            width: wide,
+            height: high,
+        };
+        (sheet, clear)
+    }
+}

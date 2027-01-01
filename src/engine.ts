@@ -56,6 +56,7 @@ import type {
   PngExport,
   RestoreOutcome,
   Sampled,
+  SceneBox,
   ScenePlan,
   SceneShape,
   SceneVoice,
@@ -611,6 +612,20 @@ export class DrawEngine {
   /** Every live embed, where its frame goes in screen pixels, and whether it is on screen. */
   embedFramesJson(): string {
     return this.inner.embedFrames();
+  }
+
+  /** Every scene, in the film's order, and where its frame is painted now, in screen pixels. */
+  sceneBoxes(): SceneBox[] {
+    return parseJson<SceneBox[]>(this.inner.sceneBoxes(), []);
+  }
+
+  /**
+   * The scenes with something drawn where a button beside their name goes, `size` pixels square
+   * and `gap` after the name: the button would take the press that is for the drawing. What it
+   * says changes with the scene and the zoom, and not with a pan.
+   */
+  scenesDrawnBeside(gap: number, size: number): string[] {
+    return parseJson<string[]>(this.inner.scenesDrawnBeside(gap, size), []);
   }
 
   insertImage(
@@ -1773,6 +1788,15 @@ export class DrawEngine {
   setSceneNote(frameId: string, note: string, words: number, name?: string): CaptionAfter | null {
     const after = this.inner.setSceneNote(frameId, note, Math.max(0, Math.round(words)), name);
     return (after as CaptionAfter | undefined) ?? null;
+  }
+
+  /**
+   * Sets what the scene `frameId` shows, in the maker's own words: what happens in it, what
+   * to draw. Empty takes it away. It is the frame's `text`, painted nowhere. Whether anything
+   * changed: nothing does while someone else in the room holds the scene.
+   */
+  setSceneAbout(frameId: string, about: string): boolean {
+    return this.inner.setSceneAbout(frameId, about);
   }
 
   /**
