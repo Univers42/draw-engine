@@ -207,9 +207,15 @@ impl DrawEngine {
         }
 
         // What moves with them: a label with its shape and a shape with its label, an
-        // arrow re-routed after a shape it is bound to, the contents of a frame. One
-        // pass, then a second for the labels of what the first pass brought in.
-        let mut follow: Vec<String> = Vec::new();
+        // arrow re-routed after a shape it is bound to, the contents of a frame. Their own
+        // labels are looked up; one pass finds what is attached to them, and then come the
+        // labels of everything found.
+        let mut follow: Vec<String> = ids
+            .iter()
+            .filter_map(|id| self.scene.get(id))
+            .filter(|element| !element.is_deleted)
+            .filter_map(|element| element.bound_text_id.clone())
+            .collect();
         for element in self.scene.iter_ordered() {
             let attached =
                 |other: &Option<String>| other.as_ref().is_some_and(|id| ids.contains(id));
@@ -219,11 +225,6 @@ impl DrawEngine {
                 || attached(&element.frame_id)
             {
                 follow.push(element.id.clone());
-            }
-            if ids.contains(&element.id) {
-                if let Some(label) = &element.bound_text_id {
-                    follow.push(label.clone());
-                }
             }
         }
         ids.extend(follow);

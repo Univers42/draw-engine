@@ -203,3 +203,21 @@ fn a_delta_lists_what_it_adds_in_stacking_order() {
     assert_eq!(listed, order, "listed out of stacking order");
     assert_eq!(listed.len(), stacked.len());
 }
+
+/// A guard, green before and after the walk stopped looking for it: a label that has lost the
+/// name of its shape is still named by the shape, and goes with it. So does a label one of
+/// those names, which no board should have and a peer could send.
+#[test]
+fn a_label_only_its_shape_names_is_live_with_the_shape() {
+    let mut shape = filled(box_at(100.0, 100.0, 80.0, 60.0));
+    let mut label = text_at(120.0, 120.0, 40.0, 20.0);
+    shape.bound_text_id = Some(label.id.clone());
+    let second = text_at(300.0, 300.0, 40.0, 20.0);
+    label.bound_text_id = Some(second.id.clone());
+    let mut expected = vec![shape.id.clone(), label.id.clone(), second.id.clone()];
+    expected.sort();
+    let mut engine = engine_with_measure(vec![shape, label, second]);
+    engine.begin_pointer(105.0, 150.0, false, false);
+    engine.move_pointer(205.0, 150.0, false, false);
+    assert_eq!(live(&engine), expected);
+}
