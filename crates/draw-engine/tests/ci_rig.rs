@@ -5657,7 +5657,7 @@ fn a_frame_looks_the_selection_up_and_does_not_walk_the_board_for_it() {
     assert_eq!(walks(&engine), bare);
 }
 
-/// Guard: what is found by looking up is told in the order of the scene, and each once.
+/// What is found by looking up is told in the order of the scene, and each once.
 #[test]
 fn the_marks_of_a_selection_are_in_the_order_of_the_scene() {
     let at = |x: f64| box_at(x, 100.0, 40.0, 40.0);
@@ -5679,8 +5679,15 @@ fn the_marks_of_a_selection_are_in_the_order_of_the_scene() {
     drawn[1].bound_text_id = Some("word".into());
     drawn.extend([name, word]);
     let mut engine = engine_with_scene(drawn);
+    let walks = |engine: &DrawEngine| {
+        let before = draw_engine::scene::store::scene_walks();
+        engine.paint_view();
+        draw_engine::scene::store::scene_walks() - before
+    };
+    let bare = walks(&engine);
 
     engine.select(vec!["name".into(), "b".into(), "a".into()]);
+    assert_eq!(walks(&engine), bare, "the board is not walked for it");
     let xs: Vec<f64> = marks(&engine).iter().map(|mark| mark.at.x).collect();
     assert_eq!(xs, [100.0, 200.0, 300.0]);
     let pinned_to = |engine: &DrawEngine| -> Vec<String> {

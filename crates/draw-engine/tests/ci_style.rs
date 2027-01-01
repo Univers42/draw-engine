@@ -466,16 +466,17 @@ fn content_that_is_in_view_is_known_to_be_from_the_first_of_it() {
     assert_eq!(seen, 1);
 }
 
-/// Guard: the board between two far shapes is in view, and so is every view that touches
-/// the box of everything drawn, wherever it was asked before.
+/// The board between two far shapes is in view, and so is every view that touches the box of
+/// everything drawn, wherever it was asked before. Each shape is measured once for them all.
 #[test]
 fn the_content_is_what_is_drawn_taken_together_from_any_view() {
     let far = [
-        box_at(-2_000.0, 0.0, 50.0, 50.0),
-        box_at(2_000.0, 0.0, 50.0, 50.0),
+        connector(-2_000.0, 0.0, -1_950.0, 50.0, DrawElementType::Line),
+        connector(2_000.0, 0.0, 2_050.0, 50.0, DrawElementType::Line),
     ];
     let mut engine = engine_with_scene(far.to_vec());
     engine.set_viewport(800.0, 600.0, 1.0);
+    let before = point_boxes_worked_out();
     for (x, y, want) in [
         (0.0, 5_000.0, false),
         (0.0, 0.0, true),
@@ -493,6 +494,7 @@ fn the_content_is_what_is_drawn_taken_together_from_any_view() {
         });
         assert_eq!(engine.content_in_view(), want, "looking from {x}, {y}");
     }
+    assert_eq!(point_boxes_worked_out() - before, 2);
     assert!(engine_with_scene(vec![]).content_in_view(), "empty");
 }
 
