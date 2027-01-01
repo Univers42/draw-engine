@@ -57,6 +57,7 @@ import type {
   RestoreOutcome,
   Sampled,
   SceneBox,
+  TurnedScene,
   ScenePlan,
   SceneShape,
   SceneVoice,
@@ -621,6 +622,23 @@ export class DrawEngine {
    */
   scenesDrawnBeside(gap: number, size: number): string[] {
     return parseJson<string[]>(this.inner.scenesDrawnBeside(gap, size), []);
+  }
+
+  /**
+   * Which of the scenes `turned` over a point of the canvas is on, the one on top: on its back,
+   * or on its edge, which answers where the edge of its front does. `null` on none.
+   */
+  turnedSceneAt(turned: readonly string[], sx: number, sy: number): TurnedScene | null {
+    return parseJson<TurnedScene | null>(
+      this.inner.turnedSceneAt(JSON.stringify(turned), sx, sy),
+      null,
+    );
+  }
+
+  /** The press about to begin takes scene `frameId`, whatever is drawn over it there: it is on
+   *  the edge of its card. */
+  pressScene(frameId: string): void {
+    this.inner.pressScene(frameId);
   }
 
   insertImage(

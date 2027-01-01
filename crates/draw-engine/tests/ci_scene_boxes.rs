@@ -244,3 +244,130 @@ fn what_is_not_seen_beside_a_name_or_is_laid_under_the_scene_is_not_in_its_butto
     assert!(with(vec![sheet.clone()], vec![]).is_empty(), "a backdrop");
     assert_eq!(with(vec![], vec![sheet]), ["one"], "laid over it");
 }
+
+/// Which card a point is on, of the scenes `turned`: its id, and whether on its edge.
+fn turned_at(engine: &DrawEngine, turned: &[&str], x: f64, y: f64) -> Option<(String, bool)> {
+    let turned: Vec<String> = turned.iter().map(|&id| id.to_owned()).collect();
+    engine
+        .turned_scene_at(&turned, x, y)
+        .map(|hit| (hit.id, hit.edge))
+}
+
+/// Whether a press there on the front takes the scene.
+fn front_takes(engine: &mut DrawEngine, x: f64, y: f64) -> bool {
+    engine.clear_selection();
+    engine.begin_pointer(x, y, false, false);
+    let taken = !engine.get_selection().is_empty();
+    engine.end_pointer();
+    taken
+}
+
+#[test]
+fn the_edge_of_a_card_is_where_the_edge_of_its_front_is_at_any_zoom() {
+    for scale in [0.5, 1.0, 3.0] {
+        let mut engine = board(vec![scene_at("one", 100.0, 100.0, 200.0, 150.0)]);
+        engine.set_tool(DrawTool::Select);
+        engine.set_camera(Camera {
+            x: 0.0,
+            y: 0.0,
+            scale,
+        });
+        let place = box_of(&engine, "one");
+        let high = place.y + place.height * 0.6;
+        for step in 0..=60 {
+            // From a little left of the line to well inside it.
+            let x = place.x - 14.0 + f64::from(step) * 0.5;
+            let front = front_takes(&mut engine, x, high);
+            let back = turned_at(&engine, &["one"], x, high);
+            if x >= place.x {
+                assert_eq!(back, Some(("one".to_owned(), front)), "{x} at {scale}");
+            } else {
+                assert_eq!(back, None, "out of it, the board finds it as on the front");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_middle_of_the_smallest_card_is_its_back() {
+    let mut engine = board(vec![scene_at("one", 100.0, 100.0, 16.0, 40.0)]);
+    engine.set_tool(DrawTool::Select);
+    let edge = |x: f64| turned_at(&engine, &["one"], x, 120.0).map(|(_, edge)| edge);
+    assert_eq!(edge(102.0), Some(true));
+    assert_eq!(edge(108.0), Some(false));
+    assert_eq!(edge(114.0), Some(true));
+}
+
+#[test]
+fn a_card_has_an_edge_for_the_tool_that_takes_things_and_when_the_scene_is_hers_to_take() {
+    let mut engine = board(vec![scene_at("one", 100.0, 100.0, 400.0, 300.0)]);
+    let at = |engine: &DrawEngine| turned_at(engine, &["one"], 101.0, 250.0).map(|(_, edge)| edge);
+    engine.set_tool(DrawTool::Select);
+    assert_eq!(at(&engine), Some(true));
+    engine.set_tool(DrawTool::Eraser);
+    assert_eq!(at(&engine), Some(false));
+    engine.set_tool(DrawTool::Select);
+    engine.set_peers(vec![Peer {
+        id: "bea".to_owned(),
+        name: "Bea".to_owned(),
+        color: "#f00".to_owned(),
+        holds: vec!["one".to_owned()],
+        preview: vec![],
+    }]);
+    assert_eq!(at(&engine), Some(false), "somebody has it");
+    let mut locked = scene_at("one", 100.0, 100.0, 400.0, 300.0);
+    locked.locked = Some(true);
+    let mut engine = board(vec![locked]);
+    engine.set_tool(DrawTool::Select);
+    assert_eq!(at(&engine), Some(false), "locked");
+    assert_eq!(turned_at(&engine, &[], 101.0, 250.0), None, "its front");
+}
+
+#[test]
+fn of_two_cards_the_one_on_top_is_pressed_and_its_edge_is_over_the_other() {
+    let mut engine = board(vec![
+        scene_at("under", 100.0, 100.0, 400.0, 300.0),
+        scene_at("over", 300.0, 200.0, 400.0, 300.0),
+    ]);
+    engine.set_tool(DrawTool::Select);
+    let both = ["over", "under"];
+    let on = |id: &str, edge: bool| Some((id.to_owned(), edge));
+    assert_eq!(turned_at(&engine, &both, 400.0, 300.0), on("over", false));
+    assert_eq!(turned_at(&engine, &both, 297.0, 300.0), on("over", true));
+    assert_eq!(turned_at(&engine, &both, 280.0, 300.0), on("under", false));
+    // The front of the one on top is not a card.
+    assert_eq!(
+        turned_at(&engine, &["under"], 297.0, 300.0),
+        on("under", false)
+    );
+}
+
+#[test]
+fn a_press_on_the_edge_of_a_card_takes_the_scene_and_not_what_is_drawn_over_its_line() {
+    let mut drawing = filled(box_at(100.0, 100.0, 400.0, 300.0));
+    drawing.id = "drawing".to_owned();
+    drawing.frame_id = Some("one".to_owned());
+    let mut engine = board(vec![scene_at("one", 100.0, 100.0, 400.0, 300.0), drawing]);
+    engine.set_tool(DrawTool::Select);
+    let drag = |engine: &mut DrawEngine| {
+        engine.clear_selection();
+        engine.begin_pointer(104.0, 250.0, false, false);
+        engine.move_pointer(154.0, 280.0, false, false);
+        engine.end_pointer();
+        engine.get_selection()
+    };
+    engine.press_scene("one");
+    assert_eq!(drag(&mut engine), ["one"]);
+    assert_close(box_of(&engine, "one").x, 150.0);
+    // The one press only.
+    engine.pan_by(-50.0, -30.0);
+    assert_eq!(drag(&mut engine), ["drawing"]);
+    // And no later one, when that press was not one that takes things.
+    engine.undo();
+    engine.set_tool(DrawTool::Hand);
+    engine.press_scene("one");
+    engine.begin_pointer(700.0, 500.0, false, false);
+    engine.end_pointer();
+    engine.set_tool(DrawTool::Select);
+    assert_eq!(drag(&mut engine), ["drawing"]);
+}

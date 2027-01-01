@@ -8,7 +8,9 @@
 use crate::camera::{Point, WorldBounds};
 use crate::engine::DrawEngine;
 use crate::render::bounds::intersects_viewport;
-use crate::scene::geometry::{element_outline_bounds, segment_hits_clipped, segment_hits_element};
+use crate::scene::geometry::{
+    element_outline_bounds, hit_test_element, segment_hits_clipped, segment_hits_element,
+};
 use crate::scene::{frame_clip_bounds, frame_display_name, is_frame, scene_order, DrawElement};
 use std::collections::HashMap;
 
@@ -48,6 +50,15 @@ pub struct SceneBox {
     pub sheet: SceneSheet,
     /// Whether the whole sheet is in that room.
     pub clear: bool,
+}
+
+/// The scene that is turned over under a point of the screen.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct TurnedScene {
+    pub id: String,
+    /// The point is on the edge of its frame, where a press takes the scene
+    /// ([`DrawEngine::press_scene`]), and not on the back of it.
+    pub edge: bool,
 }
 
 /// The room from `from` to `to`, or all of a window `length` long when the chrome leaves none.
@@ -208,6 +219,58 @@ impl DrawEngine {
             .filter(|place| place.drawn)
             .map(|place| place.id.to_owned())
             .collect()
+    }
+
+    /// Which of the scenes `turned` over a point of the screen is on, the one on top where two
+    /// lie over each other: on its back, or on its edge, which answers **where the edge of its
+    /// front does** — to the tool that takes things, as far out of the line and as far in as
+    /// any outline ([`Self::collision_tolerance`]), and not when it is locked or somebody else
+    /// has it. But never further in than a quarter of its shorter side: the middle of the
+    /// smallest is its back.
+    ///
+    /// Out of the line only over the back of another: anywhere else what is there is the
+    /// board's to find, as it is on the front.
+    pub fn turned_scene_at(&self, turned: &[String], sx: f64, sy: f64) -> Option<TurnedScene> {
+        let at = self.screen_to_world(sx, sy);
+        let previews = self.previews();
+        let reach = self.collision_tolerance();
+        let mut beside: Option<&str> = None;
+        for element in self.scene.iter_ordered().rev() {
+            if element.is_deleted || !is_frame(element) || !turned.contains(&element.id) {
+                continue;
+            }
+            let frame = Self::as_shown(element, &previews);
+            let bounds = frame_clip_bounds(frame);
+            let (wide, high) = (bounds.max_x - bounds.min_x, bounds.max_y - bounds.min_y);
+            let inside = at.x >= bounds.min_x
+                && at.x <= bounds.max_x
+                && at.y >= bounds.min_y
+                && at.y <= bounds.max_y;
+            let reach = if inside {
+                reach.min(wide.min(high) / 4.0)
+            } else {
+                reach
+            };
+            let edge = self.tool == crate::engine::DrawTool::Select
+                && !self.untouchable(element)
+                && hit_test_element(frame, at.x, at.y, reach);
+            if inside {
+                return Some(TurnedScene {
+                    id: beside.unwrap_or(&element.id).to_owned(),
+                    edge: edge || beside.is_some(),
+                });
+            }
+            if edge && beside.is_none() {
+                beside = Some(&element.id);
+            }
+        }
+        None
+    }
+
+    /// The press about to begin takes scene `frame` ([`Self::begin_pointer`]): it is on the
+    /// edge of its card ([`Self::turned_scene_at`]), which covers what is drawn over that edge.
+    pub fn press_scene(&mut self, frame: &str) {
+        self.pressed_scene = Some(frame.to_owned());
     }
 
     /// Where the words of a box on the screen go, and whether they are all in the room the

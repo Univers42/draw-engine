@@ -278,6 +278,21 @@ impl WasmEngine {
         serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into())
     }
 
+    /// Which of the scenes turned over (their ids, as JSON) a point of the screen is on, and
+    /// whether on its edge: `{id, edge}` as JSON, or `null`. See `DrawEngine::turned_scene_at`.
+    #[wasm_bindgen(js_name = turnedSceneAt)]
+    pub fn turned_scene_at(&self, turned_json: &str, sx: f64, sy: f64) -> String {
+        let turned: Vec<String> = serde_json::from_str(turned_json).unwrap_or_default();
+        let hit = self.cell.borrow().engine.turned_scene_at(&turned, sx, sy);
+        serde_json::to_string(&hit).unwrap_or_else(|_| "null".into())
+    }
+
+    /// The press about to begin takes this scene, by the edge of its card.
+    #[wasm_bindgen(js_name = pressScene)]
+    pub fn press_scene(&self, frame_id: &str) {
+        self.cell.borrow_mut().engine.press_scene(frame_id);
+    }
+
     #[wasm_bindgen(js_name = getTool)]
     pub fn get_tool(&self) -> String {
         self.cell.borrow().engine.get_tool().as_str().to_string()
