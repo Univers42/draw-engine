@@ -878,6 +878,15 @@ export class DrawEngine {
   }
 
   /**
+   * `insertJson` for scenes that say where they play: a frame keeps its `pathStep`, and one
+   * that had that step moves on by one, with whatever is then in its way. A paste's frames,
+   * and `insertJson`'s, start off the path.
+   */
+  insertScenes(json: string, at?: { x: number; y: number }): boolean {
+    return this.inner.insertScenes(json, at?.x, at?.y);
+  }
+
+  /**
    * The selection as an item of the library: its elements as drawn, with their labels and
    * what a selected frame holds, as text to keep and hand back to `insertItems` one day.
    * `null` when there is nothing to keep. The clipboard is untouched, and so is the board.

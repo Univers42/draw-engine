@@ -8,7 +8,9 @@
 //! them.
 
 use crate::engine::DrawEngine;
-use crate::scene::is_frame;
+use crate::scene::element::bump_version;
+use crate::scene::playback::MAX_PATH_STEP;
+use crate::scene::{is_frame, DrawElement};
 
 impl DrawEngine {
     /// Numbers the live frames among `ids` 0, 1, 2… in the order given, as one step that
@@ -33,6 +35,63 @@ impl DrawEngine {
             .collect();
         if !changed.is_empty() {
             self.apply_patches(changed);
+        }
+    }
+
+    /// Gives `newcomers`, not in the scene yet, the `steps` they came with. They keep their
+    /// order among themselves. One that is taken is the newcomer's, as a stop moved onto
+    /// another's place has it in the path editor; the frame that had it moves on by one, and
+    /// so does each one that is then in the way, and no other. Commits nothing.
+    pub(super) fn take_steps(&mut self, newcomers: &mut [DrawElement], steps: &[Option<u32>]) {
+        let mut coming: Vec<(u32, usize)> = steps
+            .iter()
+            .enumerate()
+            .filter_map(|(at, step)| Some(((*step)?, at)))
+            .collect();
+        if coming.is_empty() {
+            return;
+        }
+        coming.sort_by_key(|(step, _)| *step);
+        let mut there: Vec<(u32, String)> = self
+            .scene
+            .iter_ordered()
+            .filter(|el| !el.is_deleted && is_frame(el))
+            .filter_map(|el| Some((el.path_step?, el.id.clone())))
+            .collect();
+        there.sort_by_key(|(step, _)| *step);
+
+        let mut free = 0;
+        for (step, _) in &mut coming {
+            *step = free.max(*step);
+            free = *step + 1;
+            let taken = there.partition_point(|(other, _)| *other < *step);
+            for (next, (other, _)) in (free..).zip(&mut there[taken..]) {
+                if *other >= next {
+                    break;
+                }
+                *other = next;
+            }
+        }
+        // Past the last step a document can hold, every one is numbered anew, in order.
+        let last = |list: Option<u32>| list.is_some_and(|step| step > MAX_PATH_STEP);
+        if last(coming.last().map(|(step, _)| *step)) || last(there.last().map(|(step, _)| *step)) {
+            let mut all: Vec<&mut u32> = coming.iter_mut().map(|(step, _)| step).collect();
+            all.extend(there.iter_mut().map(|(step, _)| step));
+            all.sort();
+            for (step, held) in (0..).zip(all) {
+                *held = step;
+            }
+        }
+
+        for (step, at) in coming {
+            newcomers[at].path_step = Some(step);
+        }
+        for (step, id) in there {
+            let moved = self.scene.get(&id).filter(|el| el.path_step != Some(step));
+            if let Some(mut moved) = moved.cloned() {
+                moved.path_step = Some(step);
+                self.scene.put(bump_version(moved, self.now_ms));
+            }
         }
     }
 }
