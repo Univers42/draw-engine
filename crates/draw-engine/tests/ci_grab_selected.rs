@@ -474,9 +474,22 @@ mod something_else_in_the_box {
         assert_eq!(engine.get_selection(), vec![line_id.clone()]);
         assert_eq!(position_of(&engine, &line_id), (120.0, 230.0));
         assert_eq!(position_of(&engine, &over_id), (220.0, 150.0));
-        // A line of two points has no box: beside the line it is the shape that is pressed.
-        drag(&mut engine, (230.0, 180.0), (20.0, 10.0));
-        assert_eq!(engine.get_selection(), vec![over_id]);
+    }
+
+    /// A line of two points has no box (`transformHandles.ts@1118751f:328-353`): what lies in
+    /// the empty corner between its ends is pressed, and not the line. The line slants, so
+    /// that the corner is inside its bounds.
+    #[test]
+    fn a_selected_line_of_two_points_has_no_box_to_hold_it() {
+        let line = connector(100.0, 100.0, 400.0, 300.0, DrawElementType::Line);
+        let beside = filled(box_at(300.0, 110.0, 60.0, 60.0));
+        let (line_id, beside_id) = (line.id.clone(), beside.id.clone());
+        let mut engine = engine_with_scene(vec![line, beside]);
+        engine.select(vec![line_id.clone()]);
+        drag(&mut engine, (330.0, 140.0), (20.0, 10.0));
+        assert_eq!(engine.get_selection(), vec![beside_id.clone()]);
+        assert_eq!(position_of(&engine, &beside_id), (320.0, 120.0));
+        assert_eq!(position_of(&engine, &line_id), (100.0, 100.0));
     }
 
     /// Shift adds on the release, and only if nothing was dragged
@@ -507,25 +520,8 @@ mod something_else_in_the_box {
     #[test]
     fn with_alt_a_drag_copies_the_two_and_a_click_copies_nothing() {
         let mut dragged = board();
-        dragged
-            .engine
-            .begin_pointer(ON_THIRD.0, ON_THIRD.1, false, true);
-        dragged
-            .engine
-            .move_pointer(ON_THIRD.0 + 20.0, ON_THIRD.1 + 10.0, false, false);
-        dragged.engine.end_pointer();
-        let scene = dragged.engine.get_scene();
-        assert_eq!(scene.len(), 5, "the two copied, and not the third");
-        let copies = dragged.engine.get_selection();
-        assert_eq!(copies.len(), 2);
-        let mut at: Vec<(f64, f64)> = copies
-            .iter()
-            .map(|id| position_of(&dragged.engine, id))
-            .collect();
-        at.sort_by(|a, b| a.0.total_cmp(&b.0));
-        assert_eq!(at, vec![(120.0, 110.0), (420.0, 110.0)]);
-        assert_eq!(position_of(&dragged.engine, &dragged.left), (100.0, 100.0));
-        assert_eq!(position_of(&dragged.engine, &dragged.third), (260.0, 150.0));
+        alt_drag(&mut dragged.engine, ON_THIRD);
+        assert_pair_copied(&dragged);
 
         let mut clicked = board();
         clicked
@@ -534,6 +530,62 @@ mod something_else_in_the_box {
         clicked.engine.end_pointer();
         assert_eq!(clicked.engine.get_scene().len(), 3, "nothing is copied");
         assert_eq!(selection(&clicked.engine), vec![clicked.third.clone()]);
+    }
+
+    /// The two copied by `(20, 10)`, the copies held, and nothing else moved.
+    fn assert_pair_copied(board: &Board) {
+        assert_eq!(board.engine.get_scene().len(), 5, "the two are copied");
+        let mut at: Vec<(f64, f64)> = board
+            .engine
+            .get_selection()
+            .iter()
+            .map(|id| position_of(&board.engine, id))
+            .collect();
+        at.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(at, vec![(120.0, 110.0), (420.0, 110.0)]);
+        assert_eq!(position_of(&board.engine, &board.left), (100.0, 100.0));
+        assert_eq!(position_of(&board.engine, &board.third), (260.0, 150.0));
+    }
+
+    fn alt_drag(engine: &mut DrawEngine, at: (f64, f64)) {
+        engine.begin_pointer(at.0, at.1, false, true);
+        engine.move_pointer(at.0 + 20.0, at.1 + 10.0, false, false);
+        engine.end_pointer();
+    }
+
+    /// On what is selected already, and in the hole between the two, an Alt-click copies
+    /// nothing either (`App.tsx@1118751f:11152-11155`): the copy lay on its original, unseen.
+    #[test]
+    fn an_alt_click_on_what_is_selected_or_in_the_hole_copies_nothing() {
+        for (at, held) in [((160.0, 100.0), 1), ((240.0, 120.0), 0)] {
+            let mut board = board();
+            board.engine.begin_pointer(at.0, at.1, false, true);
+            board.engine.end_pointer();
+            assert_eq!(board.engine.get_scene().len(), 3, "{at:?}");
+            assert_eq!(board.engine.get_selection().len(), held, "{at:?}");
+        }
+    }
+
+    /// And a drag from either does copy them.
+    #[test]
+    fn an_alt_drag_from_what_is_selected_or_from_the_hole_copies_the_two() {
+        for at in [(160.0, 100.0), (240.0, 120.0)] {
+            let mut board = board();
+            alt_drag(&mut board.engine, at);
+            assert_pair_copied(&board);
+        }
+    }
+
+    /// Ctrl with Alt is a lasso in the oracle (`App.tsx@1118751f:9615-9632`) and is not here:
+    /// it is then Alt alone, and never Ctrl's reach into a group or its band.
+    #[test]
+    fn ctrl_with_alt_is_alt_alone() {
+        for at in [(160.0, 100.0), (240.0, 120.0), ON_THIRD] {
+            let mut board = board();
+            board.engine.set_ctrl_held(true);
+            alt_drag(&mut board.engine, at);
+            assert_pair_copied(&board);
+        }
     }
 
     /// A locked one is not hit at all, so the box is: a drag moves the two, a click lets go
@@ -833,5 +885,43 @@ mod with_ctrl {
         drag(&mut engine, (300.0, 200.0), (20.0, 10.0));
         assert_eq!(position_of(&engine, &l), (100.0, 100.0));
         assert!(engine.get_selection().is_empty());
+    }
+
+    /// The cursor promises no move over a lone shape either (`App.tsx@1118751f:8302-8303`).
+    #[test]
+    fn the_cursor_over_a_shape_nothing_holds_is_the_plain_one() {
+        let (mut engine, _) = nested();
+        assert_eq!(engine.hover_cursor(140.0, 140.0), HoverCursor::Move);
+        engine.set_ctrl_held(true);
+        assert_eq!(engine.hover_cursor(140.0, 140.0), HoverCursor::Default);
+    }
+
+    /// A line edited by its points is settled before the key is looked at
+    /// (`App.tsx@1118751f:9592-9612`): a Ctrl-click on it keeps the editor, the point held in
+    /// it and the group it is edited in, where taking it afresh would let go of the last two.
+    #[test]
+    fn a_line_edited_by_its_points_is_not_taken_again() {
+        let mut line = connector(100.0, 100.0, 300.0, 300.0, DrawElementType::Line);
+        line.points = Some(vec![[0.0, 0.0], [100.0, 100.0], [200.0, 200.0]]);
+        line.group_ids = vec!["inner".into(), "outer".into()];
+        let id = line.id.clone();
+        let mut engine = engine_with_scene(vec![line]);
+        engine.set_tool(DrawTool::Select);
+        engine.select(vec![id.clone()]);
+        engine.handle_double_click(130.0, 130.0);
+        let editing = |engine: &DrawEngine| engine.debug_state().interaction.editing_linear;
+        assert_eq!(editing(&engine).as_deref(), Some(id.as_str()), "setup");
+        engine.begin_pointer(100.0, 100.0, false, false);
+        engine.end_pointer();
+        assert_eq!(engine.selected_points(), Some(vec![0]), "setup");
+        let group = engine.editing_group_id();
+
+        engine.set_ctrl_held(true);
+        // On the stroke, clear of every point and of the middle of each side.
+        engine.begin_pointer(127.0, 127.0, false, false);
+        engine.end_pointer();
+        assert_eq!(editing(&engine).as_deref(), Some(id.as_str()));
+        assert_eq!(engine.selected_points(), Some(vec![0]));
+        assert_eq!(engine.editing_group_id(), group);
     }
 }
