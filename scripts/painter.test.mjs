@@ -335,6 +335,32 @@ test("a long pan paints the board whole no more than twice, and what comes in as
   }
 });
 
+test("an eased move paints the board whole where it lands, and seldom before", () => {
+  for (const dpr of [1, 2]) {
+    for (const [move, most] of [["zoomIn", 1], ["zoomOut", 2], ["zoomToFit", 7]]) {
+      const at = board(longBoard(), dpr);
+      // The ease runs from the last the engine was told of the time.
+      at.engine.movePointer(5, 595, false, false);
+      const before = at.work().wholeRepaints;
+      at.engine[move]();
+      // 250 ms: fifteen frames on the way, and the one it lands on.
+      for (let step = 1; step < 16; step += 1) {
+        turn();
+        assert.equal(at.canvas.width, 800, `${move} ${step}: the resolution of a moving board`);
+      }
+      turn();
+      assert.equal(at.canvas.width, 800 * dpr, `${move} has landed`);
+      const whole = at.work().wholeRepaints - before;
+      // At twice the resolution, once more as it starts.
+      assert.ok(whole <= most + dpr - 1, `${move}: ${whole} whole repaints, dpr ${dpr}`);
+      const landed = marksInSight(at.canvas);
+      settle();
+      assert.deepEqual(landed, marksInSight(at.canvas), `${move}: nothing was left to settle`);
+      isPaintedWhole(at, `${move}, dpr ${dpr}`);
+    }
+  }
+});
+
 test("a carried picture is not what the board is left with, whatever comes before it is at rest", () => {
   const theirs = element("s20", 560, BLUE, { y: 20, version: 90 });
   const theme = { background: "#121212", grid: "#eeeeee", accent: "#6965db" };

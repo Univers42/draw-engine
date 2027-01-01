@@ -1265,6 +1265,9 @@ impl DrawEngine {
     /// Advances an in-flight camera move, if any. Called from `set_now` every
     /// frame the host owes one — `needs_frame` answers `true` for as long as this holds
     /// `Some`, so the host's loop keeps ticking until the ease finishes.
+    ///
+    /// On its way the camera is in motion, as under a wheel, except in a show. Where it lands
+    /// it is at rest at once: the frame it lands on is the settled one.
     pub(crate) fn tick_camera_anim(&mut self, now_ms: f64) {
         let Some(anim) = self.camera_anim else {
             return;
@@ -1274,6 +1277,9 @@ impl DrawEngine {
         self.set_camera(crate::interpolate_camera(anim.from, anim.to, ease_out(t)));
         if t >= 1.0 {
             self.camera_anim = None;
+            self.motion_until = now_ms;
+        } else if !self.playing {
+            self.bump_motion();
         }
     }
 
