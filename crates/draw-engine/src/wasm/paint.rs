@@ -1346,6 +1346,20 @@ struct Layers {
     /// back only by the frame that paints the next part of the same picture: anything else
     /// a frame does is free to use the second canvas.
     slices: Option<crate::render::append::Slices>,
+    /// Or the picture of the board further out than a camera drawing back from it, as far as
+    /// it is painted into `above`. Taken out and put back as `slices` is.
+    later: Option<Later>,
+}
+
+/// A picture of the board further out than the camera, on its way
+/// (`render/append.rs` › `Kept::Later`).
+struct Later {
+    slices: crate::render::append::Slices,
+    /// What it holds, bottom first: what the frame it was begun in had where its camera
+    /// looks. Each is found again in the frame that paints it, in the same order.
+    ids: Vec<String>,
+    /// The detail it is painted at, all of it: that of the frame it was begun in.
+    detail: f64,
 }
 
 thread_local! {
@@ -1673,13 +1687,14 @@ fn carry_picture(
 }
 
 /// Shows the kept picture where `blit` has it, on the paper, with what it does not reach
-/// painted for real and the frames' names over it: the frame of a camera that moves, and of
-/// one at rest whose exact picture is not whole yet.
+/// painted for real, or left bare, and the frames' names over it: the frame of a camera that
+/// moves, and of one at rest whose exact picture is not whole yet.
 fn show_kept(
     ctx: &CanvasRenderingContext2d,
     layers: &mut Layers,
     view: &PaintView,
     blit: &crate::render::scroll::MotionBlit,
+    strips: crate::render::append::Strips,
 ) {
     STATE.with(|s| s.borrow_mut().reset());
     FONT.with(|f| *f.borrow_mut() = None);
@@ -1694,11 +1709,99 @@ fn show_kept(
     let _ = ctx.draw_image_with_html_canvas_element(&layers.front, 0.0, 0.0);
     // Then what the picture does not reach, painted for real.
     let exposed = blit.exposed(w, h);
-    if !exposed.is_empty() {
+    if !exposed.is_empty() && strips == crate::render::append::Strips::Painted {
         paint_board(ctx, view, Some(&exposed), Sheet::Painted);
     }
     paint_frame_names(ctx, view);
     layers.over = None;
+}
+
+/// Paints the next part of the picture of the board for `camera`, further out than the
+/// frame's, into the second canvas: what [`paint_slice`] does for the board at rest, of what
+/// the frame it was begun in had where `camera` looks. Begun again when `later` is of another
+/// camera or another board, or holds what this frame no longer has; `None` when the browser
+/// refused the canvas.
+fn paint_later(
+    layers: &mut Layers,
+    view: &PaintView,
+    key: crate::render::scroll::LayerKey,
+    later: Option<Later>,
+    camera: crate::camera::Camera,
+) -> Option<Later> {
+    use crate::render::append::{Slices, SLICE_AT_MOST, SLICE_MS};
+    if layers.above.is_none() {
+        layers.above = make_layer(layers.device.0, layers.device.1);
+    }
+    let (_, ctx) = layers.above.as_ref()?;
+    let scale = camera.scale;
+    let key = crate::render::scroll::LayerKey { scale, ..key };
+    let begin = || {
+        let screen = crate::camera::visible_world_rect(camera, view.width, view.height);
+        let shown = |element: &&&DrawElement| {
+            let moved = view.motion.get(element.id.as_str());
+            crate::render::bounds::intersects_viewport_shown(element, moved, &screen)
+        };
+        let ids: Vec<String> = view
+            .elements
+            .iter()
+            .filter(shown)
+            .map(|element| element.id.clone())
+            .collect();
+        let slices = Slices {
+            key,
+            camera,
+            of: ids.len(),
+            done: 0,
+            over: None,
+        };
+        Later {
+            slices,
+            ids,
+            detail: view.detail_scale,
+        }
+    };
+    // Each where this frame has it, in the order they were taken in.
+    let next = |later: &Later| {
+        let most = (later.slices.done + SLICE_AT_MOST).min(later.slices.of);
+        let mut here = view.elements.iter();
+        let found: Option<Vec<&DrawElement>> = later.ids[later.slices.done..most]
+            .iter()
+            .map(|id| here.find(|element| element.id == *id).copied())
+            .collect();
+        found
+    };
+    let mut later = later
+        .filter(|later| (later.slices.key, later.slices.camera) == (key, camera))
+        .unwrap_or_else(begin);
+    let elements = match next(&later) {
+        Some(elements) => elements,
+        None => {
+            later = begin();
+            next(&later)?
+        }
+    };
+    let there = PaintView {
+        camera,
+        detail_scale: later.detail,
+        ..view.clone()
+    };
+    if later.slices.done == 0 {
+        paint_layer(ctx, &there, &[], true);
+    }
+    STATE.with(|s| s.borrow_mut().reset());
+    FONT.with(|f| *f.borrow_mut() = None);
+    ctx.save();
+    ctx.set_global_alpha(1.0);
+    let started = super::now_ms();
+    for part in elements.chunks(64) {
+        paint_elements(ctx, &there, part);
+        later.slices.done += part.len();
+        if super::now_ms() - started >= SLICE_MS {
+            break;
+        }
+    }
+    ctx.restore();
+    Some(later)
 }
 
 /// Paints the next part of the exact picture of `view` into the second canvas: the paper and
@@ -2106,7 +2209,7 @@ fn paint_board(
 
 impl Painter for CanvasPainter<'_> {
     fn paint(&mut self, view: &PaintView) {
-        use crate::render::append::{plan_moving, plan_slices, plan_still, Kept};
+        use crate::render::append::{plan_moving, plan_slices, plan_still, Kept, Strips};
         use crate::render::scroll::{is_on_the_screen, over_the_picture, LayerPlan};
 
         follow_ink(&view.theme, true);
@@ -2138,6 +2241,7 @@ impl Painter for CanvasPainter<'_> {
                     above_painted: None,
                     base: None,
                     slices: None,
+                    later: None,
                 });
             }
             let layers = slot.as_mut().expect("just built");
@@ -2152,9 +2256,9 @@ impl Painter for CanvasPainter<'_> {
             // the camera moves it is, with nothing kept in it, for the picture to be carried
             // through.
             // Nor while the exact picture is being painted into it, a part a frame.
-            let slices = layers.slices.take();
+            let (slices, later) = (layers.slices.take(), layers.later.take());
             let spare_is_free = !live || layers.above_painted.is_none();
-            if !view.in_motion && slices.is_none() && spare_is_free {
+            if !view.in_motion && slices.is_none() && later.is_none() && spare_is_free {
                 layers.above = None;
             }
             if live {
@@ -2164,17 +2268,19 @@ impl Painter for CanvasPainter<'_> {
 
             // While the camera is moving, the last picture moved or scaled to where the
             // camera is now, instead of the whole board painted again — see `plan_moving`.
-            if let Some(moving) = plan_moving(&mut layers.painted, &mut layers.base, view) {
-                let repainted = matches!(moving.kept, Kept::Ahead(_));
-                count_plan(u32::from(repainted), u32::from(!repainted), 0);
-                match moving.kept {
-                    Kept::AsItIs => {}
+            let on_its_way = later.as_ref().map(|later| later.slices.camera);
+            let moving = plan_moving(&mut layers.painted, &mut layers.base, view, on_its_way);
+            if let Some(moving) = moving {
+                let (mut blit, mut strips) = (moving.blit, Strips::Painted);
+                let repainted = match moving.kept {
+                    Kept::AsItIs => false,
                     Kept::Carried(carry) => {
                         if carry_picture(layers, view, &carry).is_none() {
                             // The picture is still where it was, and recorded elsewhere.
                             layers.painted = None;
                             return None;
                         }
+                        false
                     }
                     Kept::Ahead(camera) => {
                         let ahead = PaintView {
@@ -2182,9 +2288,60 @@ impl Painter for CanvasPainter<'_> {
                             ..view.clone()
                         };
                         paint_board(&layers.front_ctx, &ahead, None, Sheet::Painted);
+                        true
                     }
-                }
-                show_kept(ctx, layers, view, &moving.blit);
+                    Kept::Later(camera) => match paint_later(layers, view, key, later, camera) {
+                        Some(later) if later.slices.done < later.slices.of => {
+                            layers.later = Some(later);
+                            strips = Strips::Bare;
+                            unfinished.set(true);
+                            false
+                        }
+                        // Whole, and the kept picture from here on. Or the canvas was
+                        // refused, and it is painted at once, as it was before.
+                        made => {
+                            match (made, layers.above.take()) {
+                                (Some(_), Some((canvas, canvas_ctx))) => {
+                                    let front = std::mem::replace(&mut layers.front, canvas);
+                                    let front_ctx =
+                                        std::mem::replace(&mut layers.front_ctx, canvas_ctx);
+                                    layers.above = Some((front, front_ctx));
+                                }
+                                (_, spare) => {
+                                    layers.above = spare;
+                                    let ahead = PaintView {
+                                        camera,
+                                        ..view.clone()
+                                    };
+                                    paint_board(&layers.front_ctx, &ahead, None, Sheet::Painted);
+                                }
+                            }
+                            let scale = camera.scale;
+                            let there = crate::render::scroll::LayerKey { scale, ..key };
+                            layers.painted = Some((there, camera));
+                            let whole = crate::render::append::PictureBase::whole(view);
+                            layers.base = Some((whole, chrome_digest(view)));
+                            let (w, h) = (f64::from(device.0), f64::from(device.1));
+                            let reach = crate::render::scroll::Reach::HEAVY;
+                            let shown = crate::render::scroll::plan_motion_within(
+                                reach,
+                                camera,
+                                view.camera,
+                                dpr,
+                                w,
+                                h,
+                            );
+                            let Some(shown) = shown else {
+                                layers.painted = None;
+                                return None;
+                            };
+                            blit = shown;
+                            true
+                        }
+                    },
+                };
+                count_plan(u32::from(repainted), u32::from(!repainted), 0);
+                show_kept(ctx, layers, view, &blit, strips);
                 return Some(repainted);
             }
 
@@ -2216,14 +2373,19 @@ impl Painter for CanvasPainter<'_> {
                     // A board too heavy to paint inside a frame is painted a part a frame
                     // into the second canvas, with the picture it had shown where the camera
                     // is: whole in one frame, it stood still each time the camera came to rest.
-                    let sliced = plan_slices(layers.painted, view)
-                        .and_then(|blit| Some((blit, paint_slice(layers, view, key, slices)?)));
+                    // What the kept picture does not reach is left bare if the frames before
+                    // this one left it so: for a picture on its way, or for this very one.
+                    let this_one =
+                        slices.filter(|slices| (slices.key, slices.camera) == (key, view.camera));
+                    let bare = later.is_some() || this_one.is_some();
+                    let sliced = plan_slices(layers.painted, view, bare)
+                        .and_then(|shown| Some((shown, paint_slice(layers, view, key, this_one)?)));
                     match sliced {
-                        Some((blit, mut slices)) if slices.done < slices.of => {
+                        Some(((blit, strips), mut slices)) if slices.done < slices.of => {
                             // Shown once, and again when what is over it changes: the
                             // picture under it is the same for as long as this one is made.
                             if slices.over.is_none() || slices.over != over {
-                                show_kept(ctx, layers, view, &blit);
+                                show_kept(ctx, layers, view, &blit, strips);
                             }
                             slices.over = over;
                             layers.slices = Some(slices);

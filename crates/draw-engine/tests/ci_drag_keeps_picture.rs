@@ -104,7 +104,7 @@ impl Kept {
 
     /// A frame of `view` made of the picture kept before, when one may be.
     fn moving(&mut self, view: &PaintView) -> bool {
-        let Some(moving) = plan_moving(&mut self.picture, &mut self.base, view) else {
+        let Some(moving) = plan_moving(&mut self.picture, &mut self.base, view, None) else {
             return false;
         };
         match moving.kept {
@@ -116,6 +116,16 @@ impl Kept {
             Moved::Ahead(_) => {
                 self.drawn += 1;
                 self.held = painted(&view.elements, view);
+            }
+            // A picture on its way, taken as whole at once: what it holds is the same, and
+            // it is recorded when it is whole, as the painter does.
+            Moved::Later(camera) => {
+                self.drawn += 1;
+                self.held = painted(&view.elements, view);
+                let scale = camera.scale;
+                let key = layer_key(view);
+                self.picture = Some((LayerKey { scale, ..key }, camera));
+                self.base = Some((PictureBase::whole(view), chrome_digest(view)));
             }
         }
         let all = screen(view);

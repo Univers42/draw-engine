@@ -1235,7 +1235,9 @@ fn a_smooth_scene_is_laid_end_to_end_on_its_own_clock_to_the_last_bit() {
 
 use draw_engine::render::bounds::intersects_viewport_shown;
 use draw_engine::render::reveal::travels;
-use draw_engine::render::scroll::{kept_key, layer_key, live_span, motion_cull, KeptPart};
+use draw_engine::render::scroll::{
+    kept_key, layer_key, live_span, motion_cull, KeptPart, MOTION_AHEAD,
+};
 use draw_engine::scene::frame::{frame_clip_bounds, needs_frame_clip};
 use draw_engine::scene::motion::{scene_motion_arriving, Motion, MotionKind, Moved};
 use draw_engine::scene::rig::Joint;
@@ -1434,7 +1436,7 @@ fn painted(engine: &DrawEngine) -> (Vec<Painted>, WorldBounds) {
     let view = engine.paint_view();
     let window = visible_world_rect(view.camera, view.width, view.height);
     let visible = if view.in_motion {
-        motion_cull(window)
+        motion_cull(window, MOTION_AHEAD)
     } else {
         window
     };

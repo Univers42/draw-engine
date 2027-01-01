@@ -980,7 +980,8 @@ impl DrawEngine {
     pub(super) fn painted_rect(&self) -> WorldBounds {
         let visible = crate::camera::visible_world_rect(self.camera, self.width, self.height);
         if self.in_motion() {
-            crate::render::scroll::motion_cull(visible)
+            let ahead = crate::render::scroll::ahead_of(self.scene.total_len());
+            crate::render::scroll::motion_cull(visible, ahead)
         } else {
             visible
         }
