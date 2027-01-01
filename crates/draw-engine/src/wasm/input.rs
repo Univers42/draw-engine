@@ -287,6 +287,36 @@ impl WasmEngine {
         serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into())
     }
 
+    /// Which of the scenes turned over (their ids, as JSON) a point of the screen is on, and
+    /// whether on its edge: `{id, edge}` as JSON, or `null`. See `DrawEngine::turned_scene_at`.
+    #[wasm_bindgen(js_name = turnedSceneAt)]
+    pub fn turned_scene_at(&self, turned_json: &str, sx: f64, sy: f64) -> String {
+        let turned: Vec<String> = serde_json::from_str(turned_json).unwrap_or_default();
+        let hit = self.cell.borrow().engine.turned_scene_at(&turned, sx, sy);
+        serde_json::to_string(&hit).unwrap_or_else(|_| "null".into())
+    }
+
+    /// The press about to begin takes this scene, by the edge of its card.
+    #[wasm_bindgen(js_name = pressScene)]
+    pub fn press_scene(&self, frame_id: &str) {
+        self.cell.borrow_mut().engine.press_scene(frame_id);
+    }
+
+    /// Paints a small picture of a scene into `canvas`, `longest` pixels on its longer side,
+    /// which it is given; but not when it would be the one that is on it, `was`. Which picture
+    /// that now is; `undefined` with no such scene. See `DrawEngine::scene_picture`.
+    #[wasm_bindgen(js_name = paintScenePicture)]
+    pub fn paint_scene_picture(
+        &self,
+        frame_id: &str,
+        canvas: &web_sys::HtmlCanvasElement,
+        longest: f64,
+        was: &str,
+    ) -> Option<String> {
+        let cell = self.cell.borrow();
+        super::thumbnail::scene_picture(&cell.engine, &cell.paths, frame_id, canvas, longest, was)
+    }
+
     #[wasm_bindgen(js_name = getTool)]
     pub fn get_tool(&self) -> String {
         self.cell.borrow().engine.get_tool().as_str().to_string()
@@ -835,6 +865,19 @@ impl WasmEngine {
         let fitted = self.cell.borrow_mut().engine.zoom_to_fit_scene(frame_id);
         self.flush();
         fitted
+    }
+
+    /// Goes to a scene, near enough to write on it: `width` by `height` pixels of it at least.
+    /// See `DrawEngine::zoom_to_write_on`.
+    #[wasm_bindgen(js_name = zoomToWriteOn)]
+    pub fn zoom_to_write_on(&self, frame_id: &str, width: f64, height: f64) -> bool {
+        let there = self
+            .cell
+            .borrow_mut()
+            .engine
+            .zoom_to_write_on(frame_id, width, height);
+        self.flush();
+        there
     }
 
     #[wasm_bindgen(js_name = zoomToFitSelection)]

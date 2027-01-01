@@ -818,6 +818,13 @@ export interface SceneBox {
   clear: boolean;
 }
 
+/** The scene turned over that a point is on (`DrawEngine.turnedSceneAt`). */
+export interface TurnedScene {
+  id: string;
+  /** On its edge, where a press takes the scene, and not on its back. */
+  edge: boolean;
+}
+
 /**
  * A double click opened the input over a frame's name label — Excalidraw's
  * `editingFrame` (`App.tsx@1118751f:2219-2261`, `:2334-2340`). Screen pixels, like

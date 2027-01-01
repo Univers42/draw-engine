@@ -6,9 +6,13 @@
 //! painted under it, as an embed's page would ([`super::image::EmbedFrame`]).
 
 use crate::camera::{Point, WorldBounds};
-use crate::engine::DrawEngine;
+use crate::engine::{DrawEngine, PaintView};
+use crate::export::{thumbnail_options, ExportFrame, ExportScope, ExportScopeKind};
 use crate::render::bounds::intersects_viewport;
-use crate::scene::geometry::{element_outline_bounds, segment_hits_clipped, segment_hits_element};
+use crate::render::ink::PaintedFor;
+use crate::scene::geometry::{
+    element_outline_bounds, hit_test_element, segment_hits_clipped, segment_hits_element,
+};
 use crate::scene::{frame_clip_bounds, frame_display_name, is_frame, scene_order, DrawElement};
 use std::collections::HashMap;
 
@@ -50,6 +54,15 @@ pub struct SceneBox {
     pub clear: bool,
 }
 
+/// The scene that is turned over under a point of the screen.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct TurnedScene {
+    pub id: String,
+    /// The point is on the edge of its frame, where a press takes the scene
+    /// ([`DrawEngine::press_scene`]), and not on the back of it.
+    pub edge: bool,
+}
+
 /// The room from `from` to `to`, or all of a window `length` long when the chrome leaves none.
 fn room_between(from: f64, to: f64, length: f64) -> (f64, f64) {
     if to > from {
@@ -80,6 +93,14 @@ fn holds(outer: WorldBounds, inner: WorldBounds) -> bool {
         && outer.min_y <= inner.min_y
         && outer.max_x >= inner.max_x
         && outer.max_y >= inner.max_y
+}
+
+/// Whether the two have any of their room in common.
+fn overlaps(one: WorldBounds, other: WorldBounds) -> bool {
+    one.min_x < other.max_x
+        && one.max_x > other.min_x
+        && one.min_y < other.max_y
+        && one.max_y > other.min_y
 }
 
 impl DrawEngine {
@@ -208,6 +229,137 @@ impl DrawEngine {
             .filter(|place| place.drawn)
             .map(|place| place.id.to_owned())
             .collect()
+    }
+
+    /// Which of the scenes `turned` over a point of the screen is on, the one on top where two
+    /// lie over each other: on its back, or on its edge, which answers **where the edge of its
+    /// front does** — to the tool that takes things, as far out of the line and as far in as
+    /// any outline ([`Self::collision_tolerance`]), and not when it is locked or somebody else
+    /// has it. But never further in than a quarter of its shorter side: the middle of the
+    /// smallest is its back.
+    ///
+    /// Out of the line only over the back of another: anywhere else what is there is the
+    /// board's to find, as it is on the front.
+    pub fn turned_scene_at(&self, turned: &[String], sx: f64, sy: f64) -> Option<TurnedScene> {
+        let at = self.screen_to_world(sx, sy);
+        let previews = self.previews();
+        let reach = self.collision_tolerance();
+        let mut beside: Option<&str> = None;
+        for element in self.scene.iter_ordered().rev() {
+            if element.is_deleted || !is_frame(element) || !turned.contains(&element.id) {
+                continue;
+            }
+            let frame = Self::as_shown(element, &previews);
+            let bounds = frame_clip_bounds(frame);
+            let (wide, high) = (bounds.max_x - bounds.min_x, bounds.max_y - bounds.min_y);
+            let inside = at.x >= bounds.min_x
+                && at.x <= bounds.max_x
+                && at.y >= bounds.min_y
+                && at.y <= bounds.max_y;
+            let reach = if inside {
+                reach.min(wide.min(high) / 4.0)
+            } else {
+                reach
+            };
+            let edge = self.tool == crate::engine::DrawTool::Select
+                && !self.untouchable(element)
+                && hit_test_element(frame, at.x, at.y, reach);
+            if inside {
+                return Some(TurnedScene {
+                    id: beside.unwrap_or(&element.id).to_owned(),
+                    edge: edge || beside.is_some(),
+                });
+            }
+            if edge && beside.is_none() {
+                beside = Some(&element.id);
+            }
+        }
+        None
+    }
+
+    /// The press about to begin takes scene `frame` ([`Self::begin_pointer`]): it is on the
+    /// edge of its card ([`Self::turned_scene_at`]), which covers what is drawn over that edge.
+    pub fn press_scene(&mut self, frame: &str) {
+        self.pressed_scene = Some(frame.to_owned());
+    }
+
+    /// A picture of what is drawn in scene `frame`, `longest` pixels on its longer side: what is
+    /// its own, what is in a scene in it, and what lies over it and is in no scene. Not a scene
+    /// that only lies over it, nor what that holds. `None` for what is not a scene.
+    pub fn scene_picture(&self, frame: &str, longest: f64) -> Option<ExportScope<'_>> {
+        let frame = self.live_frame(frame)?;
+        let options = thumbnail_options(false);
+        // The scene and every one in it, however deep. Each is added once, so frames that say
+        // they are in each other end it.
+        let mut scenes = std::collections::HashSet::from([frame.id.as_str()]);
+        loop {
+            let known = scenes.len();
+            for inner in self.scene.iter_ordered().filter(|el| is_frame(el)) {
+                if inner
+                    .frame_id
+                    .as_deref()
+                    .is_some_and(|id| scenes.contains(id))
+                {
+                    scenes.insert(&inner.id);
+                }
+            }
+            if scenes.len() == known {
+                break;
+            }
+        }
+        let area = frame_clip_bounds(frame);
+        let elements = self
+            .scene
+            .iter_ordered()
+            .filter(|element| !element.is_deleted && !element.is_underlay() && !is_frame(element))
+            .filter(|element| match element.frame_id.as_deref() {
+                Some(owner) => scenes.contains(owner),
+                None => overlaps(element_outline_bounds(element), area),
+            })
+            .collect();
+        let mut target = ExportFrame::of_frame(frame, &options);
+        target.frame_labels = false;
+        target.frame_clip = true;
+        target.scale = longest / target.width.max(target.height);
+        target.scale.is_finite().then_some(ExportScope {
+            frame: target,
+            elements,
+            kind: ExportScopeKind::Selection,
+        })
+    }
+
+    /// What a picture of `scope` ([`Self::scene_picture`]) is painted from: framed as an
+    /// export of it is, and **the board's picture, not a file's**. It is looked at on the
+    /// board, beside what it is of, and is neither kept nor sent, so the lines in no colour
+    /// are left out of it as they are there (`render/ink.rs` › `PaintedFor`).
+    pub fn scene_picture_view<'a>(&'a self, scope: &ExportScope<'a>) -> PaintView<'a> {
+        let mut view = self.export_view_of(&scope.frame, &scope.elements);
+        view.painted_for = PaintedFor::Board;
+        view
+    }
+
+    /// What a picture of `scope` ([`Self::scene_picture`]) is painted from, in one number: the
+    /// same as long as the same is drawn there, whatever else on the board has changed. So a
+    /// host paints again only the scene that is another, and none for a word written on one.
+    pub fn scene_picture_stamp(&self, scope: &ExportScope) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut stamp = std::collections::hash_map::DefaultHasher::new();
+        // A font that arrives changes what is painted and nothing in the scene.
+        self.fonts_epoch().hash(&mut stamp);
+        format!("{:?}", self.theme()).hash(&mut stamp);
+        for side in [
+            scope.frame.width,
+            scope.frame.height,
+            scope.frame.scale,
+            scope.frame.camera().x,
+            scope.frame.camera().y,
+        ] {
+            side.to_bits().hash(&mut stamp);
+        }
+        for element in &scope.elements {
+            (&element.id, element.version, element.version_nonce).hash(&mut stamp);
+        }
+        stamp.finish()
     }
 
     /// Where the words of a box on the screen go, and whether they are all in the room the

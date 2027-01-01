@@ -57,6 +57,7 @@ import type {
   RestoreOutcome,
   Sampled,
   SceneBox,
+  TurnedScene,
   ScenePlan,
   SceneShape,
   SceneVoice,
@@ -304,6 +305,12 @@ export class DrawEngine {
    *  picture just laid in it. Selects nothing. Whether there is such a scene. */
   zoomToFitScene(frameId: string): boolean {
     return this.inner.zoomToFitScene(frameId);
+  }
+
+  /** The scene `frameId`, near enough to write on it: as {@link zoomToFitScene} has it, and
+   *  closer until it is `width` by `height` pixels, or as much as the room holds of that. */
+  zoomToWriteOn(frameId: string, width: number, height: number): boolean {
+    return this.inner.zoomToWriteOn(frameId, width, height);
   }
 
   /** Shift+2: the selection — everything when nothing is — no closer than 100%. */
@@ -626,6 +633,37 @@ export class DrawEngine {
    */
   scenesDrawnBeside(gap: number, size: number): string[] {
     return parseJson<string[]>(this.inner.scenesDrawnBeside(gap, size), []);
+  }
+
+  /**
+   * Which of the scenes `turned` over a point of the canvas is on, the one on top: on its back,
+   * or on its edge, which answers where the edge of its front does. `null` on none.
+   */
+  turnedSceneAt(turned: readonly string[], sx: number, sy: number): TurnedScene | null {
+    return parseJson<TurnedScene | null>(
+      this.inner.turnedSceneAt(JSON.stringify(turned), sx, sy),
+      null,
+    );
+  }
+
+  /** The press about to begin takes scene `frameId`, whatever is drawn over it there: it is on
+   *  the edge of its card. */
+  pressScene(frameId: string): void {
+    this.inner.pressScene(frameId);
+  }
+
+  /**
+   * Paints what is drawn in scene `frameId` into `canvas`, `longest` pixels on its longer side:
+   * not the scenes that lie over it. Answers which picture that is; given it again as `was`, it
+   * paints only if the scene has changed since. `undefined` with no such scene.
+   */
+  paintScenePicture(
+    frameId: string,
+    canvas: HTMLCanvasElement,
+    longest: number,
+    was: string,
+  ): string | undefined {
+    return this.inner.paintScenePicture(frameId, canvas, longest, was);
   }
 
   insertImage(

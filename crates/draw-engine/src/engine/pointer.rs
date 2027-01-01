@@ -85,6 +85,7 @@ impl DrawEngine {
         self.closing_press = false;
         self.track_pointer(sx, sy);
         self.begin_pointer_step(sx, sy, additive, duplicate);
+        self.pressed_scene = None;
         // A press on the board is back to the drawing: the pose looked at is let go —
         // after the press has been read, so that what it landed on was found where it
         // was shown (`Self::element_at`).
@@ -850,7 +851,9 @@ impl DrawEngine {
             }
         }
 
-        if let Some(hit) = self.pressed_at(sx, sy).cloned() {
+        let edge = self.pressed_scene.take();
+        let hit = edge.and_then(|id| self.live_frame(&id));
+        if let Some(hit) = hit.or_else(|| self.pressed_at(sx, sy)).cloned() {
             // A press on a text, or the shape of a label, that was *already* the sole
             // selection reopens it for typing at the click if the release turns out to be
             // one — `wasAddedToSelection` (`App.tsx@1118751f:12402-12428`). Read from the

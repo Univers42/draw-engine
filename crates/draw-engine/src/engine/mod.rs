@@ -87,7 +87,7 @@ pub use rig::{
     JOINT_SNAP_PX, PIN_NEAR_SNAPS,
 };
 pub use sample::{sampled_colour, Sampled, SAMPLE_SIDE};
-pub use scene_boxes::{SceneBox, SceneSheet};
+pub use scene_boxes::{SceneBox, SceneSheet, TurnedScene};
 pub use script::CaptionAfter;
 pub(crate) use selection_style::Counted;
 pub use selection_style::{ArrowType, ColorDomain, Edges, SelectionStyle, WidthUnit};
@@ -449,6 +449,9 @@ pub struct DrawEngine {
     settled_selection: std::rc::Rc<stamp::SelectionState>,
     /// Between a press and its release, when what the press selects is not settled yet.
     pointer_open: bool,
+    /// The scene the next press takes, whatever is over its edge there
+    /// ([`Self::press_scene`]).
+    pressed_scene: Option<String>,
     /// While several edits are being made as one: each would commit a step of its own,
     /// and commits nothing until this is let go ([`Self::edit_elements`]).
     history_held: bool,
@@ -618,6 +621,7 @@ impl DrawEngine {
             history_seq: 0,
             settled_selection: std::rc::Rc::default(),
             pointer_open: false,
+            pressed_scene: None,
             history_held: false,
             secondary_pan: None,
             suppress_next_context_menu: false,
