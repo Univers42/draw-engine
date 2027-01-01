@@ -153,7 +153,7 @@ const element = (id, x, colour, more) => ({
   ...more,
 });
 
-/** The board of `elements`, at rest, and what of it is on the screen. */
+/** The board of `elements`, at rest, and what of it is on the screen: nothing of it twice. */
 function board(elements) {
   const canvas = new HTMLCanvasElement();
   const engine = new DrawEngine(canvas);
@@ -163,7 +163,11 @@ function board(elements) {
   const inColour = (colour) => canvas.context.marks.filter((mark) => mark.colour === colour);
   const seen = (...colours) => {
     settle();
-    return colours.map((colour) => inColour(colour).length > 0);
+    return colours.map((colour) => {
+      const marks = inColour(colour).map((mark) => JSON.stringify(mark));
+      assert.equal(new Set(marks).size, marks.length, `${colour} is painted twice`);
+      return marks.length > 0;
+    });
   };
   return { engine, inColour, seen };
 }
