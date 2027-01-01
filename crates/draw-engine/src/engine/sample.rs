@@ -208,7 +208,7 @@ impl DrawEngine {
         );
         let under: Vec<&DrawElement> = under.iter().map(|(element, _)| element).collect();
         view.frame_clips
-            .extend(self.clips_of(&under, &self.sight()));
+            .extend(self.clips_of(&under, &[], &self.sight()));
         view
     }
 

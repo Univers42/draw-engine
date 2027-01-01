@@ -382,6 +382,9 @@ pub struct DrawEngine {
     /// What was worked out for the picture on screen, and the film it was worked out from
     /// (`seen.rs`). Derived, and never needed.
     seen: seen::SeenKept,
+    /// Whether its frame cuts each still thing, from one frame painted to the next
+    /// (`frame.rs` › `clips_of`). Derived, and never needed.
+    cuts_kept: std::cell::RefCell<frame::CutsKept>,
     /// When each element of the scene being played has arrived, in the scene's clock: the
     /// end of its entrance. What its motion is taken up from. Empty at rest.
     arrivals: HashMap<String, f64>,
@@ -596,6 +599,7 @@ impl DrawEngine {
             moving: false,
             motion_shown: HashMap::new(),
             seen: seen::SeenKept::default(),
+            cuts_kept: std::cell::RefCell::default(),
             act_preview: None,
             animation_preview: None,
             arrivals: HashMap::new(),

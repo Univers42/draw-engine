@@ -215,6 +215,10 @@ impl<'a> PaintView<'a> {
     }
 }
 
+thread_local! {
+    static CUTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// The edge of its frame for each child that pokes out of it, by child id.
 type FrameClips = std::collections::HashMap<String, WorldBounds>;
 /// What peers are doing right now, by id (`peers.rs`).
@@ -236,6 +240,21 @@ pub(super) struct Sight<'a> {
     groups: std::cell::OnceCell<std::collections::HashMap<&'a str, Vec<&'a DrawElement>>>,
     /// Whether any of a group overlaps a frame, by the two ids, as far as it has been asked.
     reached: std::cell::RefCell<std::collections::HashMap<(&'a str, &'a str), bool>>,
+}
+/// Whether its frame cuts each still thing of the board, by its place in the scene: what
+/// [`DrawEngine::clips_of`] keeps from one frame painted to the next, for a board that is only
+/// panned over, or has one thing of it dragged, has the same answers.
+///
+/// The yes or no alone. The edge it is cut at is looked up for every frame.
+#[derive(Default)]
+pub(super) struct CutsKept {
+    /// The static revision these are of and, while a show is on, the revision as well: what a
+    /// show moves is live and its group is not ([`DrawEngine::live_ids`]), so one of a group can
+    /// be written then with the static revision standing still.
+    of: (u64, Option<u64>),
+    /// Read with `get`, and a place that is not there is one to work out: an index out of range
+    /// would be a board that never paints again.
+    cut: Vec<Option<bool>>,
 }
 /// Each frame's name anchor, with its label and the frame it belongs to.
 type FrameNames = Vec<(crate::camera::Point, String, String)>;
@@ -408,18 +427,68 @@ impl DrawEngine {
     /// `sight` has what of it a peer is changing, as `painted` has it: a frame is where it
     /// is **shown**, as its children are (`staticScene.ts@1118751f:361-365`). The default one
     /// for a picture of the stored scene, whatever is being dragged ([`Self::export_view_of`]).
+    ///
+    /// `places` has the place in the scene of each of `painted` that is the stored element
+    /// itself, for its answer to be kept ([`CutsKept`]): `None`, or nothing that far along, for
+    /// a piece, a copy or a peer's preview, which has the id of a stored one and not its shape.
+    ///
+    /// A kept answer holds while something else is live, since what it was worked out from
+    /// cannot change without the static revision. The thing and its shape are not live, or
+    /// nothing is kept of it. Its frame is not, for what changes a frame has its children live
+    /// with it (`live.rs` › `changed_by`). Its group is asked only for one that lies outside its
+    /// frame, which is live itself as soon as one of the group is (`live.rs` › `clipped_with`).
+    /// The painter's picture of everything else rests on the same. With a peer's preview in
+    /// sight no kept answer is read and none is written: a preview is in no revision.
     pub(super) fn clips_of<'a>(
         &'a self,
         painted: &[&DrawElement],
+        places: &[Option<usize>],
         sight: &Sight<'a>,
     ) -> FrameClips {
-        painted
-            .iter()
-            .filter_map(|child| {
-                let frame = self.frame_cutting(child, false, sight)?;
-                Some((child.id.clone(), crate::scene::frame_clip_bounds(frame)))
-            })
-            .collect()
+        let mut kept = self.cuts_kept.borrow_mut();
+        let showing = !self.show_live.is_empty();
+        let of = (
+            self.scene.static_revision(),
+            showing.then(|| self.scene.revision()),
+        );
+        if kept.of != of {
+            kept.of = of;
+            kept.cut.clear();
+            kept.cut.resize(self.scene.total_len(), None);
+        }
+        let live = self.scene.live();
+        let is_live = |child: &DrawElement| {
+            live.contains(&child.id)
+                || (child.container_id.as_ref()).is_some_and(|shape| live.contains(shape))
+        };
+        let mut clips = FrameClips::new();
+        for (i, child) in painted.iter().enumerate() {
+            let place = places.get(i).copied().flatten();
+            let row = place
+                .filter(|_| sight.previews.is_empty())
+                .and_then(|place| kept.cut.get_mut(place));
+            let known = row.as_ref().and_then(|row| **row);
+            debug_assert!(
+                known.is_none_or(|cut| cut
+                    == self
+                        .frame_over(child, sight)
+                        .is_some_and(|(owner, frame)| self.cuts(frame, owner, sight))),
+                "a kept cut is not the one there is now: {}",
+                child.id
+            );
+            let frame = match known {
+                Some(false) => None,
+                Some(true) => self.frame_over(child, sight).map(|(_, frame)| frame),
+                None => self.frame_cutting(child, false, sight),
+            };
+            if let (Some(row), None) = (row, known) {
+                *row = (!is_live(child)).then_some(frame.is_some());
+            }
+            if let Some(frame) = frame {
+                clips.insert(child.id.clone(), crate::scene::frame_clip_bounds(frame));
+            }
+        }
+        clips
     }
 
     /// The frame that cuts off what sticks out of it of `element`, or `None` when nothing is
@@ -439,6 +508,20 @@ impl DrawEngine {
         moved: bool,
         sight: &Sight<'a>,
     ) -> Option<&'a DrawElement> {
+        let (owner, frame) = self.frame_over(element, sight)?;
+        if !moved {
+            CUTS.with(|cuts| cuts.set(cuts.get() + 1));
+        }
+        (moved || self.cuts(frame, owner, sight)).then_some(frame)
+    }
+
+    /// The frame `element` is in as it is shown, with what of it is held against that frame: its
+    /// shape, for a label.
+    fn frame_over<'e, 'a: 'e>(
+        &'a self,
+        element: &'e DrawElement,
+        sight: &Sight<'a>,
+    ) -> Option<(&'e DrawElement, &'a DrawElement)> {
         let shape = element.container_id.as_deref().and_then(|id| {
             sight
                 .previews
@@ -454,11 +537,18 @@ impl DrawEngine {
                 .given_by_a_peer(owner, sight)
                 .unwrap_or(owner.frame_id.as_deref()),
         };
-        let frame = self.shown_frame(holder?, &sight.previews)?;
-        (moved
-            || crate::scene::needs_frame_clip(owner, frame)
-            || self.cut_with_its_group(owner, frame, sight))
-        .then_some(frame)
+        Some((owner, self.shown_frame(holder?, &sight.previews)?))
+    }
+
+    /// Whether `frame` cuts `owner`, which is in it: by its own shape, or by its group's.
+    fn cuts<'a>(&'a self, frame: &'a DrawElement, owner: &DrawElement, sight: &Sight<'a>) -> bool {
+        crate::scene::needs_frame_clip(owner, frame) || self.cut_with_its_group(owner, frame, sight)
+    }
+
+    /// How many times a thing in a frame was asked whether the frame cuts it, on this thread. A
+    /// running total, for tests: read it either side.
+    pub fn debug_cuts_worked_out() -> u64 {
+        CUTS.with(std::cell::Cell::get)
     }
 
     /// The frame `element` will be in, once a peer lets go of others of its group that they drag:
@@ -853,7 +943,7 @@ impl DrawEngine {
         frame: &crate::export::ExportFrame,
     ) -> (FrameClips, FrameNames) {
         let clips = if frame.frame_clip {
-            self.clips_of(painted, &Sight::default())
+            self.clips_of(painted, &[], &Sight::default())
         } else {
             FrameClips::new()
         };
@@ -1004,19 +1094,21 @@ impl DrawEngine {
         let cutting = !self.cutting.is_empty();
         let underlays = self.paints_underlays();
         let mut elements: Vec<&DrawElement> = Vec::new();
-        for element in self.scene.iter_ordered() {
+        // Beside them, where in the scene each is that is painted as it is stored.
+        let mut places: Vec<Option<usize>> = Vec::new();
+        for (place, stored) in self.scene.iter_places() {
             if cutting {
                 // What the eraser is cutting is painted as the pieces left of it, in its
                 // place in the stack: the document is not touched until the release, and
                 // this is the only place the cut shows before then (`cut.rs`). A label
                 // goes with an arrow the sweep has taken whole.
-                if let Some(pieces) = self.cutting.preview_of(&element.id) {
+                if let Some(pieces) = self.cutting.preview_of(&stored.id) {
                     elements.extend(pieces.iter().filter(|piece| {
                         crate::render::bounds::intersects_viewport(piece, &visible)
                     }));
                     continue;
                 }
-                let container_gone = element
+                let container_gone = stored
                     .container_id
                     .as_deref()
                     .and_then(|container| self.cutting.preview_of(container))
@@ -1026,9 +1118,9 @@ impl DrawEngine {
                 }
             }
             let element = previews
-                .get(element.id.as_str())
+                .get(stored.id.as_str())
                 .copied()
-                .unwrap_or_else(|| self.as_previewed(element));
+                .unwrap_or_else(|| self.as_previewed(stored));
             // On screen where the show has it at this moment, not where it is drawn: an
             // act carries a thing into sight, and out of it.
             if !element.is_deleted
@@ -1040,6 +1132,8 @@ impl DrawEngine {
                     &visible,
                 )
             {
+                places.resize(elements.len(), None);
+                places.push(std::ptr::eq(element, stored).then_some(place));
                 elements.push(element);
             }
         }
@@ -1055,7 +1149,7 @@ impl DrawEngine {
                 }
             }
         }
-        let mut frame_clips = self.clips_of(&elements, &sight);
+        let mut frame_clips = self.clips_of(&elements, &places, &sight);
         self.clip_what_the_show_moves(&mut frame_clips, &motion, &sight);
         // The flowchart cluster being previewed while Ctrl/Cmd is held: not in the scene
         // either, until the commit adds it. See `engine/flowchart.rs`.

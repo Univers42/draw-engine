@@ -2649,12 +2649,276 @@ fn a_path_through_the_edge_crosses_it_at_a_point_of_its_own_too() {
     assert!(is_cut_by(&engine, "child", "scene"));
 }
 
+// ---------------------------------------------- whether a frame cuts a thing, from frame to frame
+
+/// Ten boxes across the right edge of the scene.
+fn ten_across_the_edge() -> Vec<DrawElement> {
+    let mut board: Vec<_> = (0..10)
+        .map(|i| {
+            let at = [380.0, 30.0 + 25.0 * f64::from(i), 60.0, 20.0];
+            thing(&format!("across{i}"), at, Some("scene"))
+        })
+        .collect();
+    board.push(the_scene());
+    board
+}
+
+/// How many cuts painting `engine` works out.
+fn cuts_to_paint(engine: &DrawEngine) -> u64 {
+    let before = DrawEngine::debug_cuts_worked_out();
+    let clips = engine.paint_view().frame_clips.len();
+    assert!(clips >= 10, "setup: the ten are in sight, and cut");
+    DrawEngine::debug_cuts_worked_out() - before
+}
+
+#[test]
+fn whether_a_still_thing_is_cut_is_worked_out_once() {
+    let mut board = ten_across_the_edge();
+    board.push(thing("loose", [600.0, 400.0, 60.0, 40.0], None));
+    let mut engine = engine_with_scene(board);
+    assert_eq!(cuts_to_paint(&engine), 10, "the first frame asks of each");
+    engine.pan_by(7.0, 3.0);
+    let panned = cuts_to_paint(&engine);
+    engine.pan_by(-7.0, -3.0);
+
+    engine.set_tool(DrawTool::Freedraw);
+    engine.begin_pointer(500.0, 450.0, false, false);
+    engine.move_pointer(510.0, 460.0, false, false);
+    cuts_to_paint(&engine);
+    engine.move_pointer(520.0, 455.0, false, false);
+    let drawn = cuts_to_paint(&engine);
+    engine.end_pointer();
+
+    drag_to(&mut engine, (630.0, 420.0), (650.0, 440.0));
+    cuts_to_paint(&engine);
+    engine.move_pointer(660.0, 445.0, false, false);
+    let dragged = cuts_to_paint(&engine);
+    assert_eq!(
+        [panned, drawn, dragged],
+        [0, 0, 0],
+        "panned, mid-stroke, mid-drag"
+    );
+}
+
+type Steps = Vec<(&'static str, Box<dyn Fn(&mut DrawEngine)>)>;
+
+type Clips = std::collections::HashMap<String, WorldBounds>;
+
+/// What is cut, as an engine that has painted nothing of this board yet has it.
+fn cut_afresh(engine: &DrawEngine) -> Clips {
+    engine_with_scene(engine.get_scene())
+        .paint_view()
+        .frame_clips
+}
+
+/// Ana's edit of `id`, as it comes in.
+fn from_ana(engine: &mut DrawEngine, id: &str, edit: impl FnOnce(&mut DrawElement)) {
+    let mut element = the(engine, id);
+    edit(&mut element);
+    element.version += 1;
+    let patch = serde_json::json!({ "type": "osidraw", "elements": [element] });
+    assert!(engine.apply_remote_patch(&patch.to_string()), "{id}");
+}
+
 /// `part` lies across the edge of the scene and `far`, of its group, wholly outside it: `far`
 /// is out of sight for as long as `part` is over the frame.
 fn part_and_far() -> [DrawElement; 2] {
     let part = thing("part", [350.0, 100.0, 80.0, 60.0], Some("scene"));
     let far = thing("far", [600.0, 100.0, 80.0, 60.0], Some("scene"));
     [in_group(part, "g"), in_group(far, "g")]
+}
+
+/// What is kept of the last frame says nothing once the board has changed, whoever changed it
+/// and whatever was painted in between.
+#[test]
+fn what_is_cut_after_a_change_is_what_a_fresh_board_has() {
+    let mut shape = thing("shape", [200.0, 200.0, 80.0, 40.0], Some("scene"));
+    shape.bound_text_id = Some("label".into());
+    let mut label = text_at(210.0, 210.0, 60.0, 20.0);
+    label.id = "label".into();
+    label.text = Some("words".into());
+    label.container_id = Some("shape".into());
+    let inside = thing("inside", [60.0, 60.0, 60.0, 40.0], Some("scene"));
+    let [part, far] = part_and_far();
+    let mut scene = the_scene();
+    scene.path_step = Some(0);
+    let mut engine = engine_with_scene(vec![inside, shape, label, part, far, scene]);
+
+    let selected = |ids: &[&str], then: fn(&mut DrawEngine)| -> Box<dyn Fn(&mut DrawEngine)> {
+        let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+        Box::new(move |engine| {
+            engine.set_tool(DrawTool::Select);
+            engine.select(ids.clone());
+            then(engine);
+        })
+    };
+    let ana = |id: &'static str, edit: fn(&mut DrawElement)| -> Box<dyn Fn(&mut DrawEngine)> {
+        Box::new(move |engine| from_ana(engine, id, edit))
+    };
+    let undo = || -> Box<dyn Fn(&mut DrawEngine)> { Box::new(DrawEngine::undo) };
+    // Every one of them changes what is cut, or what of it is where.
+    let steps: Steps = vec![
+        ("moved", Box::new(|e| drag(e, (90.0, 80.0), (390.0, 80.0)))),
+        ("moved back", undo()),
+        ("moved again", Box::new(DrawEngine::redo)),
+        (
+            "flipped",
+            selected(&["inside", "shape"], |e| {
+                e.flip_selection(FlipAxis::Horizontal)
+            }),
+        ),
+        ("flipped back", undo()),
+        ("moved back again", undo()),
+        (
+            "resized",
+            selected(&["inside"], |e| {
+                resize_by(e, "inside", HandleKind::Se, (350.0, 0.0))
+            }),
+        ),
+        ("resized back", undo()),
+        (
+            "turned",
+            ana("inside", |el| {
+                (el.x, el.width, el.angle) = (0.0, 300.0, 1.5)
+            }),
+        ),
+        (
+            "turned back",
+            ana("inside", |el| {
+                (el.x, el.width, el.angle) = (60.0, 60.0, 0.0)
+            }),
+        ),
+        (
+            "frame moved",
+            Box::new(|e| move_frame(e, "scene", (20.0, 250.0), (0.0, 40.0))),
+        ),
+        ("frame moved back", undo()),
+        ("frame resized", ana("scene", |el| el.width = 230.0)),
+        ("frame resized back", ana("scene", |el| el.width = 380.0)),
+        (
+            "frame deleted",
+            selected(&["scene"], DrawEngine::delete_selection),
+        ),
+        ("frame back", undo()),
+        ("out of the frame", ana("part", |el| el.frame_id = None)),
+        (
+            "in it",
+            ana("part", |el| el.frame_id = Some("scene".into())),
+        ),
+        ("out of the group", ana("part", |el| el.group_ids.clear())),
+        (
+            "in it again",
+            ana("part", |el| el.group_ids = vec!["g".into()]),
+        ),
+        (
+            "ungrouped",
+            selected(&["part", "far"], DrawEngine::ungroup_selection),
+        ),
+        ("grouped again", undo()),
+        (
+            "nudged clear",
+            selected(&["part", "far"], |e| e.nudge_selection(80.0, 0.0)),
+        ),
+        ("nudged back", undo()),
+        ("label across", ana("shape", |el| el.x = 350.0)),
+        ("label back", ana("shape", |el| el.x = 200.0)),
+        ("gone", ana("part", |el| el.is_deleted = true)),
+    ];
+    let mut before = engine.paint_view().frame_clips;
+    assert_eq!(before, cut_afresh(&engine));
+    assert!(before.contains_key("far"), "setup");
+    for (name, step) in steps {
+        step(&mut engine);
+        let clips = engine.paint_view().frame_clips;
+        assert_eq!(clips, cut_afresh(&engine), "{name}");
+        assert_ne!(clips, before, "setup: {name} changes what is cut");
+        before = clips;
+    }
+
+    // Another order, whose places the answers go by; and a film and a picture of the board in
+    // between, which ask of other things than a frame does.
+    from_ana(&mut engine, "shape", |el| el.x = 350.0);
+    let cut = engine.paint_view().frame_clips;
+    for mode in [ZOrderMode::Front, ZOrderMode::Backward, ZOrderMode::Back] {
+        engine.select(vec!["inside".into()]);
+        let was = order(&engine);
+        engine.reorder_selection(mode);
+        assert_ne!(order(&engine), was, "setup: {mode:?}");
+        assert_eq!(engine.paint_view().frame_clips, cut, "{mode:?}");
+    }
+    engine.set_playback("scene", 0.0);
+    engine.paint_view();
+    from_ana(&mut engine, "inside", |el| el.x = 380.0);
+    assert_eq!(
+        engine.paint_view().frame_clips,
+        cut_afresh(&engine),
+        "played"
+    );
+    engine.clear_playback();
+    from_ana(&mut engine, "shape", |el| el.x = 200.0);
+    let bounds = element_rotated_bounds(&the_scene());
+    let picture = ExportFrame::for_bounds(bounds, &ExportOptions::default());
+    engine.export_view(&picture);
+    assert_eq!(
+        engine.paint_view().frame_clips,
+        cut_afresh(&engine),
+        "exported"
+    );
+}
+
+/// In the middle of a drag, of one of a group and of its frame: what is painted at each move is
+/// what an engine that had painted nothing until then paints.
+#[test]
+fn what_is_cut_in_the_middle_of_a_drag_is_worked_out_as_it_goes() {
+    let drag_past = |id: &'static str, from: (f64, f64), way: &[(f64, f64)]| {
+        let begun = || {
+            let [part, far] = part_and_far();
+            let still = thing("still", [380.0, 220.0, 60.0, 40.0], Some("scene"));
+            let mut engine = engine_with_scene(vec![part, far, still, the_scene()]);
+            engine.set_tool(DrawTool::Select);
+            if id == "part" {
+                engine.handle_double_click(from.0, from.1);
+            } else {
+                engine.select(vec![id.into()]);
+            }
+            engine
+        };
+        let mut warm = begun();
+        warm.paint_view();
+        warm.begin_pointer(from.0, from.1, false, false);
+        let mut seen = Vec::new();
+        for end in 1..=way.len() {
+            let mut cold = begun();
+            cold.begin_pointer(from.0, from.1, false, false);
+            for to in &way[..end] {
+                cold.move_pointer(to.0, to.1, false, false);
+            }
+            let to = way[end - 1];
+            warm.move_pointer(to.0, to.1, false, false);
+            let clips = warm.paint_view().frame_clips;
+            assert_eq!(clips, cold.paint_view().frame_clips, "{id} at {to:?}");
+            seen.push(clips.contains_key("far"));
+        }
+        warm.end_pointer();
+        assert_eq!(warm.paint_view().frame_clips, cut_afresh(&warm), "{id}");
+        seen
+    };
+    // Dropped out there it leaves the group, and `far` is alone outside the frame.
+    let way = [
+        (385.0, 200.0),
+        (560.0, 400.0),
+        (600.0, 400.0),
+        (380.0, 130.0),
+    ];
+    assert_eq!(
+        drag_past("part", (380.0, 130.0), &way),
+        [true, false, false, true]
+    );
+    drag_past(
+        "scene",
+        (20.0, 250.0),
+        &[(60.0, 250.0), (500.0, 250.0), (20.0, 250.0)],
+    );
 }
 
 /// A drag carries on over the scene an undo leaves (`clipboard.rs` › `after_history_step`), and
@@ -2680,4 +2944,87 @@ fn an_undo_in_the_middle_of_a_drag_brings_the_rest_of_the_group_with_it() {
     assert_eq!(the(&engine, "line").group_ids, ["g"], "setup: back in it");
     assert!(engine.debug_live().contains("far"), "drawn afresh");
     assert!(engine.paint_view().frame_clips.contains_key("far"));
+}
+
+/// A peer's new shape is live here from their preview, before it is on the board; and it takes
+/// a place the last frame had nothing in.
+#[test]
+fn a_shape_seen_before_it_is_on_the_board_is_cut_once_it_is() {
+    let mut engine = engine_with_scene(vec![straddler(), the_scene()]);
+    engine.paint_view();
+    let new = thing("new", [370.0, 200.0, 60.0, 40.0], Some("scene"));
+    engine.set_peers(ana(&["new"], vec![new.clone()]));
+    assert!(engine.debug_live().contains("new"), "setup");
+    engine.paint_view();
+    let patch = serde_json::json!({ "type": "osidraw", "elements": [new] });
+    assert!(engine.apply_remote_patch(&patch.to_string()));
+    assert!(is_cut_by(&engine, "new", "scene"));
+    engine.set_peers(Vec::new());
+    assert!(is_cut_by(&engine, "new", "scene"));
+    assert!(is_cut_by(&engine, "straddler", "scene"));
+}
+
+/// What an act moves is live and the rest of its group is not (`live.rs` › `live_ids`), so an
+/// edit of it then is in no static revision, and `far` is cut by where it is all the same.
+#[test]
+fn a_member_edited_while_an_act_moves_it_changes_what_is_cut_of_the_rest() {
+    let [mut part, far] = part_and_far();
+    part.joint = Some(Joint::at(0.0, 20.0));
+    part.acts = Some(vec![Act {
+        turn: Some(40.0),
+        ..Act::new(0.0)
+    }]);
+    let mut engine = engine_with_scene(vec![part, far, the_scene()]);
+    engine.handle_double_click(380.0, 130.0);
+    assert_eq!(engine.get_selection().len(), 1, "setup: it alone");
+    engine.preview_act(Some(0), None);
+    for (x, cut) in [(350.0, true), (600.0, false), (350.0, true)] {
+        if the(&engine, "part").x != x {
+            from_ana(&mut engine, "part", |el| el.x = x);
+        }
+        let live = engine.debug_live();
+        assert!(live.contains("part") && !live.contains("far"), "setup");
+        let clips = engine.paint_view().frame_clips;
+        assert_eq!(clips.contains_key("far"), cut, "at {x}");
+    }
+}
+
+/// A frame a peer is moving cuts its children where it is seen, at every place it is seen in: a
+/// preview is in no revision, and the children are not in it.
+#[test]
+fn a_frame_a_peer_is_moving_cuts_its_children_as_it_goes() {
+    let inside = thing("inside", [60.0, 60.0, 60.0, 40.0], Some("scene"));
+    let mut engine = engine_with_scene(vec![inside, the_scene()]);
+    for (x, cut) in [(20.0, false), (80.0, true), (30.0, false)] {
+        let mut moving = the_scene();
+        moving.x = x;
+        engine.set_peers(ana(&["scene"], vec![moving]));
+        let clips = engine.paint_view().frame_clips;
+        assert_eq!(clips.contains_key("inside"), cut, "at {x}");
+    }
+}
+
+/// What the eraser is cutting is painted as its pieces, which are in no place of the scene, and
+/// what is above them keeps its own answer.
+#[test]
+fn the_pieces_of_a_cut_take_no_answer_from_what_is_above_them() {
+    let mut line = connector(100.0, 250.0, 600.0, 250.0, DrawElementType::Line);
+    line.id = "line".into();
+    line.frame_id = Some("scene".into());
+    let inside = thing("inside", [60.0, 60.0, 60.0, 40.0], Some("scene"));
+    let mut engine = engine_with_scene(vec![line, straddler(), inside, the_scene()]);
+    engine.set_tool(DrawTool::Eraser);
+    engine.set_eraser_mode(EraserMode::Cut);
+    // Down, up and down again across the line: a piece more at each, and nothing else moves.
+    engine.begin_pointer(150.0, 200.0, false, false);
+    for (i, (x, y)) in [(150.0, 290.0), (250.0, 200.0), (350.0, 290.0)]
+        .into_iter()
+        .enumerate()
+    {
+        engine.move_pointer(x, y, false, false);
+        let view = engine.paint_view();
+        assert_eq!(view.elements.len(), 5 + i, "setup: cut in pieces");
+        let of = |id: &str| view.frame_clips.contains_key(id);
+        assert_eq!([of("straddler"), of("inside")], [true, false], "at {x}");
+    }
 }
