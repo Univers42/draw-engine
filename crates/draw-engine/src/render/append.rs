@@ -295,6 +295,20 @@ pub fn plan_moving<'a>(
     let shown =
         |from: Camera| plan_motion_within(reach, from, view.camera, view.dpr, width, height);
     let Some(ahead) = further(if heavy { HEAVY_AHEAD } else { MOTION_AHEAD }) else {
+        // Nearer than a heavy frame keeps its picture, the board was painted where the
+        // camera is in that one frame. The picture is shown all the same, softer, and the
+        // board there is made a part a frame; the steps after go on with that one.
+        let meanwhile = || {
+            plan_motion_within(Reach::MEANWHILE, from, view.camera, view.dpr, width, height)
+                .filter(|_| heavy && view.camera.scale > from.scale && is_made_in_parts(view))
+        };
+        if let Some(blit) = meanwhile() {
+            let serves = |camera: &Camera| {
+                shown(*camera).is_some_and(|blit| strips_are_light(view, reach, &blit))
+            };
+            let kept = Kept::Later(later.filter(serves).unwrap_or(view.camera));
+            return Some(MovingPlan { kept, blit });
+        }
         // Neither carried nor drawn further out: strips too full for a heavy frame are
         // still less to paint than the board, for as long as a light frame would keep them.
         let blit = plan_motion_within(Reach::LIGHT, from, view.camera, view.dpr, width, height)?;
@@ -369,7 +383,8 @@ pub fn plan_slices(
     }
     let device = |side: f64| (side * view.dpr).round().max(1.0);
     let (width, height) = (device(view.width), device(view.height));
-    let blit = plan_motion_within(reach, from, view.camera, view.dpr, width, height)?;
+    // However soft: it is what the last frame of the move showed.
+    let blit = plan_motion_within(Reach::MEANWHILE, from, view.camera, view.dpr, width, height)?;
     if strips_are_light(view, reach, &blit) {
         Some((blit, Strips::Painted))
     } else {
