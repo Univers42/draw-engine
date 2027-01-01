@@ -678,12 +678,14 @@ fn interior_contains(element: &DrawElement, wx: f64, wy: f64) -> bool {
 pub fn hit_test_element(element: &DrawElement, wx: f64, wy: f64, tolerance: f64) -> bool {
     let (wx, wy) = to_element_local(element, wx, wy);
     if matches!(element.kind, DrawElementType::Line | DrawElementType::Arrow) {
-        // The path itself first: it is the cheaper test, and it answers for the open
-        // paths that are most of what these two kinds are.
-        if hit_linear(element, wx, wy, tolerance) {
-            return true;
-        }
-        return encloses_its_interior(element) && interior_contains(element, wx, wy);
+        // Its box first: a pointer over nothing asks this of every line on the board, and
+        // almost none of them is worth tracing for the answer. Neither its stroke nor its
+        // inside leaves it.
+        let at = Point { x: wx, y: wy };
+        let reach = tolerance + element.stroke_width / 2.0;
+        return !painted_box(element)
+            .is_some_and(|drawn| certainly_outside((at, at), &drawn, reach))
+            && hit_traced(element, wx, wy, tolerance);
     }
 
     if !within_shape(element, wx, wy, tolerance) {
@@ -694,6 +696,15 @@ pub fn hit_test_element(element: &DrawElement, wx: f64, wy: f64, tolerance: f64)
     }
     // Outline only: inside the grown shape but not inside the shrunken one.
     !within_shape(element, wx, wy, -tolerance)
+}
+
+/// [`hit_test_element`] for a line or an arrow, at a point in its own frame, without the box
+/// that spares it: what that must never change.
+fn hit_traced(element: &DrawElement, wx: f64, wy: f64, tolerance: f64) -> bool {
+    // The path itself first: it is the cheaper test, and it answers for the open paths that
+    // are most of what these two kinds are.
+    hit_linear(element, wx, wy, tolerance)
+        || (encloses_its_interior(element) && interior_contains(element, wx, wy))
 }
 
 fn hit_linear(element: &DrawElement, wx: f64, wy: f64, tolerance: f64) -> bool {
@@ -1383,5 +1394,25 @@ mod tests {
             }
         }
         assert!(touched > 1_000, "only {touched} touches to tell apart");
+    }
+
+    #[test]
+    fn a_box_never_spares_a_look_at_a_line_under_the_pointer() {
+        let mut hit = 0;
+        for (i, line) in zoo().iter().enumerate() {
+            if !matches!(line.kind, Line | Arrow) {
+                continue;
+            }
+            for at in everywhere() {
+                let (x, y) = to_element_local(line, at.x, at.y);
+                for tolerance in [-2.0, 0.0, 4.0, 135.0] {
+                    let want = hit_traced(line, x, y, tolerance);
+                    let got = hit_test_element(line, at.x, at.y, tolerance);
+                    assert_eq!(got, want, "{i}: {line:?} at {at:?} within {tolerance}");
+                    hit += u32::from(want);
+                }
+            }
+        }
+        assert!(hit > 1_000, "only {hit} hits to tell apart");
     }
 }
