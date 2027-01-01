@@ -188,6 +188,9 @@ impl DrawEngine {
         // A drag carries on over the scene the step left, and what it remembered of the
         // arrow under it — the far end's binding as it found it — is of the scene before.
         self.clear_binding_suggestion();
+        // What is dragged may have been given its group back, or what is bound to it: what goes
+        // with it is asked again, as after a peer's edit.
+        self.refresh_live();
         // An undo replaces the whole scene; there is no delta that describes it.
         self.scene.invalidate_delta();
         self.events.scene_json = Some(scene_to_json(&self.scene.ordered_cloned()));

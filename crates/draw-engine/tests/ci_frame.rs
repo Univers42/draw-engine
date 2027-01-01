@@ -2648,3 +2648,36 @@ fn a_path_through_the_edge_crosses_it_at_a_point_of_its_own_too() {
     let engine = engine_with_scene(vec![child, frame]);
     assert!(is_cut_by(&engine, "child", "scene"));
 }
+
+/// `part` lies across the edge of the scene and `far`, of its group, wholly outside it: `far`
+/// is out of sight for as long as `part` is over the frame.
+fn part_and_far() -> [DrawElement; 2] {
+    let part = thing("part", [350.0, 100.0, 80.0, 60.0], Some("scene"));
+    let far = thing("far", [600.0, 100.0, 80.0, 60.0], Some("scene"));
+    [in_group(part, "g"), in_group(far, "g")]
+}
+
+/// A drag carries on over the scene an undo leaves (`clipboard.rs` › `after_history_step`), and
+/// what is dragged may be back in its group by it: the rest of the group is cut as it was.
+#[test]
+fn an_undo_in_the_middle_of_a_drag_brings_the_rest_of_the_group_with_it() {
+    let mut line = connector(380.0, 100.0, 600.0, 100.0, DrawElementType::Arrow);
+    line.id = "line".into();
+    line.frame_id = Some("scene".into());
+    let [_, far] = part_and_far();
+    let mut engine = engine_with_scene(vec![in_group(line, "g"), far, the_scene()]);
+    engine.set_tool(DrawTool::Select);
+    engine.select(vec!["line".into()]);
+    drag(&mut engine, (380.0, 100.0), (480.0, 200.0));
+    assert!(the(&engine, "line").group_ids.is_empty(), "setup: it left");
+    drag_to(&mut engine, (480.0, 200.0), (490.0, 210.0));
+    assert!(engine.debug_live().contains("line"), "setup: dragged again");
+    assert!(
+        !engine.paint_view().frame_clips.contains_key("far"),
+        "setup"
+    );
+    engine.undo();
+    assert_eq!(the(&engine, "line").group_ids, ["g"], "setup: back in it");
+    assert!(engine.debug_live().contains("far"), "drawn afresh");
+    assert!(engine.paint_view().frame_clips.contains_key("far"));
+}
