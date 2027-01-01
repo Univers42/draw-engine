@@ -9,7 +9,8 @@
 //! The painter itself needs a canvas (`e2e/layer.spec.ts` counts there, and compares the
 //! pixels). [`Kept`] is its choice at each frame, `wasm/paint.rs`, made with the same functions,
 //! and what its pictures then hold: at every frame of every test here, whatever it counts, the
-//! canvas has each element of the board once, as it is now, and no other.
+//! canvas has each element of the board once, as it is now and cut at its frame as it is now, and
+//! no other.
 
 mod common;
 use common::*;
@@ -27,9 +28,12 @@ struct Kept {
     base: Option<(PictureBase, u64)>,
     drawn: u32,
     /// What is painted in the one picture and in the other, as it was then, in order.
-    held: Vec<DrawElement>,
-    held_above: Vec<DrawElement>,
+    held: Vec<Painted>,
+    held_above: Vec<Painted>,
 }
+
+/// An element as it was painted, and the edge it was cut at.
+type Painted = (DrawElement, Option<WorldBounds>);
 
 impl Kept {
     /// A frame of `engine`'s board, as `CanvasPainter::paint` serves it.
@@ -43,10 +47,10 @@ impl Kept {
         if view.live.is_empty() {
             self.above = None;
             if let Some(top) = plan_on_top(self.picture, self.base.as_ref(), &view) {
-                self.held.extend(top.into_iter().cloned());
+                self.held.extend(painted(&top, &view));
             } else if !good(self.picture, whole) {
                 self.drawn += 1;
-                self.held = owned(&view.elements);
+                self.held = painted(&view.elements, &view);
             }
             self.picture = Some((whole, view.camera));
             let base = PictureBase::whole(&view);
@@ -57,14 +61,14 @@ impl Kept {
         }
         let plan = plan_live(&mut self.picture, &mut self.base, &mut self.above, &view);
         if plan.paint_below {
-            self.held = owned(&view.elements[..plan.first]);
+            self.held = painted(&view.elements[..plan.first], &view);
         }
         if plan.paint_above {
-            self.held_above = owned(&plan.above);
+            self.held_above = painted(&plan.above, &view);
         }
         self.drawn += u32::from(plan.paint_below || plan.paint_above);
         let mut shown = self.held.clone();
-        shown.extend(plan.live.into_iter().cloned());
+        shown.extend(painted(&plan.live, &view));
         if !plan.above.is_empty() {
             shown.extend(self.held_above.iter().cloned());
         }
@@ -72,33 +76,49 @@ impl Kept {
     }
 }
 
-fn owned(elements: &[&DrawElement]) -> Vec<DrawElement> {
-    elements.iter().copied().cloned().collect()
+/// `elements` as they are painted in a frame of `view`.
+fn painted(elements: &[&DrawElement], view: &PaintView) -> Vec<Painted> {
+    let cut = |el: &DrawElement| view.frame_clips.get(&el.id).copied();
+    let paint = |el: &&DrawElement| ((*el).clone(), cut(el));
+    elements.iter().map(paint).collect()
 }
 
-/// That `shown` is every element of `view`'s, once each and as it is now, and nothing else.
-fn assert_is_the_board(shown: &[DrawElement], view: &PaintView) {
-    let sorted = |mut all: Vec<DrawElement>| {
-        all.sort_by(|a, b| a.id.cmp(&b.id));
+/// That `shown` is every element of `view`'s, once each, as it is now and cut as it is now, and
+/// nothing else.
+fn assert_is_the_board(shown: &[Painted], view: &PaintView) {
+    let sorted = |mut all: Vec<Painted>| {
+        all.sort_by(|(a, _), (b, _)| a.id.cmp(&b.id));
         all
     };
-    let (shown, board) = (sorted(shown.to_vec()), sorted(owned(&view.elements)));
-    let ids = |all: &[DrawElement]| all.iter().map(|el| el.id.clone()).collect::<Vec<_>>();
+    let (shown, board) = (
+        sorted(shown.to_vec()),
+        sorted(painted(&view.elements, view)),
+    );
+    let ids = |all: &[Painted]| all.iter().map(|(el, _)| el.id.clone()).collect::<Vec<_>>();
     assert_eq!(
         ids(&shown),
         ids(&board),
         "what is on the canvas, and ought to be"
     );
-    assert!(shown == board, "one on the canvas is not as it is now");
+    for ((was, cut), (is, cut_now)) in shown.iter().zip(&board) {
+        assert!(was == is, "{} on the canvas is not as it is now", is.id);
+        assert_eq!(cut, cut_now, "where {} is cut, and ought to be", is.id);
+    }
 }
 
 /// That no two things of `shown` that lie over each other were painted the other way round. A
 /// frame is its edge alone, and hides nothing it is round.
-fn assert_hides_what_it_should(shown: &[DrawElement], view: &PaintView) {
+fn assert_hides_what_it_should(shown: &[Painted], view: &PaintView) {
     let place = |el: &DrawElement| view.elements.iter().position(|of| of.id == el.id);
     let solid = |el: &&DrawElement| el.kind != DrawElementType::Frame;
-    for (at, under) in shown.iter().enumerate().filter(|(_, el)| solid(el)) {
-        for over in shown[at + 1..].iter().filter(solid) {
+    let shown: Vec<&DrawElement> = shown.iter().map(|(el, _)| el).collect();
+    for (at, under) in shown
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(_, el)| solid(el))
+    {
+        for over in shown[at + 1..].iter().copied().filter(solid) {
             let apart = !draw_engine::render::bounds::intersects_viewport(
                 over,
                 &draw_engine::render::bounds::render_bounds(under),
