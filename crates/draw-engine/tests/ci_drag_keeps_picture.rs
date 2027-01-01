@@ -11,9 +11,9 @@
 
 mod common;
 use common::*;
-use draw_engine::render::append::{holds_all_but, plan_append, PictureBase};
+use draw_engine::render::append::{plan_below, plan_on_top, PictureBase};
 use draw_engine::render::scroll::{
-    kept_key, layer_key, live_span, plan_layer, KeptPart, LayerKey, LayerPlan,
+    chrome_digest, kept_key, layer_key, live_span, plan_layer, KeptPart, LayerKey, LayerPlan,
 };
 use draw_engine::*;
 
@@ -22,7 +22,7 @@ use draw_engine::*;
 struct Kept {
     picture: Option<(LayerKey, Camera)>,
     above: Option<(LayerKey, Camera)>,
-    base: Option<PictureBase>,
+    base: Option<(PictureBase, u64)>,
     drawn: u32,
 }
 
@@ -31,48 +31,40 @@ impl Kept {
     fn frame(&mut self, engine: &DrawEngine) {
         let view = engine.paint_view();
         let whole = layer_key(&view);
-        let base = self.base.clone();
-        let since = base
-            .as_ref()
-            .and_then(|base| view.scene.changes_since(base.revision));
+        let digest = chrome_digest(&view);
         let good = |kept: Option<(LayerKey, Camera)>, key| {
             matches!(plan_layer(kept, key, view.camera), LayerPlan::Reuse)
         };
         if view.live.is_empty() {
             self.above = None;
-            let on_top =
-                base.is_some_and(|base| plan_append(&base, since, &view.elements).is_some());
+            let on_top = plan_on_top(self.picture, self.base.as_ref(), &view).is_some();
             if !on_top && !good(self.picture, whole) {
                 self.drawn += 1;
             }
             self.picture = Some((whole, view.camera));
-            self.base = Some(PictureBase {
+            let base = PictureBase {
                 revision: view.scene_revision,
                 left_out: Vec::new(),
-            });
+            };
+            self.base = Some((base, digest));
             return;
         }
         let (first, _) = live_span(&view.elements, |el| view.live.contains(&el.id));
         let (live, above): (Vec<&DrawElement>, Vec<&DrawElement>) = view.elements[first..]
             .iter()
             .partition(|el| view.live.contains(&el.id));
-        let left_out = live.iter().map(|el| el.id.clone());
         let below = kept_key(&view, KeptPart::Below, first);
         let mut drew = false;
         if !good(self.picture, below) {
-            self.base = match base {
-                Some(mut base) if holds_all_but(&base, since, &view.elements, &live) => {
-                    base.left_out.extend(left_out);
-                    Some(base)
-                }
-                _ => {
-                    drew = true;
-                    above.is_empty().then(|| PictureBase {
-                        revision: view.scene_revision,
-                        left_out: left_out.collect(),
-                    })
-                }
-            };
+            let adopted = plan_below(self.picture, self.base.as_ref(), &view, &live);
+            drew = adopted.is_none();
+            let base = adopted.or_else(|| {
+                above.is_empty().then(|| PictureBase {
+                    revision: view.scene_revision,
+                    left_out: live.iter().map(|el| el.id.clone()).collect(),
+                })
+            });
+            self.base = base.map(|base| (base, digest));
             self.picture = Some((below, view.camera));
         }
         if !above.is_empty() {
@@ -187,4 +179,50 @@ fn a_band_drawn_with_ctrl_never_draws_the_board_again() {
     let mut engine = board(THIRD_ON_TOP);
     engine.set_ctrl_held(true);
     assert_eq!(drawn(&mut engine, false, false, true), [0, 0, 0]);
+}
+
+/// A frame of this size at this place, and a box in it.
+fn framed(id: &str, x: f64, y: f64) -> [DrawElement; 2] {
+    let mut frame = frame_at_origin(300.0);
+    (frame.x, frame.y) = (x, y);
+    frame.id = id.into();
+    let mut child = named(&format!("{id} child"), x + 20.0, y + 20.0);
+    child.frame_id = Some(id.into());
+    [child, frame]
+}
+
+/// How many times the board is drawn by a stroke through `points`: the press, the moves, the
+/// release.
+fn drawn_by_a_stroke(engine: &mut DrawEngine, points: &[(f64, f64)]) -> [u32; 3] {
+    let mut kept = Kept::default();
+    kept.frame(engine);
+    engine.set_tool(DrawTool::Freedraw);
+    let mut at = vec![kept.drawn];
+    engine.begin_pointer(points[0].0, points[0].1, false, false);
+    kept.frame(engine);
+    at.push(kept.drawn);
+    for &(x, y) in &points[1..] {
+        engine.move_pointer(x, y, false, false);
+        kept.frame(engine);
+    }
+    at.push(kept.drawn);
+    engine.end_pointer();
+    kept.frame(engine);
+    at.push(kept.drawn);
+    [at[1] - at[0], at[2] - at[1], at[3] - at[2]]
+}
+
+/// A frame's name is painted on the screen and not in the picture, so a board with frames in
+/// sight is brought up to date as any other is.
+#[test]
+fn a_stroke_outside_every_frame_never_draws_the_board_again() {
+    let mut scene = vec![named("rest", 500.0, 100.0)];
+    scene.extend(framed("f", 50.0, 200.0));
+    let mut engine = engine_with_scene(scene);
+    let steps = drawn_by_a_stroke(
+        &mut engine,
+        &[(500.0, 300.0), (540.0, 340.0), (580.0, 310.0)],
+    );
+    assert_eq!(engine.get_scene().len(), 4, "the stroke was made");
+    assert_eq!(steps, [0, 0, 0]);
 }

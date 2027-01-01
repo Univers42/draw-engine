@@ -1461,38 +1461,16 @@ fn whole_picture(view: &PaintView) -> crate::render::append::PictureBase {
 }
 
 /// Brings `front` up to the scene as it is by painting what is new on top of it, when
-/// that is all that changed — see [`crate::render::append`]. Returns whether it did.
-///
-/// Only for a picture of the same view: same camera, same size and resolution, same
-/// chrome. And never with frames on the board: their names are painted over everything
-/// in a whole picture and are missing from the one a gesture leaves behind.
+/// that is all that changed — see [`crate::render::append::plan_on_top`]. Returns whether
+/// it did.
 fn paint_on_top(
     layers: &mut Layers,
     view: &PaintView,
     key: crate::render::scroll::LayerKey,
     digest: u64,
 ) -> bool {
-    let Some((painted_key, painted_camera)) = layers.painted else {
-        return false;
-    };
-    let Some((base, base_digest)) = &layers.base else {
-        return false;
-    };
-    let same_view = painted_camera == view.camera
-        && painted_key.scale == key.scale
-        && painted_key.dpr == key.dpr
-        && painted_key.width == key.width
-        && painted_key.height == key.height
-        && *base_digest == digest
-        && view.frame_names.is_empty();
-    if !same_view || (base.revision == view.scene_revision && base.left_out.is_empty()) {
-        return false;
-    }
-    let Some(top) = crate::render::append::plan_append(
-        base,
-        view.scene.changes_since(base.revision),
-        &view.elements,
-    ) else {
+    let Some(top) = crate::render::append::plan_on_top(layers.painted, layers.base.as_ref(), view)
+    else {
         return false;
     };
     STATE.with(|s| s.borrow_mut().reset());
@@ -1612,7 +1590,6 @@ fn paint_live(
     ctx: &CanvasRenderingContext2d,
     layers: &mut Layers,
     view: &PaintView,
-    key: crate::render::scroll::LayerKey,
     device: (u32, u32),
 ) -> bool {
     use crate::render::scroll::{kept_key, live_span, plan_layer, KeptPart, LayerPlan};
@@ -1636,7 +1613,7 @@ fn paint_live(
     if !matches!(
         plan_layer(layers.painted, below_key, view.camera),
         LayerPlan::Reuse
-    ) && !adopt_as_below(layers, view, &live, key, below_key)
+    ) && !adopt_as_below(layers, view, &live, below_key)
     {
         paint_layer(&layers.front_ctx, view, below, true);
         layers.painted = Some((below_key, view.camera));
@@ -1706,48 +1683,19 @@ fn paint_live(
 }
 
 /// Takes the picture in `front` as the layer below a gesture when it already is that —
-/// see [`crate::render::append::holds_all_but`]. Returns whether it did.
+/// see [`crate::render::append::plan_below`]. Returns whether it did.
 fn adopt_as_below(
     layers: &mut Layers,
     view: &PaintView,
     live: &[&DrawElement],
-    key: crate::render::scroll::LayerKey,
     below_key: crate::render::scroll::LayerKey,
 ) -> bool {
-    let Some((painted_key, painted_camera)) = layers.painted else {
+    let Some(base) =
+        crate::render::append::plan_below(layers.painted, layers.base.as_ref(), view, live)
+    else {
         return false;
     };
-    let Some((base, digest)) = &layers.base else {
-        return false;
-    };
-    let same_view = painted_camera == view.camera
-        && painted_key.scale == key.scale
-        && painted_key.dpr == key.dpr
-        && painted_key.width == key.width
-        && painted_key.height == key.height
-        && *digest == chrome_digest(view)
-        // A whole picture has the frame names over everything; the layer below a gesture
-        // has none.
-        && view.frame_names.is_empty();
-    if !same_view
-        || !crate::render::append::holds_all_but(
-            base,
-            view.scene.changes_since(base.revision),
-            &view.elements,
-            live,
-        )
-    {
-        return false;
-    }
-    let mut left_out = base.left_out.clone();
-    left_out.extend(live.iter().map(|element| element.id.clone()));
-    layers.base = Some((
-        crate::render::append::PictureBase {
-            revision: base.revision,
-            left_out,
-        },
-        *digest,
-    ));
+    layers.base = Some((base, chrome_digest(view)));
     layers.painted = Some((below_key, view.camera));
     true
 }
@@ -2007,7 +1955,18 @@ impl Sheet {
     }
 }
 
-/// Draws the static scene — background, grid, elements, frame names — into `ctx`.
+/// Draws the static scene — background, grid, elements, frame names — into `ctx`: a picture
+/// that is whole as it is, for an export, a thumbnail, or a screen with no layer behind it.
+pub(crate) fn paint_static(ctx: &CanvasRenderingContext2d, view: &PaintView, sheet: Sheet) {
+    paint_board(ctx, view, None, sheet);
+    paint_frame_names(ctx, view);
+}
+
+/// Draws the board — background, grid, elements — into `ctx`, without the frames' names:
+/// what the kept picture is of. A name is a fixed size on the screen and over everything, so
+/// it is painted after each copy of the picture, where the camera is then. In it, nothing
+/// could be painted over the picture without covering a name, and a name was blown up or
+/// shrunk with the rest while the camera moved.
 ///
 /// `only` limits it to the strips that have just come into view — elements outside them
 /// are skipped rather than clipped, because a clipped draw still builds every path before
@@ -2020,7 +1979,7 @@ impl Sheet {
 /// transparent as it already was rather than filling it with something. An export is one
 /// whole-scene pass with `only` empty: the layers above exist to keep a moving camera cheap
 /// between frames, which is the opposite of what a one-shot export wants.
-pub(crate) fn paint_static(
+fn paint_board(
     ctx: &CanvasRenderingContext2d,
     view: &PaintView,
     only: Option<&[crate::scene::geometry::Rect]>,
@@ -2091,7 +2050,6 @@ pub(crate) fn paint_static(
         None => view.elements.clone(),
     };
     paint_elements(ctx, view, &elements);
-    paint_frame_names(ctx, view);
     ctx.restore();
     PICTURE.with(|picture| picture.set(around));
 }
@@ -2137,7 +2095,7 @@ impl Painter for CanvasPainter<'_> {
             // than painting the screen once — which is what the frames below do, as they
             // did before a show kept anything.
             if !view.live.is_empty() && !(view.showing && view.in_motion) {
-                return Some(paint_live(ctx, layers, view, key, device));
+                return Some(paint_live(ctx, layers, view, device));
             }
             // Nothing above what is live to keep: a second canvas the size of the board
             // is not held for a board at rest.
@@ -2181,7 +2139,7 @@ impl Painter for CanvasPainter<'_> {
                                 ..view.clone()
                             };
                             count_plan(1, 0, 0);
-                            paint_static(&layers.front_ctx, &ahead_view, None, Sheet::Painted);
+                            paint_board(&layers.front_ctx, &ahead_view, None, Sheet::Painted);
                             layers.base = Some((whole_picture(&ahead_view), chrome_digest(view)));
                             layers.painted = Some((
                                 LayerKey {
@@ -2213,8 +2171,9 @@ impl Painter for CanvasPainter<'_> {
                         // Then what the picture does not reach, painted for real.
                         let exposed = blit.exposed(w, h);
                         if !exposed.is_empty() {
-                            paint_static(ctx, view, Some(&exposed), Sheet::Painted);
+                            paint_board(ctx, view, Some(&exposed), Sheet::Painted);
                         }
+                        paint_frame_names(ctx, view);
                         layers.overlay_drawn = true;
                         return Some(repainted);
                     }
@@ -2253,7 +2212,7 @@ impl Painter for CanvasPainter<'_> {
                 }
                 LayerPlan::Redraw => {
                     count_plan(1, 0, 0);
-                    paint_static(&layers.front_ctx, view, None, Sheet::Painted);
+                    paint_board(&layers.front_ctx, view, None, Sheet::Painted);
                     layers.base = Some((whole_picture(view), digest));
                     true
                 }
@@ -2274,7 +2233,7 @@ impl Painter for CanvasPainter<'_> {
                 // frames where nothing changed at all — is untouched by this.
                 LayerPlan::Scroll { .. } => {
                     count_plan(1, 0, 0);
-                    paint_static(&layers.front_ctx, view, None, Sheet::Painted);
+                    paint_board(&layers.front_ctx, view, None, Sheet::Painted);
                     layers.base = Some((whole_picture(view), digest));
                     true
                 }
@@ -2290,6 +2249,7 @@ impl Painter for CanvasPainter<'_> {
             let _ = ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
             ctx.clear_rect(0.0, 0.0, f64::from(device.0), f64::from(device.1));
             let _ = ctx.draw_image_with_html_canvas_element(&layers.front, 0.0, 0.0);
+            paint_frame_names(ctx, view);
             Some(full)
         });
 
@@ -2298,7 +2258,7 @@ impl Painter for CanvasPainter<'_> {
         let drew_everything = match drew_everything {
             Some(full) => full,
             None => {
-                paint_static(ctx, view, None, Sheet::Painted);
+                paint_static(ctx, view, Sheet::Painted);
                 true
             }
         };
@@ -2389,6 +2349,8 @@ fn paint_frame_names(ctx: &CanvasRenderingContext2d, view: &PaintView) {
     if view.frame_names.is_empty() {
         return;
     }
+    // What was painted last may have been on the kept picture's context and not on this one.
+    STATE.with(|s| s.borrow_mut().reset());
     ctx.save();
     let _ = ctx.set_transform(view.dpr, 0.0, 0.0, view.dpr, 0.0, 0.0);
     set_fill(ctx, &view.theme.frame_name);
@@ -2414,7 +2376,8 @@ fn paint_frame_names(ctx: &CanvasRenderingContext2d, view: &PaintView) {
         let _ = ctx.fill_text(name, at.x, at.y);
     }
     ctx.restore();
-    // The cached font no longer matches what the context holds.
+    // Neither cache matches what the context holds any longer.
+    STATE.with(|s| s.borrow_mut().reset());
     FONT.with(|f| *f.borrow_mut() = None);
 }
 

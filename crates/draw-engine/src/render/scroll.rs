@@ -1,7 +1,7 @@
 //! Deciding how much of a frame has to be drawn again.
 //!
-//! The painter keeps the static part of the scene — background, grid, elements, frame
-//! names — in an offscreen layer, and draws only the selection chrome and the laser on
+//! The painter keeps the static part of the scene — background, grid, elements — in an
+//! offscreen layer, and draws only the frame names, the selection chrome and the laser on
 //! top of it each frame. That makes the interesting question "what changed since the last
 //! frame", and there are three useful answers:
 //!
@@ -49,7 +49,7 @@ pub struct LayerKey {
     pub chrome: u64,
 }
 
-/// Marks a layer key as holding the whole scene (background, grid, elements, frame names).
+/// Marks a layer key as holding the whole scene (background, grid, elements).
 pub const WHOLE_SCENE: u64 = 0x5ce3_e000;
 
 /// Computes the chrome digest for a paint view — what it is painted for, theme, grid, eraser

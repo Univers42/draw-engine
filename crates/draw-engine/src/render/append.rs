@@ -13,7 +13,10 @@
 
 use std::collections::HashSet;
 
+use crate::camera::Camera;
+use crate::render::scroll::{chrome_digest, LayerKey};
 use crate::scene::{Change, DrawElement};
+use crate::PaintView;
 
 /// What a cached picture holds, beyond the key it was painted under.
 #[derive(Clone, Debug, PartialEq)]
@@ -23,6 +26,73 @@ pub struct PictureBase {
     /// Elements on top of the stack that were left out of it: the live elements of a
     /// gesture, which are drawn over the picture every frame rather than into it.
     pub left_out: Vec<String>,
+}
+
+/// Whether `view` is of what the kept picture is of but for its elements: the same place at
+/// the same size and resolution, and the same chrome, whose digest then was `digest`.
+///
+/// Frames in sight are no matter: their names are painted on the screen and are in no kept
+/// picture. The onion skin is one: what is drawn in a cel is ghosted in the next as well,
+/// under what that one holds, which is nowhere on top.
+fn same_view(painted: (LayerKey, Camera), digest: u64, view: &PaintView) -> bool {
+    let (key, camera) = painted;
+    camera == view.camera
+        && key.scale == view.camera.scale
+        && key.dpr == view.dpr
+        && key.width == view.width
+        && key.height == view.height
+        && digest == chrome_digest(view)
+        && view.onion.is_empty()
+}
+
+/// What to paint over the kept picture to make it `view`'s whole board, or `None` when it
+/// needs nothing or has to be painted again.
+///
+/// `painted` is what the picture was painted under, `base` what it holds with the chrome
+/// digest of then.
+pub fn plan_on_top<'a>(
+    painted: Option<(LayerKey, Camera)>,
+    base: Option<&(PictureBase, u64)>,
+    view: &PaintView<'a>,
+) -> Option<Vec<&'a DrawElement>> {
+    let (base, digest) = base?;
+    if !same_view(painted?, *digest, view)
+        || (base.revision == view.scene_revision && base.left_out.is_empty())
+    {
+        return None;
+    }
+    plan_append(
+        base,
+        view.scene.changes_since(base.revision),
+        &view.elements,
+    )
+}
+
+/// What the kept picture holds as the layer below a gesture whose elements are `live`, when
+/// it already is that layer ([`holds_all_but`]), or `None` when it has to be painted.
+pub fn plan_below(
+    painted: Option<(LayerKey, Camera)>,
+    base: Option<&(PictureBase, u64)>,
+    view: &PaintView,
+    live: &[&DrawElement],
+) -> Option<PictureBase> {
+    let (base, digest) = base?;
+    if !same_view(painted?, *digest, view)
+        || !holds_all_but(
+            base,
+            view.scene.changes_since(base.revision),
+            &view.elements,
+            live,
+        )
+    {
+        return None;
+    }
+    let mut left_out = base.left_out.clone();
+    left_out.extend(live.iter().map(|element| element.id.clone()));
+    Some(PictureBase {
+        revision: base.revision,
+        left_out,
+    })
 }
 
 /// The elements to paint over the picture to make it the scene as it is now — the top of

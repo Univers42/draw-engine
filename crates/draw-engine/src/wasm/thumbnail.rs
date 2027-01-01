@@ -68,7 +68,7 @@ impl WasmEngine {
         let paint = |ctx: &CanvasRenderingContext2d, view: &PaintView, sheet| {
             super::paint::dark_export(dark && !view.theme.dark_ink);
             super::paint::with_paths_of(&cell.paths, || {
-                super::paint::paint_static(ctx, view, None, sheet);
+                super::paint::paint_static(ctx, view, sheet);
             });
             super::paint::dark_export(false);
         };
@@ -137,7 +137,7 @@ pub(super) fn scene_picture(
     let ctx: CanvasRenderingContext2d = canvas.get_context("2d").ok()??.dyn_into().ok()?;
     let view = engine.scene_picture_view(&scope);
     super::paint::with_paths_of(paths, || {
-        super::paint::paint_static(&ctx, &view, None, super::paint::Sheet::Painted);
+        super::paint::paint_static(&ctx, &view, super::paint::Sheet::Painted);
     });
     Some(of)
 }
