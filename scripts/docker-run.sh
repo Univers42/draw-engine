@@ -29,6 +29,19 @@ run_host_tests() {
   node --experimental-strip-types --import ./scripts/ts-register.mjs --test-reporter=spec --test "${files[@]}" "$@"
 }
 
+# The painter is wasm-only, so cargo's tests never run a line of it. Built without debug info
+# beside the other debug builds, and run in node on a canvas that only writes down.
+run_painter_tests() {
+  local target_dir="${CARGO_TARGET_DIR:-target}" out
+  out="$(mktemp -d)"
+  CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 \
+    cargo build --target wasm32-unknown-unknown -p draw-engine
+  wasm-bindgen --target nodejs --out-dir "${out}" \
+    "${target_dir}/wasm32-unknown-unknown/debug/draw_engine.wasm"
+  PAINTER="${out}/draw_engine.js" node --test-reporter=spec --test scripts/painter.test.mjs
+  rm -rf "${out}"
+}
+
 run_cargo_test() {
   cargo test --workspace --offline "$@" 2>/dev/null || cargo test --workspace "$@"
 }
@@ -45,6 +58,7 @@ run_quality() {
   cargo clippy --target wasm32-unknown-unknown -p draw-trace --all-features -- -D warnings
   run_cargo_test "$@"
   run_host_tests "$@"
+  run_painter_tests
 }
 
 run_wasm() {
@@ -70,6 +84,7 @@ run_inside_container() {
     test)
       run_cargo_test "$@"
       run_host_tests "$@"
+      run_painter_tests
       ;;
     quality) run_quality "$@" ;;
     wasm) run_wasm "$@" ;;

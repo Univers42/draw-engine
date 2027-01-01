@@ -1,7 +1,7 @@
 //! Deciding how much of a frame has to be drawn again.
 //!
-//! The painter keeps the static part of the scene — background, grid, elements, frame
-//! names — in an offscreen layer, and draws only the selection chrome and the laser on
+//! The painter keeps the static part of the scene — background, grid, elements — in an
+//! offscreen layer, and draws only the frame names, the selection chrome and the laser on
 //! top of it each frame. That makes the interesting question "what changed since the last
 //! frame", and there are three useful answers:
 //!
@@ -49,7 +49,7 @@ pub struct LayerKey {
     pub chrome: u64,
 }
 
-/// Marks a layer key as holding the whole scene (background, grid, elements, frame names).
+/// Marks a layer key as holding the whole scene (background, grid, elements).
 pub const WHOLE_SCENE: u64 = 0x5ce3_e000;
 
 /// Computes the chrome digest for a paint view — what it is painted for, theme, grid, eraser
@@ -89,6 +89,8 @@ pub enum KeptPart {
 /// - the same things not begun, and a show on or off (`waiting_revision`, `showing`):
 ///   what has not begun is painted in neither layer, and a seek from a blank scene to a
 ///   finished one changes nothing else a still thing could tell it by;
+/// - the same still things cut at the same edges: a frame can be shown somewhere else by a
+///   peer with what is in it standing still, and a preview is in no revision;
 /// - the same part, and the same `count`. The cuts are where the first and the last live
 ///   element are in the stack, and a live element can go — deleted by someone else,
 ///   mid-gesture — without anything above moving: the layer would then be a picture of
@@ -105,6 +107,7 @@ pub fn kept_key(view: &PaintView, part: KeptPart, count: usize) -> LayerKey {
     eat(&view.waiting_revision.to_le_bytes());
     eat(&[u8::from(view.showing)]);
     eat(&(count as u64).to_le_bytes());
+    eat(&still_cuts(view).to_le_bytes());
     let part = match part {
         KeptPart::Below => BELOW_LIVE,
         KeptPart::Above => ABOVE_LIVE,
@@ -117,6 +120,23 @@ pub fn kept_key(view: &PaintView, part: KeptPart, count: usize) -> LayerKey {
         content: view.static_revision,
         chrome: hash ^ part,
     }
+}
+
+/// Where everything that is not live is cut, in no order: the map has none.
+fn still_cuts(view: &PaintView) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let still = view
+        .frame_clips
+        .iter()
+        .filter(|(id, _)| !view.live.contains(*id));
+    still.fold(0, |all, (id, edge)| {
+        let mut hasher = DefaultHasher::new();
+        id.hash(&mut hasher);
+        for side in [edge.min_x, edge.min_y, edge.max_x, edge.max_y] {
+            side.to_bits().hash(&mut hasher);
+        }
+        all ^ hasher.finish()
+    })
 }
 
 /// Marks a layer key with what it holds, so a picture of one part of the scene can never
@@ -370,6 +390,53 @@ pub fn overlay_is_empty(
         && snap_guides == 0
         && !has_highlight
         && linear_handles == 0
+}
+
+/// What is over the kept picture on the screen in a frame of `view` at rest: a digest of the
+/// frames' names, or `None` with anything else there, which is drawn again at every frame.
+pub fn over_the_picture(view: &PaintView) -> Option<u64> {
+    let bare = overlay_is_empty(
+        // The hand that draws a scene is over the picture as chrome is.
+        view.selected.len()
+            + view.peer_marks.len()
+            + view.flowchart_pending.len()
+            + usize::from(view.hand.is_some()),
+        view.marquee.is_some(),
+        view.lasso.len(),
+        view.laser.len() + view.peer_lasers.len() + usize::from(view.eraser_ring.is_some()),
+        view.snap_guides.len(),
+        view.binding_highlight.is_some() || view.frame_highlight.is_some(),
+        view.linear_handles.len(),
+    );
+    bare.then(|| names_digest(view))
+}
+
+/// Everything the frames' names are painted from. They are on the screen and not in the kept
+/// picture, so no [`LayerKey`] answers for them. Not their font: it is the system's, which is
+/// never late.
+fn names_digest(view: &PaintView) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    view.theme.frame_name.hash(&mut hasher);
+    for (anchor, name, frame) in &view.frame_names {
+        let at = crate::world_to_screen(view.camera, anchor.x, anchor.y);
+        (at.x.to_bits(), at.y.to_bits()).hash(&mut hasher);
+        name.hash(&mut hasher);
+        view.erasing.contains(frame).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// Whether the screen holds this very frame already, so that nothing has to be painted: the
+/// kept picture is the one that was copied there, with nothing `appended` to it since, and
+/// what is over it `now` is what was put over it then.
+pub fn is_on_the_screen(
+    plan: &LayerPlan,
+    appended: bool,
+    shown: Option<u64>,
+    now: Option<u64>,
+) -> bool {
+    *plan == LayerPlan::Reuse && !appended && now.is_some() && shown == now
 }
 
 /// How to show a cached layer under a camera it was not drawn for: scale it by `scale`

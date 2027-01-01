@@ -1151,6 +1151,12 @@ impl DrawEngine {
                 }
             }
         }
+        // The painter asks for these and is not in a native build. Asked here, one that is no
+        // longer its element's own is caught by whatever test draws the board.
+        #[cfg(debug_assertions)]
+        for element in elements.iter().filter(|element| element.boxes.on()) {
+            crate::render::cache::shape_fingerprint(element);
+        }
         let mut frame_clips = self.clips_of(&elements, &places, &sight);
         self.clip_what_the_show_moves(&mut frame_clips, &motion, &sight);
         // The flowchart cluster being previewed while Ctrl/Cmd is held: not in the scene

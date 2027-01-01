@@ -47,8 +47,8 @@ fn next_revision() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// An element as the scene holds it. From here on its boxes are kept, which is safe because
-/// nothing edits it but [`change`].
+/// An element as the scene holds it. From here on its boxes and its shape are kept,
+/// which is safe because nothing edits it but [`change`].
 fn held(element: DrawElement) -> Rc<DrawElement> {
     element.boxes.start();
     Rc::new(element)
@@ -56,10 +56,11 @@ fn held(element: DrawElement) -> Rc<DrawElement> {
 
 /// Changes an element behind its `Rc`, copying it first when somebody else holds it too.
 ///
-/// **The one `Rc::make_mut` of an element there is**: it lets go of the boxes kept of it
+/// **The one `Rc::make_mut` of an element there is**: it lets go of what is kept of it
 /// ([`crate::scene::geometry::KeptBoxes`]). One anywhere else would leave the element with
-/// the box it had — hidden while it is in view, or missed by the pointer. None is kept
-/// while `f` runs, which may measure what it is half way through changing.
+/// the box it had — hidden while it is in view, or missed by the pointer — or painted in the
+/// shape it had. None is kept while `f` runs, which may measure what it is half way through
+/// changing.
 pub(crate) fn change(element: &mut Rc<DrawElement>, f: impl FnOnce(&mut DrawElement)) {
     let element = Rc::make_mut(element);
     element.boxes.stop();
@@ -74,12 +75,16 @@ pub enum Change {
     Appended(String),
     /// An existing element, changed where it stands.
     Touched(String),
-    /// Anything that moves elements in the stack or takes one out of it.
+    /// These, put side by side somewhere in the stack; the rest keeps its order.
+    Placed(Vec<String>),
+    /// Taken out of the stack for good, and in no group.
+    Removed(String),
+    /// Anything else that moves elements in the stack or takes one out of it.
     Rearranged,
 }
 
-/// How many changes the journal keeps. A painter whose picture is older than that simply
-/// draws it again.
+/// How many changes the journal keeps, at least three quarters of it. A painter whose
+/// picture is older than that simply draws it again.
 const JOURNAL_CAP: usize = 1024;
 
 thread_local! {
@@ -213,10 +218,11 @@ impl Scene {
     fn record(&mut self, change: Change) {
         self.revision = next_revision();
         if self.journal.len() >= JOURNAL_CAP {
-            // Nothing older is provable any more; the picture that old is redrawn.
-            self.journal.clear();
-            self.journal_from = Some(self.revision);
-            return;
+            // The oldest go: a picture that old is redrawn. Not all of them, or the one
+            // brought up to date at every frame would be too old as well, once per stroke
+            // of a thousand points.
+            let dropped = self.journal.drain(..JOURNAL_CAP / 4).next_back();
+            self.journal_from = dropped.map(|(revision, _)| revision);
         }
         self.journal.push((self.revision, change));
     }
@@ -512,7 +518,14 @@ impl Scene {
     /// begins with, so a click with a shape tool left every selection after it unsettled
     /// and undo gave back the one before (`engine/stamp.rs`).
     pub fn discard(&mut self, id: &str) {
-        self.record(Change::Rearranged);
+        // Gone, it can no longer be asked its group, and a group is cut at a frame or not
+        // for what is in it.
+        let alone = self.get(id).is_some_and(|el| el.group_ids.is_empty());
+        self.record(if alone {
+            Change::Removed(id.to_string())
+        } else {
+            Change::Rearranged
+        });
         // Live or not: every place after it is another's.
         self.static_revision = next_revision();
         if let Some(&i) = self.index.get(id) {
@@ -580,7 +593,7 @@ impl Scene {
         if in_place || moving.contains(anchor) {
             return;
         }
-        self.record(Change::Rearranged);
+        self.record(Change::Placed(ids.to_vec()));
         self.static_revision = next_revision();
         // Where an element created since the last commit goes is part of its creation, not
         // a reorder for undo to record: undo tombstones it where it stands and redo brings

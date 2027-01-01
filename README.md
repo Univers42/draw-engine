@@ -28,8 +28,8 @@ pnpm only (`packageManager`: `pnpm@10.32.1`). npm/yarn are rejected at install. 
 
 ```sh
 make help      # targets
-make test      # cargo test + host node:test in Docker
-make quality   # rustfmt, clippy -D warnings, cargo test, host node:test
+make test      # cargo test + host node:test + the painter on a recording canvas, in Docker
+make quality   # rustfmt, clippy -D warnings, cargo test, host node:test, the painter on a recording canvas
 make wasm      # wasm-bindgen build into pkg/
 make lock      # regenerate pnpm-lock.yaml in Docker
 make shell     # container shell

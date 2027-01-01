@@ -469,6 +469,7 @@ fn paint_frame(cell: &Rc<RefCell<EngineCell>>) {
         return;
     };
     let boxes_before = crate::render::bounds::boxes_worked_out();
+    let shapes_before = crate::render::cache::shapes_fingerprinted();
     let started = now_ms();
     // Nothing new to show: the canvas keeps the picture it has. The loop still turns, so the
     // settled picture comes.
@@ -529,6 +530,8 @@ fn paint_frame(cell: &Rc<RefCell<EngineCell>>) {
         paths_made: asked[1] - asked_before[1],
         colours_looked_up: asked[2] - asked_before[2],
         boxes: crate::render::bounds::boxes_worked_out() - boxes_before,
+        shapes: crate::render::cache::shapes_fingerprinted() - shapes_before,
+        transforms: asked[3] - asked_before[3],
     });
 }
 

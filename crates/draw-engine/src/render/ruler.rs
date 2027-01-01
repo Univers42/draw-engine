@@ -28,6 +28,12 @@ pub struct FrameWork {
     /// Boxes worked out from an element, not asked for: one is kept until its element changes
     /// ([`crate::render::bounds::render_bounds`]).
     pub boxes: u64,
+    /// Shape fingerprints worked out, not asked for: one is kept until its element changes
+    /// ([`crate::render::cache::shape_fingerprint`]).
+    pub shapes: u64,
+    /// Matrices an element was painted through: one for each, and one more when its colour and
+    /// its line are put down apart.
+    pub transforms: u64,
 }
 
 /// What the frames of one engine did since [`Ruler::default`].
@@ -40,6 +46,8 @@ pub struct Ruler {
     pub paths_made: u64,
     pub colours_looked_up: u64,
     pub boxes: u64,
+    pub shapes: u64,
+    pub transforms: u64,
 }
 
 impl Ruler {
@@ -52,5 +60,7 @@ impl Ruler {
         self.paths_made += frame.paths_made;
         self.colours_looked_up += frame.colours_looked_up;
         self.boxes += frame.boxes;
+        self.shapes += frame.shapes;
+        self.transforms += frame.transforms;
     }
 }

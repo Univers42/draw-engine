@@ -118,13 +118,37 @@ impl ShapeKey {
     }
 }
 
+thread_local! {
+    static FINGERPRINTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many fingerprints [`shape_fingerprint`] has worked out on this thread, not how many it
+/// was asked for. A running total: read it either side of a repaint.
+pub fn shapes_fingerprinted() -> u64 {
+    FINGERPRINTED.with(std::cell::Cell::get)
+}
+
 /// The fingerprint of an element's current geometry.
 ///
 /// Two elements with the same fingerprint produce identical rough output, so a painter
 /// may reuse anything it derived from that output — including, in the browser, one
 /// `Path2D` for every copy of a duplicated shape.
+///
+/// Worked out once for an element the scene holds, until it changes
+/// ([`crate::scene::geometry::KeptBoxes`]): a whole repaint asks it of everything in view, and
+/// it reads every point there is. So [`ShapeKey::of`] may read the element and nothing else:
+/// not the theme, the zoom or the moment of a show.
 pub fn shape_fingerprint(element: &DrawElement) -> u64 {
-    ShapeKey::of(element).fingerprint()
+    let kept = element.boxes.shape(|| {
+        FINGERPRINTED.with(|shapes| shapes.set(shapes.get() + 1));
+        ShapeKey::of(element).fingerprint()
+    });
+    debug_assert!(
+        !element.boxes.on() || kept == ShapeKey::of(element).fingerprint(),
+        "the shape kept of {} is not its own any more",
+        element.id
+    );
+    kept
 }
 
 /// Generated geometry, shared by every element that produces it.

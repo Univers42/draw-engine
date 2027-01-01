@@ -992,6 +992,7 @@ fn with_element_transform(
         m = mul(m, about_centre);
     }
     let _ = ctx.set_transform(m[0], m[1], m[2], m[3], m[4], m[5]);
+    TRANSFORMS_SET.with(|count| count.set(count.get() + 1));
     ELEMENT_MATRIX.with(|matrix| matrix.set(m));
 
     body();
@@ -1316,11 +1317,12 @@ struct Layers {
     /// not have.
     painted: Option<(crate::render::scroll::LayerKey, crate::camera::Camera)>,
     device: (u32, u32),
-    /// Whether the frame on the target canvas has any chrome drawn over the layer.
+    /// What the target canvas has over the layer (`render/scroll.rs` › `over_the_picture`):
+    /// the frames' names as they were painted, or `None` with any chrome there.
     ///
-    /// When it has not, and nothing has changed, the canvas already shows the right
-    /// picture and the frame can be skipped entirely.
-    overlay_drawn: bool,
+    /// With the same names and no chrome, and nothing changed, the canvas already shows the
+    /// right picture and the frame can be skipped entirely.
+    over: Option<u64>,
     /// While a gesture runs or a show is on: what sits above the live elements, cached
     /// like `front`, which then holds what sits below them. Made the first time it is
     /// needed, and let go when nothing is live any more: it is a second canvas the size
@@ -1361,15 +1363,18 @@ thread_local! {
     static PATHS_MADE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Colours turned into a value of the page's ([`color_value`]), ever.
     static COLOURS_LOOKED_UP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Matrices set to paint an element through ([`with_element_transform`]), ever.
+    static TRANSFORMS_SET: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Running totals of what was asked of the page, as [`elements_painted`] is of what was
-/// painted: strokes in no colour, paths, then colours looked up.
-pub fn asked_of_the_page() -> [u64; 3] {
+/// painted: strokes in no colour, paths, colours looked up, then elements' matrices.
+pub fn asked_of_the_page() -> [u64; 4] {
     [
         CLEAR_STROKES.with(std::cell::Cell::get),
         PATHS_MADE.with(std::cell::Cell::get),
         COLOURS_LOOKED_UP.with(std::cell::Cell::get),
+        TRANSFORMS_SET.with(std::cell::Cell::get),
     ]
 }
 
@@ -1448,47 +1453,17 @@ fn invalidate_layer() {
     });
 }
 
-/// A picture of the whole scene as it is.
-fn whole_picture(view: &PaintView) -> crate::render::append::PictureBase {
-    crate::render::append::PictureBase {
-        revision: view.scene_revision,
-        left_out: Vec::new(),
-    }
-}
-
 /// Brings `front` up to the scene as it is by painting what is new on top of it, when
-/// that is all that changed — see [`crate::render::append`]. Returns whether it did.
-///
-/// Only for a picture of the same view: same camera, same size and resolution, same
-/// chrome. And never with frames on the board: their names are painted over everything
-/// in a whole picture and are missing from the one a gesture leaves behind.
+/// that is all that changed — see [`crate::render::append::plan_on_top`]. Returns whether
+/// it did.
 fn paint_on_top(
     layers: &mut Layers,
     view: &PaintView,
     key: crate::render::scroll::LayerKey,
     digest: u64,
 ) -> bool {
-    let Some((painted_key, painted_camera)) = layers.painted else {
-        return false;
-    };
-    let Some((base, base_digest)) = &layers.base else {
-        return false;
-    };
-    let same_view = painted_camera == view.camera
-        && painted_key.scale == key.scale
-        && painted_key.dpr == key.dpr
-        && painted_key.width == key.width
-        && painted_key.height == key.height
-        && *base_digest == digest
-        && view.frame_names.is_empty();
-    if !same_view || (base.revision == view.scene_revision && base.left_out.is_empty()) {
-        return false;
-    }
-    let Some(top) = crate::render::append::plan_append(
-        base,
-        view.scene.changes_since(base.revision),
-        &view.elements,
-    ) else {
+    let Some(top) = crate::render::append::plan_on_top(layers.painted, layers.base.as_ref(), view)
+    else {
         return false;
     };
     STATE.with(|s| s.borrow_mut().reset());
@@ -1498,7 +1473,7 @@ fn paint_on_top(
     paint_elements(&layers.front_ctx, view, &top);
     layers.front_ctx.restore();
     layers.painted = Some((key, view.camera));
-    layers.base = Some((whole_picture(view), digest));
+    layers.base = Some((crate::render::append::PictureBase::whole(view), digest));
     true
 }
 
@@ -1599,6 +1574,9 @@ fn device_bounds(view: &PaintView, element: &DrawElement) -> crate::scene::geome
 ///   from the first to the last is drawn between the two, in order, still things and
 ///   all (`render/scroll.rs` › `live_span`): exactly the stacking a full repaint gives.
 ///
+/// Which of them has to be painted, and what the kept pictures then hold, is
+/// `render/append.rs` › `plan_live`.
+///
 /// Both layers are keyed by `render/scroll.rs` › `kept_key`: on the scene's
 /// `static_revision`, which stays put while only live elements change, and on nothing
 /// that moves from one moment of a show to the next — so a frame of a drag, of a stroke
@@ -1608,68 +1586,33 @@ fn paint_live(
     ctx: &CanvasRenderingContext2d,
     layers: &mut Layers,
     view: &PaintView,
-    key: crate::render::scroll::LayerKey,
     device: (u32, u32),
 ) -> bool {
-    use crate::render::scroll::{kept_key, live_span, plan_layer, KeptPart, LayerPlan};
-
-    let is_live = |element: &&DrawElement| view.live.contains(&element.id);
-    let (first, end) = live_span(&view.elements, is_live);
-    let below = &view.elements[..first];
-    let (live, above): (Vec<&DrawElement>, Vec<&DrawElement>) = if view.showing {
-        (
-            view.elements[first..end].to_vec(),
-            view.elements[end..].to_vec(),
-        )
-    } else {
-        view.elements[first..]
-            .iter()
-            .partition(|element| view.live.contains(&element.id))
-    };
-
-    let below_key = kept_key(view, KeptPart::Below, below.len());
-    let mut drew_below = false;
-    if !matches!(
-        plan_layer(layers.painted, below_key, view.camera),
-        LayerPlan::Reuse
-    ) && !adopt_as_below(layers, view, &live, key, below_key)
-    {
-        paint_layer(&layers.front_ctx, view, below, true);
-        layers.painted = Some((below_key, view.camera));
-        // Everything but the live elements, when they are the top of the stack: then the
-        // whole scene is this picture with them painted over it, which is how the frame
-        // after the gesture gets it. Never after a show: its picture is of a moment, with
-        // what had not begun left out of it, and the board at rest is not that picture
-        // with anything painted over it.
-        layers.base = (above.is_empty() && !view.showing).then(|| {
-            (
-                crate::render::append::PictureBase {
-                    revision: view.scene_revision,
-                    left_out: live.iter().map(|element| element.id.clone()).collect(),
-                },
-                chrome_digest(view),
-            )
-        });
-        drew_below = true;
+    if layers.above.is_none() {
+        layers.above_painted = None;
     }
-
+    let crate::render::append::LivePlan {
+        first,
+        paint_below: drew_below,
+        live,
+        above,
+        paint_above,
+    } = crate::render::append::plan_live(
+        &mut layers.painted,
+        &mut layers.base,
+        &mut layers.above_painted,
+        view,
+    );
+    if drew_below {
+        paint_layer(&layers.front_ctx, view, &view.elements[..first], true);
+    }
+    if !above.is_empty() && layers.above.is_none() {
+        layers.above = make_layer(device.0, device.1);
+    }
     let mut drew_above = above.is_empty();
-    if !above.is_empty() {
-        if layers.above.is_none() {
-            layers.above = make_layer(device.0, device.1);
-            layers.above_painted = None;
-        }
-        if let Some((_, above_ctx)) = &layers.above {
-            let above_key = kept_key(view, KeptPart::Above, above.len());
-            if !matches!(
-                plan_layer(layers.above_painted, above_key, view.camera),
-                LayerPlan::Reuse
-            ) {
-                paint_layer(above_ctx, view, &above, false);
-                layers.above_painted = Some((above_key, view.camera));
-                drew_above = true;
-            }
-        }
+    if let (true, Some((_, above_ctx))) = (paint_above, &layers.above) {
+        paint_layer(above_ctx, view, &above, false);
+        drew_above = true;
     }
     // A redraw is a layer actually painted. `drew_above` also stands for "there is no
     // above", which is not one: counted as one, every frame of every gesture on the top
@@ -1697,55 +1640,8 @@ fn paint_live(
     paint_frame_names(ctx, view);
     // The chrome is always redrawn over a live frame; nothing here is ever "already on
     // the canvas".
-    layers.overlay_drawn = true;
+    layers.over = None;
     drew_below && drew_above
-}
-
-/// Takes the picture in `front` as the layer below a gesture when it already is that —
-/// see [`crate::render::append::holds_all_but`]. Returns whether it did.
-fn adopt_as_below(
-    layers: &mut Layers,
-    view: &PaintView,
-    live: &[&DrawElement],
-    key: crate::render::scroll::LayerKey,
-    below_key: crate::render::scroll::LayerKey,
-) -> bool {
-    let Some((painted_key, painted_camera)) = layers.painted else {
-        return false;
-    };
-    let Some((base, digest)) = &layers.base else {
-        return false;
-    };
-    let same_view = painted_camera == view.camera
-        && painted_key.scale == key.scale
-        && painted_key.dpr == key.dpr
-        && painted_key.width == key.width
-        && painted_key.height == key.height
-        && *digest == chrome_digest(view)
-        // A whole picture has the frame names over everything; the layer below a gesture
-        // has none.
-        && view.frame_names.is_empty();
-    if !same_view
-        || !crate::render::append::holds_all_but(
-            base,
-            view.scene.changes_since(base.revision),
-            &view.elements,
-            live,
-        )
-    {
-        return false;
-    }
-    let mut left_out = base.left_out.clone();
-    left_out.extend(live.iter().map(|element| element.id.clone()));
-    layers.base = Some((
-        crate::render::append::PictureBase {
-            revision: base.revision,
-            left_out,
-        },
-        *digest,
-    ));
-    layers.painted = Some((below_key, view.camera));
-    true
 }
 
 /// Draws a cached layer from scratch: the paper and the grid when it is the bottom one,
@@ -2003,7 +1899,18 @@ impl Sheet {
     }
 }
 
-/// Draws the static scene — background, grid, elements, frame names — into `ctx`.
+/// Draws the static scene — background, grid, elements, frame names — into `ctx`: a picture
+/// that is whole as it is, for an export, a thumbnail, or a screen with no layer behind it.
+pub(crate) fn paint_static(ctx: &CanvasRenderingContext2d, view: &PaintView, sheet: Sheet) {
+    paint_board(ctx, view, None, sheet);
+    paint_frame_names(ctx, view);
+}
+
+/// Draws the board — background, grid, elements — into `ctx`, without the frames' names:
+/// what the kept picture is of. A name is a fixed size on the screen and over everything, so
+/// it is painted after each copy of the picture, where the camera is then. In it, nothing
+/// could be painted over the picture without covering a name, and a name was blown up or
+/// shrunk with the rest while the camera moved.
 ///
 /// `only` limits it to the strips that have just come into view — elements outside them
 /// are skipped rather than clipped, because a clipped draw still builds every path before
@@ -2016,7 +1923,7 @@ impl Sheet {
 /// transparent as it already was rather than filling it with something. An export is one
 /// whole-scene pass with `only` empty: the layers above exist to keep a moving camera cheap
 /// between frames, which is the opposite of what a one-shot export wants.
-pub(crate) fn paint_static(
+fn paint_board(
     ctx: &CanvasRenderingContext2d,
     view: &PaintView,
     only: Option<&[crate::scene::geometry::Rect]>,
@@ -2087,14 +1994,13 @@ pub(crate) fn paint_static(
         None => view.elements.clone(),
     };
     paint_elements(ctx, view, &elements);
-    paint_frame_names(ctx, view);
     ctx.restore();
     PICTURE.with(|picture| picture.set(around));
 }
 
 impl Painter for CanvasPainter<'_> {
     fn paint(&mut self, view: &PaintView) {
-        use crate::render::scroll::{plan_layer, LayerPlan};
+        use crate::render::scroll::{is_on_the_screen, over_the_picture, plan_layer, LayerPlan};
 
         follow_ink(&view.theme, true);
         PICTURE.with(|picture| picture.set(view.painted_for));
@@ -2119,7 +2025,7 @@ impl Painter for CanvasPainter<'_> {
                     // empty canvas.
                     painted: None,
                     device,
-                    overlay_drawn: true,
+                    over: None,
                     above: None,
                     above_painted: None,
                     base: None,
@@ -2133,7 +2039,7 @@ impl Painter for CanvasPainter<'_> {
             // than painting the screen once — which is what the frames below do, as they
             // did before a show kept anything.
             if !view.live.is_empty() && !(view.showing && view.in_motion) {
-                return Some(paint_live(ctx, layers, view, key, device));
+                return Some(paint_live(ctx, layers, view, device));
             }
             // Nothing above what is live to keep: a second canvas the size of the board
             // is not held for a board at rest.
@@ -2177,8 +2083,11 @@ impl Painter for CanvasPainter<'_> {
                                 ..view.clone()
                             };
                             count_plan(1, 0, 0);
-                            paint_static(&layers.front_ctx, &ahead_view, None, Sheet::Painted);
-                            layers.base = Some((whole_picture(&ahead_view), chrome_digest(view)));
+                            paint_board(&layers.front_ctx, &ahead_view, None, Sheet::Painted);
+                            layers.base = Some((
+                                crate::render::append::PictureBase::whole(&ahead_view),
+                                chrome_digest(view),
+                            ));
                             layers.painted = Some((
                                 LayerKey {
                                     scale: ahead.scale,
@@ -2209,9 +2118,10 @@ impl Painter for CanvasPainter<'_> {
                         // Then what the picture does not reach, painted for real.
                         let exposed = blit.exposed(w, h);
                         if !exposed.is_empty() {
-                            paint_static(ctx, view, Some(&exposed), Sheet::Painted);
+                            paint_board(ctx, view, Some(&exposed), Sheet::Painted);
                         }
-                        layers.overlay_drawn = true;
+                        paint_frame_names(ctx, view);
+                        layers.over = None;
                         return Some(repainted);
                     }
                 }
@@ -2220,37 +2130,26 @@ impl Painter for CanvasPainter<'_> {
             let digest = chrome_digest(view);
             let appended = paint_on_top(layers, view, key, digest);
             let plan = plan_layer(layers.painted, key, view.camera);
-            let bare = crate::render::scroll::overlay_is_empty(
-                // The hand that draws a scene is over the picture as chrome is.
-                view.selected.len()
-                    + view.peer_marks.len()
-                    + view.flowchart_pending.len()
-                    + usize::from(view.hand.is_some()),
-                view.marquee.is_some(),
-                view.lasso.len(),
-                view.laser.len() + view.peer_lasers.len() + usize::from(view.eraser_ring.is_some()),
-                view.snap_guides.len(),
-                view.binding_highlight.is_some() || view.frame_highlight.is_some(),
-                view.linear_handles.len(),
-            );
+            let over = over_the_picture(view);
+            let on_screen = is_on_the_screen(&plan, appended, layers.over, over);
 
             let full = match plan {
                 LayerPlan::Reuse => {
                     count_plan(0, 0, 1);
-                    // Nothing changed and nothing is drawn over it: the canvas already
+                    // Nothing changed, nor the names over it: the canvas already
                     // holds this exact frame. Copying it onto itself would be a
                     // full-canvas memcpy to produce the picture that is already there.
                     // Unless the layer was just painted on: then the canvas does not
                     // have what is new yet.
-                    if bare && !layers.overlay_drawn && !appended {
+                    if on_screen {
                         return Some(false);
                     }
                     false
                 }
                 LayerPlan::Redraw => {
                     count_plan(1, 0, 0);
-                    paint_static(&layers.front_ctx, view, None, Sheet::Painted);
-                    layers.base = Some((whole_picture(view), digest));
+                    paint_board(&layers.front_ctx, view, None, Sheet::Painted);
+                    layers.base = Some((crate::render::append::PictureBase::whole(view), digest));
                     true
                 }
                 // Not taken yet, deliberately. Redrawing only the strip that has come
@@ -2270,14 +2169,14 @@ impl Painter for CanvasPainter<'_> {
                 // frames where nothing changed at all — is untouched by this.
                 LayerPlan::Scroll { .. } => {
                     count_plan(1, 0, 0);
-                    paint_static(&layers.front_ctx, view, None, Sheet::Painted);
-                    layers.base = Some((whole_picture(view), digest));
+                    paint_board(&layers.front_ctx, view, None, Sheet::Painted);
+                    layers.base = Some((crate::render::append::PictureBase::whole(view), digest));
                     true
                 }
             };
             // Recorded only here, after the arm above has actually painted into it.
             layers.painted = Some((key, view.camera));
-            layers.overlay_drawn = !bare;
+            layers.over = over;
 
             // The layer, one device pixel to one device pixel.
             STATE.with(|s| s.borrow_mut().reset());
@@ -2286,6 +2185,7 @@ impl Painter for CanvasPainter<'_> {
             let _ = ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
             ctx.clear_rect(0.0, 0.0, f64::from(device.0), f64::from(device.1));
             let _ = ctx.draw_image_with_html_canvas_element(&layers.front, 0.0, 0.0);
+            paint_frame_names(ctx, view);
             Some(full)
         });
 
@@ -2294,7 +2194,7 @@ impl Painter for CanvasPainter<'_> {
         let drew_everything = match drew_everything {
             Some(full) => full,
             None => {
-                paint_static(ctx, view, None, Sheet::Painted);
+                paint_static(ctx, view, Sheet::Painted);
                 true
             }
         };
@@ -2385,6 +2285,8 @@ fn paint_frame_names(ctx: &CanvasRenderingContext2d, view: &PaintView) {
     if view.frame_names.is_empty() {
         return;
     }
+    // What was painted last may have been on the kept picture's context and not on this one.
+    STATE.with(|s| s.borrow_mut().reset());
     ctx.save();
     let _ = ctx.set_transform(view.dpr, 0.0, 0.0, view.dpr, 0.0, 0.0);
     set_fill(ctx, &view.theme.frame_name);
@@ -2410,7 +2312,8 @@ fn paint_frame_names(ctx: &CanvasRenderingContext2d, view: &PaintView) {
         let _ = ctx.fill_text(name, at.x, at.y);
     }
     ctx.restore();
-    // The cached font no longer matches what the context holds.
+    // Neither cache matches what the context holds any longer.
+    STATE.with(|s| s.borrow_mut().reset());
     FONT.with(|f| *f.borrow_mut() = None);
 }
 
@@ -2879,7 +2782,8 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
     // shapes in order (`renderElement.ts@1118751f:496-520`). The fill is a drawable like
     // any shape's (`render/shape.rs`), cached and brushed in the same way.
     let coloured = crate::render::opts::is_coloured_loop(element);
-    if coloured {
+    let traced_or_reshaped = tracing(element).is_some() || FRESH.with(std::cell::Cell::get);
+    if coloured && traced_or_reshaped {
         with_element_transform(ctx, view, element, || replay(ctx, element));
     }
     // Still being traced as its scene is played: the stroke so far, along its length. Not
@@ -2923,6 +2827,11 @@ fn paint_freedraw(ctx: &CanvasRenderingContext2d, view: [f64; 6], element: &Draw
     }
     let key = crate::render::path_data::freehand_key_of(ink, element.stroke_width, unit, detail);
     with_element_transform(ctx, view, element, || {
+        // Through the one matrix, and the ink last: a size scale is laid on top of it. The
+        // colour leaves it as it found it, far larger than the canvas too (`Deep::fill`).
+        if coloured {
+            replay(ctx, element);
+        }
         // Far larger than the canvas: its outline clipped here, as a shape's is.
         if let Some(deep) = Deep::of(ctx, element) {
             let width = element.stroke_width;
