@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::camera::Point;
 use crate::engine::{DrawEngine, Interaction};
 use crate::freehand::points_bounds;
@@ -90,28 +92,15 @@ impl DrawEngine {
                 start,
                 current,
                 base,
+                from,
             } => {
-                let rect = marquee_rect(start.x, start.y, current.x, current.y);
-
                 // A click that hit nothing is not a marquee. Without this, releasing
                 // without dragging leaves a zero-area rect, and a zero-area rect
                 // "overlaps" any bounding box containing the point — so clicking empty
                 // space well away from a diagonal line still selected it, because the
                 // click fell inside the line's bounding box. Lines and arrows felt
                 // grabby for exactly this reason.
-                let least = MARQUEE_MIN_DRAG * self.unit();
-                let dragged = (rect.max_x - rect.min_x).abs() > least
-                    || (rect.max_y - rect.min_y).abs() > least;
-
-                let mut ids = base;
-                if dragged {
-                    // By reference: this used to clone the whole document twice, once to
-                    // test the rectangle against it and once to expand groups.
-                    ids.extend(elements_in_marquee_among(
-                        self.scene.iter_ordered().filter(|el| !self.untouchable(el)),
-                        rect,
-                    ));
-                }
+                let ids = self.held_by_band(start, current, base, from.as_deref());
                 self.select_caught(ids);
             }
             Interaction::LinearPoint { id, handle }
@@ -155,6 +144,40 @@ impl DrawEngine {
             }
             _ => self.settle_gesture(),
         }
+    }
+
+    /// What a band from `start` to `to` holds: what the press kept (`base`) and what it
+    /// encloses — or, pressed on something it did not carry off (`from`), that thing for as
+    /// long as it encloses nothing.
+    pub(super) fn held_by_band(
+        &self,
+        start: Point,
+        to: Point,
+        base: HashSet<String>,
+        from: Option<&str>,
+    ) -> HashSet<String> {
+        let rect = marquee_rect(start.x, start.y, to.x, to.y);
+        let least = MARQUEE_MIN_DRAG * self.unit();
+        let dragged =
+            (rect.max_x - rect.min_x).abs() > least || (rect.max_y - rect.min_y).abs() > least;
+        let mut ids = base;
+        let kept = ids.len();
+        if dragged {
+            // By reference: this used to clone the whole document twice, once to
+            // test the rectangle against it and once to expand groups.
+            ids.extend(elements_in_marquee_among(
+                self.scene.iter_ordered().filter(|el| !self.untouchable(el)),
+                rect,
+            ));
+        }
+        if let Some(from) = from {
+            if ids.len() == kept {
+                ids.insert(from.to_owned());
+            } else {
+                ids.remove(from);
+            }
+        }
+        ids
     }
 
     /// Commits what a move, resize, rotation or point drag did to the scene.
@@ -481,6 +504,7 @@ impl DrawEngine {
         // A press Escape interrupted is no click, and what it would have narrowed to was
         // worked out at a level Escape may be about to leave.
         self.narrow_on_click = None;
+        self.copy_on_drag = false;
         self.reopen_text_on_click = None;
         // Escape ends an open path rather than throwing it away, which is Excalidraw's
         // binding too: both Escape and Enter run `actionFinalize`. A path of six points

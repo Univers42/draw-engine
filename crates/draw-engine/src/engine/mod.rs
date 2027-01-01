@@ -248,6 +248,10 @@ pub struct DrawEngine {
     /// and a click selects what it hit — `App.tsx@1118751f:12191-12198`, `:12330-12353`. Without
     /// it, a click on one member of a multi-selection could never narrow it.
     narrow_on_click: Option<HashSet<String>>,
+    /// The press in progress had Alt held: its first move copies what is selected and
+    /// carries the copy off (`App.tsx@1118751f:11152-11155`). Not at the press, which may be
+    /// a click, and a click copies nothing.
+    copy_on_drag: bool,
     /// A text (or the label of a shape) the press hit while it was already the sole
     /// selection — so a release with no drag reopens it for typing at the click, rather
     /// than the whole-text selection every other entry point opens with
@@ -554,6 +558,7 @@ impl DrawEngine {
             selected_points: None,
             editing_group_id: None,
             narrow_on_click: None,
+            copy_on_drag: false,
             reopen_text_on_click: None,
             multi_linear: None,
             finished_by_press: None,

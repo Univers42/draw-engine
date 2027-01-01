@@ -318,10 +318,15 @@ pub(crate) enum Interaction {
     /// the gesture. Releasing the pointer ends the stroke but not the fade, and a second
     /// flick can start while the first is still on screen.
     Laser,
+    /// `from` is what was under a press that carries nothing off: with Ctrl or Cmd, or
+    /// outside the group stepped into but inside the box of what was held there. It is held
+    /// until the band has caught something and then let go of
+    /// (`App.tsx@1118751f:11317-11325`); released without a band, it was clicked.
     Marquee {
         start: Point,
         current: Point,
         base: HashSet<String>,
+        from: Option<String>,
     },
     /// A box drawn over the points of a line being edited, to hold several of them at once.
     ///

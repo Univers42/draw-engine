@@ -704,6 +704,7 @@ impl DrawEngine {
 
     fn begin_select(&mut self, sx: f64, sy: f64, world: Point, additive: bool, duplicate: bool) {
         self.narrow_on_click = None;
+        self.copy_on_drag = false;
         self.reopen_text_on_click = None;
         // Handles are hit where the pointer is, as the hover cursor reads them and as the
         // oracle does (`pointerDownState.origin`, `App.tsx@1118751f:9220`, `:9366-9404`):
@@ -858,6 +859,21 @@ impl DrawEngine {
                     self.reopen_text_on_click = Some((id, world));
                 }
             }
+            // Ctrl or Cmd takes the one thing pressed, whatever it is in: its innermost
+            // group is stepped into, and a drag from here is a band and carries nothing
+            // (`App.tsx@1118751f:9614-9638`, `editGroupForSelectedElement`,
+            // `groups.ts@1118751f:272-284`, `:10943-10950`). Not while a line is edited by its
+            // points, which the oracle settles before it looks at the key (`:9592-9612`),
+            // and not with Alt as well: that is the oracle's lasso, which is not here.
+            if self.ctrl_held && !duplicate && self.editing_linear.is_none() {
+                self.editing_group_id = hit.group_ids.first().cloned();
+                self.set_selection([hit.id.clone()]);
+                self.begin_band(world, Some(hit.id));
+                return;
+            }
+            let kept = !self.selected_ids.contains(&hit.id)
+                && !posed
+                && self.press_is_on_selection(sx, sy, press);
             // Pressing something outside the group being edited steps back out of it,
             // before the selection is worked out — otherwise the click would be resolved
             // relative to a group it has nothing to do with and select nothing at all.
@@ -874,6 +890,12 @@ impl DrawEngine {
                 .is_some_and(|editing| !is_in_group(&hit, editing))
             {
                 self.set_selection(Vec::new());
+                // In the box of what was held there, it is still not taken by the press
+                // (`App.tsx@1118751f:9649-9668`): nothing is held, so nothing is carried.
+                if kept {
+                    self.begin_band(world, Some(hit.id));
+                    return;
+                }
             }
             let editing = self.editing_group_id.clone();
             let hit_ids = expand_within(
@@ -881,6 +903,19 @@ impl DrawEngine {
                 [hit.id.clone()],
                 editing.as_deref(),
             );
+            // Not selected, and lying in what is: the selection stays and is what a drag
+            // moves. Only a release with no drag before it takes what was hit
+            // (`App.tsx@1118751f:9581-9590`, `:9665-9668`, `:10872-10925`, `:12191-12349`).
+            if kept {
+                let mut clicked = hit_ids;
+                if additive {
+                    clicked.extend(self.selected_beside(&hit));
+                }
+                self.narrow_on_click = Some(clicked);
+                self.copy_on_drag = duplicate;
+                self.begin_move(world);
+                return;
+            }
             if additive {
                 let mut next = self.selected_ids.clone();
                 let held = next.contains(&hit.id);
@@ -889,7 +924,7 @@ impl DrawEngine {
                 } else {
                     next.extend(hit_ids);
                 }
-                if held && !duplicate {
+                if held {
                     // Taken out on the release, and only by a click: the oracle changes
                     // nothing on a shift-press over what is held (`App.tsx@1118751f:9664-9668`)
                     // and removes it on a release with no drag (`:12183-12260`). Taken
@@ -902,7 +937,7 @@ impl DrawEngine {
                 }
             } else if !self.selected_ids.contains(&hit.id) {
                 self.set_selection(hit_ids);
-            } else if !duplicate && hit_ids != self.selected_ids {
+            } else if hit_ids != self.selected_ids {
                 self.narrow_on_click = Some(hit_ids);
             }
             // Found where a pose shows it, and not where it is: selected, and not
@@ -911,9 +946,7 @@ impl DrawEngine {
                 self.begin_press(world);
                 return;
             }
-            if duplicate {
-                self.duplicate_selection(0.0, 0.0);
-            }
+            self.copy_on_drag = duplicate;
             // A shift-press **on the line being edited** is a box over its points, even
             // when the press missed every handle and landed on the stroke: the oracle's
             // flag tests the element, not a handle (`:10898`). Without this the second half
@@ -938,9 +971,10 @@ impl DrawEngine {
         //
         // It matters because a shape with no fill is hit on its outline only, so the
         // middle of a selected empty rectangle is a hole, movable otherwise only by
-        // aiming at a two-pixel line. Checked *after* `element_at` so a shape lying
-        // over the selection can still be clicked and selected in the normal way.
-        if !additive && self.pointer_is_inside_selection(world) {
+        // aiming at a two-pixel line. Something else lying in the box is the branch above.
+        // With Ctrl or Cmd nothing is moved, here as on a shape: a drag is a band
+        // (`App.tsx@1118751f:10943-10950`).
+        if !additive && (duplicate || !self.ctrl_held) && self.pointer_is_inside_selection(world) {
             // Inside its frame where a pose shows it: a click on nothing, as it is at
             // rest, and nothing to pick up — the selection is not there.
             if posed {
@@ -948,11 +982,8 @@ impl DrawEngine {
                 self.begin_press(world);
                 return;
             }
-            if duplicate {
-                self.duplicate_selection(0.0, 0.0);
-            } else {
-                self.narrow_on_click = Some(std::collections::HashSet::new());
-            }
+            self.narrow_on_click = Some(std::collections::HashSet::new());
+            self.copy_on_drag = duplicate;
             self.begin_move(world);
             return;
         }
@@ -960,12 +991,85 @@ impl DrawEngine {
         if !additive {
             self.clear_selection();
         }
+        self.begin_band(world, None);
+    }
+
+    /// Starts the band of the selection tool: beside what is selected, or from a thing under
+    /// the press that stays where it is ([`Interaction::Marquee`]).
+    fn begin_band(&mut self, world: Point, from: Option<String>) {
+        let base = match from {
+            Some(_) => std::collections::HashSet::new(),
+            None => self.selected_ids.clone(),
+        };
         self.interaction = Some(Interaction::Marquee {
             start: world,
             current: world,
-            base: self.selected_ids.clone(),
+            base,
+            from,
         });
         self.request_draw();
+    }
+
+    /// What stays selected beside `hit`, taken with Shift: everything but the frame it is in
+    /// and what is grouped with that frame. A frame and a thing in it are never held together
+    /// (`App.tsx@1118751f:12271-12315`).
+    fn selected_beside(&self, hit: &DrawElement) -> Vec<String> {
+        let frame = hit
+            .frame_id
+            .as_ref()
+            .filter(|frame| self.selected_ids.contains(*frame))
+            .and_then(|frame| self.scene.get(frame));
+        self.selected_ids
+            .iter()
+            .filter(|id| {
+                frame.is_none_or(|frame| {
+                    **id != frame.id
+                        && !self.scene.get(id).is_some_and(|el| {
+                            frame.group_ids.iter().any(|group| is_in_group(el, group))
+                        })
+                })
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Whether a press is on what is selected, whatever else it hits: in the common box of
+    /// two or more (`isHittingCommonBoundingBoxOfSelectedElements`,
+    /// `App.tsx@1118751f:9791-9814`), or on something selected — which one selected thing is
+    /// anywhere in its own box (`someHitElementIsSelected`, `:9572-9580`; `hitElement`,
+    /// `:6784-6808`).
+    ///
+    /// That box is turned with the thing and reaches no further than a click does
+    /// (`hitElementBoundingBox`, `packages/element/src/collision.ts@1118751f:236-244`): the
+    /// padded one of [`Self::pointer_is_inside_selection`] would hold on to the selection
+    /// from a neighbour's edge. A line or arrow edited by its points has none
+    /// (`hasBoundingBox`, `transformHandles.ts@1118751f:328-353`).
+    fn press_is_on_selection(&self, sx: f64, sy: f64, press: Point) -> bool {
+        if !self.selection_framed() {
+            return false;
+        }
+        let reach = self.collision_tolerance();
+        let on_one = self.element_at(sx, sy, reach, |el| {
+            self.selected_ids.contains(&el.id) && !self.untouchable(el)
+        });
+        if on_one.is_some() {
+            return true;
+        }
+        let Some(single) = self.single_selected() else {
+            return self.pointer_is_inside_selection(press);
+        };
+        if self.locked_here(&single) || self.shows_point_handles(&single) {
+            return false;
+        }
+        let centre = crate::scene::rotation_center(&single);
+        let back =
+            crate::selection::rotate_point(press.x - centre.x, press.y - centre.y, -single.angle);
+        let (x, y) = (centre.x + back.x, centre.y + back.y);
+        let bounds = crate::scene::element_bounds(&single);
+        x >= bounds.min_x - reach
+            && x <= bounds.max_x + reach
+            && y >= bounds.min_y - reach
+            && y <= bounds.max_y + reach
     }
 
     /// What a press at a screen point picks up: the topmost element under it that is ours
@@ -1159,7 +1263,7 @@ impl DrawEngine {
         self.request_draw();
     }
 
-    fn begin_move(&mut self, world: Point) {
+    pub(super) fn begin_move(&mut self, world: Point) {
         let mut moving = self.moving_selection();
         self.pin_elbows(&mut moving);
         let origins: std::collections::HashMap<String, Point> = moving

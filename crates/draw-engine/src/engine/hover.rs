@@ -223,9 +223,10 @@ impl DrawEngine {
         // Inside the selection's box a press picks the selection up, hit or hole, so it
         // reads as movable there too (`App.tsx@1118751f:8288-8294`). Not where a pose
         // shows it: nothing is picked up from where it is not (`pointer.rs` ›
-        // `begin_press`), and the cursor promises what a press does.
+        // `begin_press`), nor with Ctrl or Cmd held, which carries nothing (`:8302-8303`),
+        // and the cursor promises what a press does.
         if self.pointer_is_inside_selection(world) {
-            return if posed {
+            return if posed || self.ctrl_held {
                 HoverCursor::Default
             } else {
                 HoverCursor::Move
@@ -238,7 +239,7 @@ impl DrawEngine {
         // does the label of one, nor what a locked one lies over.
         if let Some(hit) = self.pressed_at(sx, sy) {
             // What a pose shows somewhere else is clicked there, and not carried off.
-            return if self.posed_now().contains_key(&hit.id) {
+            return if self.ctrl_held || self.posed_now().contains_key(&hit.id) {
                 HoverCursor::Default
             } else {
                 HoverCursor::Move

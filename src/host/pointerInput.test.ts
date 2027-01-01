@@ -61,7 +61,13 @@ interface Knobs {
 function stubEngine(
   hit: { id: string } | null = null,
   knobs: Knobs = {},
-): PanEngine & { calls: string[]; gesture: string[]; pressed: string[]; kinds: string[] } {
+): PanEngine & {
+  calls: string[];
+  gesture: string[];
+  pressed: string[];
+  kinds: string[];
+  ctrl: boolean[];
+} {
   const calls: string[] = [];
   // What a left-button gesture asked for, kept apart from `calls` so the right-button
   // cases above can go on comparing that list whole.
@@ -71,6 +77,8 @@ function stubEngine(
   const pressed: string[] = [];
   // What was touching the board, as the engine was told it.
   const kinds: string[] = [];
+  // Every time it was told of Ctrl, and what.
+  const ctrl: boolean[] = [];
   let session = false;
   let suppressed = false;
   return {
@@ -78,6 +86,7 @@ function stubEngine(
     gesture,
     pressed,
     kinds,
+    ctrl,
     beginSecondaryPan(_sx, _sy, pointersDown) {
       calls.push(`beginSecondaryPan:${pointersDown}`);
       if (pointersDown > 1) return "declined";
@@ -119,7 +128,7 @@ function stubEngine(
       pressed.push("move");
     },
     setAltHeld: () => {},
-    setCtrlHeld: () => {},
+    setCtrlHeld: (held) => void ctrl.push(held),
     setPointerPressure: (pressure) => void pressed.push(String(pressure)),
     setPointerKind: (kind) => void kinds.push(kind),
     pressOnlyCloses: () => void gesture.push("pressOnlyCloses"),
@@ -132,7 +141,7 @@ function stubEngine(
 }
 
 /** A canvas that records the listeners it is given, and nothing else. */
-function stubCanvas() {
+function stubCanvas(platform: string) {
   const listeners = new Map<string, (event: never) => void>();
   const captured: number[] = [];
   const canvas = {
@@ -149,14 +158,15 @@ function stubCanvas() {
       captured.splice(captured.indexOf(id), 1);
     },
     // The paste listeners live on the document and the window, not the canvas.
-    ownerDocument: { defaultView: stubView() },
+    ownerDocument: { defaultView: stubView(platform) },
   };
   return { canvas, listeners, captured };
 }
 
-/** Just enough window for the paste guard, which this file does not exercise. */
-function stubView() {
+/** Just enough window for the paste guard, which this file does not exercise, and the platform. */
+function stubView(platform: string) {
   return {
+    navigator: { platform },
     addEventListener: () => {},
     removeEventListener: () => {},
     setTimeout: () => 0,
@@ -199,8 +209,8 @@ function mouse(partial: Record<string, unknown> = {}): MouseEvent {
 }
 
 /** A bound canvas, and the menu openings it reported. */
-function bound(engine: PanEngine) {
-  const { canvas, listeners, captured } = stubCanvas();
+function bound(engine: PanEngine, platform = "Linux x86_64") {
+  const { canvas, listeners, captured } = stubCanvas(platform);
   const menus: { x: number; y: number; kind: string }[] = [];
   /** The type of the event each `onPointerUp` was told of. */
   const ups: string[] = [];
@@ -480,6 +490,22 @@ describe("a release the canvas never hears of", () => {
     fire("pointercancel", left({ pointerId: 9, buttons: 0 }));
     runFrames();
     assert.deepEqual(engine.gesture, ["beginPointer", "movePointer"], "still a drag");
+  });
+
+  it("counts Command and not Ctrl at the press on a Mac, where Ctrl asks for the menu", () => {
+    // The key that reaches into a group and starts a band: Ctrl, and Command on a Mac
+    // (`CTRL_OR_CMD`, `packages/common/src/keys.ts@1118751f:39`).
+    const held = (platform: string, key: string) => {
+      const engine = stubEngine();
+      const { fire } = bound(engine, platform);
+      fire("pointerdown", left({ [key]: true }));
+      return engine.ctrl;
+    };
+    assert.deepEqual(held("MacIntel", "ctrlKey"), [false]);
+    assert.deepEqual(held("MacIntel", "metaKey"), [true]);
+    assert.deepEqual(held("Linux x86_64", "ctrlKey"), [true]);
+    assert.deepEqual(held("Linux x86_64", "metaKey"), [true]);
+    assert.deepEqual(held("Win32", "ctrlKey"), [true]);
   });
 
   it("tells the engine how hard the pen pressed, before the press and before each move", () => {

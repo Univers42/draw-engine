@@ -15,6 +15,9 @@ const PEN_ERASER_BUTTON = 5;
 /** How long after a middle-button pan's release its paste is still dropped (`App.pan.ts@1118751f:183-193`). */
 const PASTE_AFTER_PAN_MS = 100;
 
+/** As the web app tells one (`draw-chrome/shortcuts.ts`). */
+const isMac = (view: Window): boolean => /Mac|iPod|iPhone|iPad/.test(view.navigator.platform);
+
 function processMove(session: HostSession, event: PointerEvent): void {
   const { x, y } = localPoint(session.canvas, event);
   countEngineStep();
@@ -225,7 +228,10 @@ export function attachPointerInput(session: HostSession): () => void {
       return;
     }
     intercepted = false;
-    engine.setCtrlHeld(event.ctrlKey || event.metaKey);
+    // At the press it reaches into a group and starts a band, and on a Mac Ctrl with a click
+    // asks for the menu: Command alone there, as `CTRL_OR_CMD` is
+    // (`packages/common/src/keys.ts@1118751f:39`).
+    engine.setCtrlHeld(event.metaKey || (event.ctrlKey && !isMac(view)));
     // What came down, then how hard: both before the press, as Ctrl is.
     engine.setPointerKind(event.pointerType);
     engine.setPointerPressure(event.pressure);
