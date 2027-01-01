@@ -336,6 +336,23 @@ fn only_this_engines_own_gesture_is_sent_to_peers() {
     assert!(engine.gesture_elements().is_empty());
 }
 
+/// The painter leaves it in the board's picture until it moves (`ci_drag_keeps_picture.rs`),
+/// but somebody else must not take it from under the hand meanwhile.
+#[test]
+fn what_is_pressed_is_told_to_peers_before_it_moves() {
+    let (mut engine, a, _) = two_shapes();
+    engine.begin_pointer(150.0, 140.0, false, false);
+    assert!(engine.debug_live().is_empty(), "nothing to paint anew");
+    let sent: Vec<String> = engine
+        .gesture_elements()
+        .into_iter()
+        .map(|el| el.id)
+        .collect();
+    assert_eq!(sent, [a]);
+    engine.end_pointer();
+    assert!(engine.gesture_elements().is_empty());
+}
+
 #[test]
 fn an_abandoned_drag_takes_what_they_sent_meanwhile() {
     // Their edit arrived while the drag was running and was refused, as a peer's copy of
