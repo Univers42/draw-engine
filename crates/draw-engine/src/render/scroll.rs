@@ -89,6 +89,8 @@ pub enum KeptPart {
 /// - the same things not begun, and a show on or off (`waiting_revision`, `showing`):
 ///   what has not begun is painted in neither layer, and a seek from a blank scene to a
 ///   finished one changes nothing else a still thing could tell it by;
+/// - the same still things cut at the same edges: a frame can be shown somewhere else by a
+///   peer with what is in it standing still, and a preview is in no revision;
 /// - the same part, and the same `count`. The cuts are where the first and the last live
 ///   element are in the stack, and a live element can go — deleted by someone else,
 ///   mid-gesture — without anything above moving: the layer would then be a picture of
@@ -105,6 +107,7 @@ pub fn kept_key(view: &PaintView, part: KeptPart, count: usize) -> LayerKey {
     eat(&view.waiting_revision.to_le_bytes());
     eat(&[u8::from(view.showing)]);
     eat(&(count as u64).to_le_bytes());
+    eat(&still_cuts(view).to_le_bytes());
     let part = match part {
         KeptPart::Below => BELOW_LIVE,
         KeptPart::Above => ABOVE_LIVE,
@@ -117,6 +120,23 @@ pub fn kept_key(view: &PaintView, part: KeptPart, count: usize) -> LayerKey {
         content: view.static_revision,
         chrome: hash ^ part,
     }
+}
+
+/// Where everything that is not live is cut, in no order: the map has none.
+fn still_cuts(view: &PaintView) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let still = view
+        .frame_clips
+        .iter()
+        .filter(|(id, _)| !view.live.contains(*id));
+    still.fold(0, |all, (id, edge)| {
+        let mut hasher = DefaultHasher::new();
+        id.hash(&mut hasher);
+        for side in [edge.min_x, edge.min_y, edge.max_x, edge.max_y] {
+            side.to_bits().hash(&mut hasher);
+        }
+        all ^ hasher.finish()
+    })
 }
 
 /// Marks a layer key with what it holds, so a picture of one part of the scene can never

@@ -212,7 +212,12 @@ fn plan_below(
             && (view.scene.get(id))
                 .is_some_and(|el| !el.is_deleted && intersects_viewport(el, &sight))
     };
-    if view.live.iter().any(holds) {
+    // Nor is what stands still cut where it was, when its frame is live.
+    let cut_by_live = |element: &&DrawElement| {
+        let frame = cut_as(element, view.scene).frame_id.as_ref();
+        !view.live.contains(&element.id) && frame.is_some_and(|id| view.live.contains(id))
+    };
+    if view.live.iter().any(holds) || view.elements.iter().any(cut_by_live) {
         return None;
     }
     let left_out: HashSet<&String> = base.left_out.iter().chain(view.live).collect();
@@ -220,6 +225,12 @@ fn plan_below(
         revision: base.revision,
         left_out: left_out.into_iter().cloned().collect(),
     })
+}
+
+/// What `element` is cut at a frame as: its shape, for a label (`engine/frame.rs`).
+fn cut_as<'a>(element: &'a DrawElement, scene: &'a Scene) -> &'a DrawElement {
+    let shape = element.container_id.as_ref().and_then(|id| scene.get(id));
+    shape.unwrap_or(element)
 }
 
 /// How far apart, in device pixels, two things are taken to share no pixel: what an edge is
@@ -271,6 +282,15 @@ pub fn plan_append<'a>(
     let groups: HashSet<&String> = (out.iter())
         .filter_map(|id| scene.get(id)?.group_ids.last())
         .collect();
+    // And what is in a frame is cut where that is, a label with its shape: a frame the picture
+    // does not hold may be elsewhere than it was when what is held was cut.
+    let cut_anew = |element: &DrawElement| {
+        let owner = cut_as(element, scene);
+        owner.frame_id.as_ref().is_some_and(|frame| {
+            out.contains(frame.as_str())
+                || (owner.group_ids.last()).is_some_and(|group| groups.contains(group))
+        })
+    };
     // ponytail: one box round all that is new so far, so a paste at two ends of a board is
     // painted again for what lies between; a box each would do, at their number times the
     // board's.
@@ -290,10 +310,7 @@ pub fn plan_append<'a>(
                 max_x: new.max_x.max(ink.max_x),
                 max_y: new.max_y.max(ink.max_y),
             }));
-        } else if new.is_some_and(|new| meets(element, &new))
-            || (element.frame_id.is_some()
-                && (element.group_ids.last()).is_some_and(|group| groups.contains(group)))
-        {
+        } else if new.is_some_and(|new| meets(element, &new)) || cut_anew(element) {
             return None;
         }
     }

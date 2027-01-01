@@ -652,3 +652,88 @@ fn one_more_of_a_group_out_of_sight_cuts_the_one_in_sight() {
     assert!(view.frame_clips.contains_key("b"), "and b is cut");
     kept.frame(&engine);
 }
+
+/// Somebody else moving `f` with nothing of what is in it: what they hold of a frame is what
+/// nobody else does.
+fn holding_f_alone(engine: &mut DrawEngine, at: f64) {
+    let mut moved = get(engine, "f");
+    moved.x = at;
+    engine.set_peers(vec![Peer {
+        id: "p".into(),
+        preview: vec![moved],
+        ..Peer::default()
+    }]);
+}
+
+/// What stays where it is while its frame is moved is cut where the frame is shown, at every
+/// move, and where the frame lies once it is let go of.
+#[test]
+fn what_a_frame_is_moved_without_is_cut_where_the_frame_is() {
+    let over = named("over", 600.0, 400.0);
+    for above in [vec![], vec![over]] {
+        let mut scene = framed("f", 50.0, 50.0).to_vec();
+        scene.extend(above);
+        let mut engine = engine_with_scene(scene);
+        let mut kept = Kept::default();
+        kept.frame(&engine);
+        // Its left edge through the child, which is at 70, and then clear of it.
+        for at in [90.0, 100.0, 200.0] {
+            holding_f_alone(&mut engine, at);
+            kept.frame(&engine);
+            let cut = engine.paint_view().frame_clips.contains_key("f child");
+            assert_eq!(cut, at < 130.0);
+        }
+        let drawn = kept.drawn;
+        kept.frame(&engine);
+        assert_eq!(kept.drawn, drawn, "nothing moved");
+        engine.set_peers(vec![]);
+        kept.frame(&engine);
+        assert!(engine.paint_view().frame_clips.is_empty());
+    }
+}
+
+/// A frame at `x`, a shape in it that lies from -130 to -70, and the shape's label, which is the
+/// one of the three that reaches into sight.
+fn only_a_label_in_sight(x: f64) -> [DrawElement; 3] {
+    let [mut child, frame] = framed("f", x, 50.0);
+    child.x = -130.0;
+    let mut label = text_at(-90.0, 75.0, 150.0, 25.0);
+    label.id = "label".into();
+    label.container_id = Some(child.id.clone());
+    child.bound_text_id = Some(label.id.clone());
+    [child, label, frame]
+}
+
+/// That the label of [`only_a_label_in_sight`] is all there is to see, and is cut.
+fn assert_the_label_is_cut(view: &PaintView) {
+    let seen: Vec<&str> = view.elements.iter().map(|el| el.id.as_str()).collect();
+    assert_eq!(seen, ["label"]);
+    assert!(view.frame_clips.contains_key("label"));
+}
+
+/// Though the frame is out of sight from first to last.
+#[test]
+fn what_a_frame_out_of_sight_is_moved_without_is_cut_where_the_frame_is() {
+    let mut engine = engine_with_scene(only_a_label_in_sight(-2000.0).to_vec());
+    let mut kept = Kept::default();
+    kept.frame(&engine);
+    for at in [-400.0, -390.0] {
+        holding_f_alone(&mut engine, at);
+        assert_the_label_is_cut(&engine.paint_view());
+        kept.frame(&engine);
+    }
+    engine.set_peers(vec![]);
+    kept.frame(&engine);
+}
+
+/// A frame that is heard of after what it cuts.
+#[test]
+fn what_is_here_before_its_frame_is_cut_when_the_frame_comes() {
+    let [child, label, frame] = only_a_label_in_sight(-400.0);
+    let mut engine = engine_with_scene(vec![child, label]);
+    let mut kept = Kept::default();
+    kept.frame(&engine);
+    assert!(engine.apply_remote_patch(&patch(&[frame])));
+    assert_the_label_is_cut(&engine.paint_view());
+    kept.frame(&engine);
+}
