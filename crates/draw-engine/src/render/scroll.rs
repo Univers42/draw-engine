@@ -26,6 +26,7 @@
 //! is arithmetic, and because every host that mounts this engine wants the same answer.
 
 use crate::camera::{Camera, WorldBounds};
+use crate::render::ink::PaintedFor;
 use crate::scene::geometry::Rect;
 use crate::PaintView;
 
@@ -43,16 +44,17 @@ pub struct LayerKey {
     /// A digest of what is drawn into the layer: which elements, where, and in what
     /// state. Whatever produces it must change when the picture does.
     pub content: u64,
-    /// Theme and grid, which are painted into the layer but are not elements.
+    /// Theme and grid, which are painted into the layer but are not elements, and whether the
+    /// layer is the board's or a film's.
     pub chrome: u64,
 }
 
 /// Marks a layer key as holding the whole scene (background, grid, elements, frame names).
 pub const WHOLE_SCENE: u64 = 0x5ce3_e000;
 
-/// Computes the chrome digest for a paint view — theme, grid, eraser marks, fonts epoch,
-/// and the moment of a show. This is the part of the layer key that changes when
-/// non-element chrome changes.
+/// Computes the chrome digest for a paint view — what it is painted for, theme, grid, eraser
+/// marks, fonts epoch, and the moment of a show. This is the part of the layer key that
+/// changes when non-element chrome changes.
 pub fn chrome_digest(view: &PaintView) -> u64 {
     digest(view, Some(view.reveal_revision))
 }
@@ -147,6 +149,10 @@ fn digest(view: &PaintView, moment: Option<u64>) -> u64 {
             hash = hash.wrapping_mul(0x1000_0000_01b3);
         }
     };
+    // A film is painted out of the layers the board keeps, and is given strokes the board is
+    // not. Here it is in every key, and in the digest the painter compares before it paints
+    // on top of a picture or takes one for the layer under a gesture.
+    eat(&[u8::from(view.painted_for == PaintedFor::File)]);
     eat(view.theme.background.as_bytes());
     eat(view.theme.grid.as_bytes());
     // What an element's colour is drawn in is the theme's decision, and the elements are

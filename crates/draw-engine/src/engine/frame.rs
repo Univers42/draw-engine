@@ -1,6 +1,7 @@
 use crate::camera::{Camera, WorldBounds};
 use crate::engine::DrawEngine;
 use crate::interaction::SnapGuide;
+use crate::render::ink::PaintedFor;
 use crate::render::{DrawTheme, GridSettings};
 use crate::scene::DrawElement;
 use crate::selection::marquee_rect;
@@ -17,6 +18,10 @@ pub struct PaintView<'a> {
     /// The scene itself, for the painter's one question the rest cannot answer: what
     /// changed since the picture it holds — see [`crate::scene::Scene::changes_since`].
     pub scene: &'a crate::scene::Scene,
+    /// What the picture is for: the board, until something takes the view for a picture that
+    /// is kept or sent. The painter reads it, and keys what it keeps on it: the two are not
+    /// the same picture (`render/ink.rs` › `PaintedFor`).
+    pub painted_for: PaintedFor,
     pub camera: Camera,
     pub theme: DrawTheme,
     pub grid: GridSettings,
@@ -261,6 +266,7 @@ fn no_reveal() -> &'static std::collections::HashMap<String, crate::scene::playb
 /// previews, no eraser ring. An export is a picture of the drawing, so a host that wants one asks for it
 /// and does not get to pick which of these to leave in.
 fn without_editor_chrome(view: &mut PaintView<'_>) {
+    view.painted_for = PaintedFor::File;
     view.selected = Vec::new();
     view.group_box = None;
     view.marquee = None;
@@ -1003,6 +1009,7 @@ impl DrawEngine {
 
         self.as_filmed(PaintView {
             scene: &self.scene,
+            painted_for: PaintedFor::Board,
             camera: self.camera,
             theme: self.theme_shown(),
             grid: self.grid_here(),

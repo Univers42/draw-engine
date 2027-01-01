@@ -139,6 +139,11 @@ pub fn restyle<V>(
 
 /// What a picture is painted for: the board as it is looked at, or something that is kept
 /// or sent — an export, the gallery's picture, a colour picked off the board, a film.
+///
+/// **It is part of what a kept picture is** ([`crate::PaintView::painted_for`],
+/// `render/scroll.rs` › `chrome_digest`, `still_digest`): a film is painted out of the layers
+/// the board keeps, and a board at the film's size, camera and moment once handed it the
+/// picture without its clear strokes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaintedFor {
     Board,

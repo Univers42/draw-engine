@@ -26,6 +26,7 @@
 
 mod common;
 use common::*;
+use draw_engine::render::ink::PaintedFor;
 use draw_engine::*;
 
 /// The oracle's padding, in one place, so a change to it is a visible edit.
@@ -307,6 +308,7 @@ fn the_export_view_carries_the_subset_it_is_given_and_nothing_else() {
 
     let subset = [&wanted];
     let view = engine.export_view_of(&frame, &subset);
+    assert_eq!(view.painted_for, PaintedFor::File, "a picture that is sent");
 
     assert_eq!(view.elements.len(), 1, "only the subset is painted");
     assert_eq!(view.elements[0].id, wanted.id);

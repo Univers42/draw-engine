@@ -449,3 +449,90 @@ fn a_played_scene_is_on_the_films_paper_in_the_inks_it_was_drawn_in_whatever_the
         "no colour is turned for a dark sheet on a light paper"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The kept picture, between the board and a film of it
+// ---------------------------------------------------------------------------
+
+use draw_engine::render::scroll::{kept_key, layer_key, plan_layer, KeptPart, LayerKey, LayerPlan};
+
+/// The pictures the painter keeps for the view there is: the whole one, and the two kept
+/// round what is live.
+fn kept_for(engine: &DrawEngine) -> [(LayerKey, Camera); 3] {
+    let view = engine.paint_view();
+    [
+        (layer_key(&view), view.camera),
+        (kept_key(&view, KeptPart::Below, 0), view.camera),
+        (kept_key(&view, KeptPart::Above, 0), view.camera),
+    ]
+}
+
+/// What is done with each picture `kept` for the view there is now.
+fn plans(kept: &[(LayerKey, Camera); 3], engine: &DrawEngine) -> Vec<LayerPlan> {
+    kept.iter()
+        .zip(kept_for(engine))
+        .map(|(&was, (key, camera))| plan_layer(Some(was), key, camera))
+        .collect()
+}
+
+/// A still scene shown by the board exactly as its film shows it: a window of the film's
+/// size, the film's camera, no grid, the same moment.
+fn shown_as_filmed() -> DrawEngine {
+    let mut engine = engine_with_scene(two_scenes());
+    engine.set_viewport(f64::from(FILM.0), f64::from(FILM.1), 1.0);
+    engine.set_grid(GridSettings {
+        enabled: false,
+        ..GridSettings::default()
+    });
+    engine.set_camera(engine.film_fit("one", FILM).expect("the scene"));
+    engine.set_playback_at("one", 60_000.0, Some(60_000.0));
+    engine
+}
+
+#[test]
+fn a_film_is_not_handed_a_picture_kept_for_the_board() {
+    // The board leaves out the lines in no colour and a film does not
+    // (`render/ink.rs` › `PaintedFor`), so the same view of the two is two pictures.
+    let mut engine = shown_as_filmed();
+    let board = kept_for(&engine);
+    assert_eq!(
+        plans(&board, &engine),
+        vec![LayerPlan::Reuse; 3],
+        "setup: the board keeps its own"
+    );
+    engine.begin_film(FILM.0, FILM.1);
+    assert!(engine.film_scene("one", 60_000.0, 60_000.0));
+    assert_eq!(
+        kept_for(&engine)[0].1,
+        board[0].1,
+        "setup: at the same camera"
+    );
+    assert_eq!(plans(&board, &engine), vec![LayerPlan::Redraw; 3]);
+}
+
+#[test]
+fn the_board_is_not_handed_a_picture_kept_for_a_film() {
+    let mut engine = shown_as_filmed();
+    engine.clear_playback();
+    // As the page has them while it presents, or makes a film: in neither picture.
+    engine.set_underlays_hushed(true);
+    engine.begin_film(FILM.0, FILM.1);
+    let film = kept_for(&engine);
+    // Given back before a scene was in it: nothing of the board has moved meanwhile.
+    engine.end_film();
+    assert_eq!(plans(&film, &engine), vec![LayerPlan::Redraw; 3]);
+}
+
+#[test]
+fn a_film_of_a_still_scene_keeps_its_first_picture() {
+    let mut engine = shown_as_filmed();
+    engine.begin_film(FILM.0, FILM.1);
+    let mut kept = kept_for(&engine);
+    let mut painted = 0;
+    for picture in 0..10 {
+        assert!(engine.film_scene("one", 60_000.0 + f64::from(picture), 60_000.0));
+        painted += usize::from(plans(&kept, &engine)[0] != LayerPlan::Reuse);
+        kept = kept_for(&engine);
+    }
+    assert!(painted <= 1, "{painted} of ten painted whole");
+}

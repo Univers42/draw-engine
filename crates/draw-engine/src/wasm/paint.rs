@@ -36,8 +36,6 @@ pub struct CanvasPainter<'a> {
     pub ctx: &'a CanvasRenderingContext2d,
     /// Whether the last picture had everything that is kept painted again.
     pub whole: bool,
-    /// The board as it is looked at, or a film of it.
-    pub picture: PaintedFor,
 }
 
 thread_local! {
@@ -2096,7 +2094,7 @@ impl Painter for CanvasPainter<'_> {
         use crate::render::scroll::{plan_layer, LayerPlan};
 
         follow_ink(&view.theme, true);
-        PICTURE.with(|picture| picture.set(self.picture));
+        PICTURE.with(|picture| picture.set(view.painted_for));
         let ctx = self.ctx;
         let dpr = view.dpr;
         let device = (
