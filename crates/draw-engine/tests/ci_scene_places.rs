@@ -202,3 +202,42 @@ fn a_scene_given_the_place_it_has_is_not_written() {
     assert_eq!(engine.export_json(), before);
     assert_eq!(step(&engine, "b"), None, "a board nobody ordered stays one");
 }
+
+#[test]
+fn a_step_on_what_is_not_a_scene_is_not_kept_and_takes_no_scenes_place() {
+    let mut engine = DrawEngine::new();
+    let mut card = create_element_default(
+        DrawElementType::Rectangle,
+        Geometry {
+            x: 20.0,
+            y: 20.0,
+            width: 40.0,
+            height: 30.0,
+        },
+    );
+    card.id = "card".to_owned();
+    card.path_step = Some(1);
+    add(&mut engine, &[card, frame("a", Some(1))]);
+    let scene = engine.get_scene();
+    let cards: Vec<&DrawElement> = scene
+        .iter()
+        .filter(|el| el.kind == DrawElementType::Rectangle)
+        .collect();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].path_step, None, "only a scene plays somewhere");
+    assert_eq!(step(&engine, "a"), Some(1), "and nothing moved it on");
+}
+
+#[test]
+fn a_place_past_either_end_is_that_end() {
+    let frames = ["a", "b", "c"].map(|name| frame(name, None));
+    let mut engine = engine_with_scene(frames.to_vec());
+    engine
+        .edit_elements(r#"{"edits":[{"id":"a","scene":{"place":9}}]}"#)
+        .expect("nothing is in hand");
+    assert_eq!(order(&engine), ["b", "c", "a"], "past the last is last");
+    engine
+        .edit_elements(r#"{"edits":[{"id":"c","scene":{"place":0}}]}"#)
+        .expect("nothing is in hand");
+    assert_eq!(order(&engine), ["c", "b", "a"], "before the first is first");
+}
