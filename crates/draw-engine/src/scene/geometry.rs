@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use crate::camera::{Point, WorldBounds};
 use crate::math::{bezier_point, catmull_rom_cubics, CURVE_TIGHTNESS};
 use crate::scene::element::{DrawElement, DrawElementType};
@@ -36,19 +38,109 @@ pub fn is_point_based(element: &DrawElement) -> bool {
 }
 
 thread_local! {
-    static POINT_BOXES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    static PATHS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static POINT_BOXES: Cell<u64> = const { Cell::new(0) };
+    static PATHS: Cell<u64> = const { Cell::new(0) };
 }
 
 /// How many times [`local_box`] has walked an element's points on this thread. A running
 /// total, as [`crate::render::bounds::boxes_worked_out`] is: read it either side.
 pub fn point_boxes_worked_out() -> u64 {
-    POINT_BOXES.with(std::cell::Cell::get)
+    POINT_BOXES.with(Cell::get)
 }
 
 /// How many paths [`drawn_path`] has built on this thread. A running total.
 pub fn paths_walked() -> u64 {
-    PATHS.with(std::cell::Cell::get)
+    PATHS.with(Cell::get)
+}
+
+/// The boxes of one element, kept from one question to the next: [`local_box`] and
+/// [`crate::render::bounds::render_bounds`], which read nothing but the element itself.
+///
+/// **Only an element the scene holds keeps any**, and only the scene says so: it empties
+/// them wherever it changes an element, and it is the one place that does
+/// (`scene/store.rs` › `held`, `change`). Every other element is somebody's own to edit
+/// field by field, so its boxes are worked out each time they are asked for. A copy is
+/// one of those: it starts with nothing kept.
+#[derive(Default)]
+pub struct KeptBoxes {
+    on: Cell<bool>,
+    local: Cell<Option<Rect>>,
+    paints: Cell<Option<WorldBounds>>,
+}
+
+impl KeptBoxes {
+    pub(crate) fn on(&self) -> bool {
+        self.on.get()
+    }
+
+    /// Keeps what is worked out from here on, and nothing from before.
+    pub(in crate::scene) fn start(&self) {
+        self.stop();
+        self.on.set(true);
+    }
+
+    /// Lets go of what is kept, and keeps nothing until [`Self::start`].
+    pub(in crate::scene) fn stop(&self) {
+        self.on.set(false);
+        self.local.set(None);
+        self.paints.set(None);
+    }
+
+    pub(crate) fn local(&self, work: impl FnOnce() -> Rect) -> Rect {
+        self.kept(&self.local, work)
+    }
+
+    pub(crate) fn paints(&self, work: impl FnOnce() -> WorldBounds) -> WorldBounds {
+        self.kept(&self.paints, work)
+    }
+
+    fn kept<T: Copy>(&self, cell: &Cell<Option<T>>, work: impl FnOnce() -> T) -> T {
+        if !self.on() {
+            return work();
+        }
+        cell.get().unwrap_or_else(|| {
+            let worked_out = work();
+            cell.set(Some(worked_out));
+            worked_out
+        })
+    }
+}
+
+/// A copy is its owner's to edit, so it keeps nothing.
+impl Clone for KeptBoxes {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+/// What is kept of an element is no part of what it is.
+impl PartialEq for KeptBoxes {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for KeptBoxes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeptBoxes")
+    }
+}
+
+/// Whether two boxes are the same one, number by number: a box kept and the one worked out
+/// afresh. A number that is none is the same as another that is none.
+pub(crate) fn same_box(a: [f64; 4], b: [f64; 4]) -> bool {
+    a.iter()
+        .zip(b)
+        .all(|(a, b)| *a == b || (a.is_nan() && b.is_nan()))
+}
+
+/// The points an element is measured by, when it is measured by its points.
+fn measured_points(element: &DrawElement) -> Option<&[[f64; 2]]> {
+    let points = element
+        .points
+        .as_deref()
+        .filter(|_| is_point_based(element));
+    points.filter(|points| !points.is_empty())
 }
 
 /// The element's own coordinate box, relative to `element.x` / `element.y`.
@@ -57,27 +149,46 @@ pub fn paths_walked() -> u64 {
 /// knows how each kind of element is anchored. Everything that needs an element's extent
 /// or its centre of rotation derives it from here, so the painter, the hit test and the
 /// selection frame cannot disagree about where a shape is.
+///
+/// Worked out once for an element the scene holds, until it changes ([`KeptBoxes`]).
 pub fn local_box(element: &DrawElement) -> Rect {
-    if is_point_based(element) {
-        if let Some(points) = element.points.as_deref() {
-            if !points.is_empty() {
-                POINT_BOXES.with(|boxes| boxes.set(boxes.get() + 1));
-                let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
-                let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-                for p in points {
-                    min_x = min_x.min(p[0]);
-                    min_y = min_y.min(p[1]);
-                    max_x = max_x.max(p[0]);
-                    max_y = max_y.max(p[1]);
-                }
-                return Rect {
-                    x: min_x,
-                    y: min_y,
-                    width: max_x - min_x,
-                    height: max_y - min_y,
-                };
-            }
+    let kept = element.boxes.local(|| {
+        if measured_points(element).is_some() {
+            POINT_BOXES.with(|boxes| boxes.set(boxes.get() + 1));
         }
+        measured(element)
+    });
+    debug_assert!(
+        {
+            let now = measured(element);
+            same_box(
+                [kept.x, kept.y, kept.width, kept.height],
+                [now.x, now.y, now.width, now.height],
+            )
+        },
+        "the box kept of {} is not its own any more",
+        element.id
+    );
+    kept
+}
+
+/// [`local_box`], worked out: nothing kept is read, and nothing is counted.
+fn measured(element: &DrawElement) -> Rect {
+    if let Some(points) = measured_points(element) {
+        let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
+        let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for p in points {
+            min_x = min_x.min(p[0]);
+            min_y = min_y.min(p[1]);
+            max_x = max_x.max(p[0]);
+            max_y = max_y.max(p[1]);
+        }
+        return Rect {
+            x: min_x,
+            y: min_y,
+            width: max_x - min_x,
+            height: max_y - min_y,
+        };
     }
     // A shape is generated at the origin spanning its absolute size; the sign of the
     // extent is a mirror, applied by the painter, and does not move the local box.

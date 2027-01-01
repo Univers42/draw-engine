@@ -1115,7 +1115,11 @@ export interface DebugSnapshot {
     pathsMade: number;
     /** Colours turned into a value of the page's: one already set on the canvas needs none. */
     coloursLookedUp: number;
-    /** Boxes worked out from an element's points and size, to know what is on screen. */
+    /**
+     * Boxes worked out from an element's points and size, to know what is on screen. Worked out,
+     * not asked for: one is kept until its element changes, so a frame of a board nothing has
+     * changed on works out none.
+     */
     boxesWorkedOut: number;
     /**
      * How many times a picture's faint box was painted in place of the picture, by a frame

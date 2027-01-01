@@ -335,7 +335,9 @@ impl DrawEngine {
                     .flatten()
                 {
                     if super::clipboard::lacks_what_came(side, now) {
-                        super::clipboard::inherit_picture(Rc::make_mut(side), now);
+                        crate::scene::store::change(side, |was| {
+                            super::clipboard::inherit_picture(was, now);
+                        });
                     }
                 }
             }

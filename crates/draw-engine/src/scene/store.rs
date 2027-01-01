@@ -47,6 +47,26 @@ fn next_revision() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// An element as the scene holds it. From here on its boxes are kept, which is safe because
+/// nothing edits it but [`change`].
+fn held(element: DrawElement) -> Rc<DrawElement> {
+    element.boxes.start();
+    Rc::new(element)
+}
+
+/// Changes an element behind its `Rc`, copying it first when somebody else holds it too.
+///
+/// **The one `Rc::make_mut` of an element there is**: it lets go of the boxes kept of it
+/// ([`crate::scene::geometry::KeptBoxes`]). One anywhere else would leave the element with
+/// the box it had — hidden while it is in view, or missed by the pointer. None is kept
+/// while `f` runs, which may measure what it is half way through changing.
+pub(crate) fn change(element: &mut Rc<DrawElement>, f: impl FnOnce(&mut DrawElement)) {
+    let element = Rc::make_mut(element);
+    element.boxes.stop();
+    f(element);
+    element.boxes.start();
+}
+
 /// One change to a scene, as the painter needs to know it: see [`Scene::changes_since`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -67,8 +87,8 @@ thread_local! {
 }
 
 /// How many walks of a whole scene have been asked for on this thread: every
-/// [`Scene::iter_ordered`] and [`Scene::iter_places`]. A running total, as
-/// [`crate::render::bounds::boxes_worked_out`] is: read it either side.
+/// [`Scene::iter_ordered`] and [`Scene::iter_places`], and every [`Scene::bounds`] begun
+/// over. A running total, as [`crate::render::bounds::boxes_worked_out`] is: read it either side.
 pub fn scene_walks() -> u64 {
     WALKS.with(std::cell::Cell::get)
 }
@@ -387,11 +407,11 @@ impl Scene {
         match self.index.get(id) {
             Some(&i) => {
                 if !self.baseline.contains_key(id) {
-                    // Shared, so `make_mut` below copies and this keeps the original.
+                    // Shared, so `change` below copies and this keeps the original.
                     self.baseline
                         .insert(id.to_string(), Some(Rc::clone(&self.elements[i])));
                 }
-                f(Rc::make_mut(&mut self.elements[i]));
+                change(&mut self.elements[i], f);
                 self.dirty.insert(id.to_string());
                 true
             }
@@ -405,7 +425,7 @@ impl Scene {
     /// sees the two one at a time and judges each.
     pub(crate) fn fill_in(&mut self, id: &str, f: impl Fn(&mut DrawElement)) -> bool {
         if let Some(Some(before)) = self.baseline.get_mut(id) {
-            f(Rc::make_mut(before));
+            change(before, &f);
         }
         self.update(id, f)
     }
@@ -433,10 +453,10 @@ impl Scene {
             self.baseline.insert(element.id.clone(), before);
         }
         match self.index.get(&element.id) {
-            Some(&i) => self.elements[i] = Rc::new(element),
+            Some(&i) => self.elements[i] = held(element),
             None => {
                 self.index.insert(element.id.clone(), self.elements.len());
-                self.elements.push(Rc::new(element));
+                self.elements.push(held(element));
             }
         }
     }
@@ -451,7 +471,7 @@ impl Scene {
         };
         self.record(Change::Touched(element.id.clone()));
         self.touch_static(&element.id);
-        self.elements[i] = Rc::new(element);
+        self.elements[i] = held(element);
         true
     }
 
@@ -626,7 +646,7 @@ impl Scene {
                 .cloned()
                 .collect()
         };
-        next.extend(live.into_iter().map(Rc::new));
+        next.extend(live.into_iter().map(held));
         self.elements = next;
         self.reindex();
     }
@@ -763,6 +783,7 @@ impl Scene {
     ) -> Option<WorldBounds> {
         let (of, mut taken, mut bounds) = self.measured.get();
         if of != self.revision {
+            count_walk();
             (taken, bounds) = (0, None);
         }
         while taken < self.elements.len() && !bounds.as_ref().is_some_and(&enough) {

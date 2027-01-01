@@ -1,6 +1,7 @@
 mod common;
 use common::*;
 use draw_engine::scene::geometry::point_boxes_worked_out;
+use draw_engine::scene::store::scene_walks;
 use draw_engine::*;
 
 #[test]
@@ -445,17 +446,26 @@ fn whether_the_content_is_in_view_measures_the_board_once_a_change_and_not_once_
     let mut engine = engine_with_scene(drawn);
     engine.set_viewport(800.0, 600.0, 1.0);
     engine.pan_by(-50_000.0, 0.0);
+    // The boxes worked out, and the walks of the whole board.
     let look = |engine: &mut DrawEngine| {
-        for _ in 0..5 {
-            engine.pan_by(-10.0, 0.0);
-            assert!(!engine.content_in_view());
-        }
+        let walks = scene_walks();
+        let boxes = measured(|| {
+            for _ in 0..5 {
+                engine.pan_by(-10.0, 0.0);
+                assert!(!engine.content_in_view());
+            }
+        });
+        (boxes, scene_walks() - walks)
     };
-    assert_eq!(measured(|| look(&mut engine)), 3, "panned five times");
+    assert_eq!(look(&mut engine), (3, 1), "panned five times");
 
     engine.select(vec![id]);
     engine.apply_style(stroke_patch("#aabbcc"));
-    assert_eq!(measured(|| look(&mut engine)), 3, "and after an edit");
+    assert_eq!(
+        look(&mut engine),
+        (1, 1),
+        "after an edit, of what it changed"
+    );
 }
 
 #[test]

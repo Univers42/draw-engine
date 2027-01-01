@@ -10,7 +10,7 @@
 use crate::camera::WorldBounds;
 use crate::render::arrowheads::MAX_ARROWHEAD_REACH;
 use crate::scene::element::{DrawElement, DrawElementType};
-use crate::scene::geometry::Rect;
+use crate::scene::geometry::{same_box, Rect};
 use crate::scene::motion::Moved;
 
 /// rough's `maxRandomnessOffset` default, the amplitude its jitter is scaled from.
@@ -37,8 +37,8 @@ thread_local! {
     static BOXES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// How many boxes [`render_bounds`] has worked out on this thread. A running total: read
-/// it either side of a frame.
+/// How many boxes [`render_bounds`] has worked out on this thread: not how many it was asked
+/// for, since it keeps what it can. A running total: read it either side of a frame.
 pub fn boxes_worked_out() -> u64 {
     BOXES.with(std::cell::Cell::get)
 }
@@ -48,8 +48,33 @@ pub fn boxes_worked_out() -> u64 {
 /// Rotation-aware: the element's corners are rotated about its centre and the axis-
 /// aligned box of the result is returned, which is what the painter's transform
 /// actually sweeps.
+///
+/// Worked out once for an element the scene holds, until it changes
+/// ([`crate::scene::geometry::KeptBoxes`]): a frame asks it of everything on the board, to
+/// know what is on screen.
 pub fn render_bounds(element: &DrawElement) -> WorldBounds {
-    BOXES.with(|boxes| boxes.set(boxes.get() + 1));
+    let kept = element.boxes.paints(|| {
+        BOXES.with(|boxes| boxes.set(boxes.get() + 1));
+        worked_out(element)
+    });
+    debug_assert!(
+        !element.boxes.on() || {
+            let now = worked_out(element);
+            same_box(
+                [kept.min_x, kept.min_y, kept.max_x, kept.max_y],
+                [now.min_x, now.min_y, now.max_x, now.max_y],
+            )
+        },
+        "the painted box kept of {} is not its own any more",
+        element.id
+    );
+    kept
+}
+
+/// [`render_bounds`], worked out. It may read the element and what never changes, and
+/// nothing else: not the camera, the theme or the moment of a show, which would leave the
+/// box kept of it wrong.
+fn worked_out(element: &DrawElement) -> WorldBounds {
     // Through `element_bounds`, so a line or arrow is measured by its points. Reading a
     // leftward arrow's box as `[x, x + width]` put it a full width to the right of where
     // it is drawn, which culled it from view while it was still on screen.

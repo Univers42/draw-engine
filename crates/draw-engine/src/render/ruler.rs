@@ -25,7 +25,8 @@ pub struct FrameWork {
     pub paths_made: u64,
     /// Colours turned into a value of the page's, which only one not already set needs.
     pub colours_looked_up: u64,
-    /// Boxes worked out from an element ([`crate::render::bounds::render_bounds`]).
+    /// Boxes worked out from an element, not asked for: one is kept until its element changes
+    /// ([`crate::render::bounds::render_bounds`]).
     pub boxes: u64,
 }
 

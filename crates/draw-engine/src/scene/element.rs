@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::freehand::Variability;
 use crate::scene::figure::{FigureKind, FigureParams};
+use crate::scene::geometry::KeptBoxes;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -847,6 +848,11 @@ pub struct DrawElement {
     pub version_nonce: u32,
     pub updated: f64,
     pub is_deleted: bool,
+    /// What the scene keeps of this element's extent: no part of it, never written, and
+    /// empty in a copy ([`KeptBoxes`]).
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub boxes: KeptBoxes,
 }
 
 impl DrawElement {
@@ -1072,6 +1078,7 @@ pub fn create_element(
         version_nonce: rand_int(),
         updated: now,
         is_deleted: false,
+        boxes: KeptBoxes::default(),
     }
 }
 
