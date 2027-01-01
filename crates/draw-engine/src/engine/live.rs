@@ -47,7 +47,12 @@ impl DrawEngine {
     /// label a peer is typing, the line too: its stroke is cut under the label as the
     /// label grows.
     fn live_ids(&self) -> HashSet<String> {
-        let mut ids = self.local_live_ids();
+        // A press that has not been moved has changed nothing, so nothing of it is live: taken
+        // out of the kept picture at the press, the board was painted again for every click on
+        // a shape, and once more for an Alt-drag, which leaves what it pressed where it was.
+        // Here and not in `local_live_ids`: what is pressed is already held against a peer.
+        let begun = |it: &&Interaction| !matches!(it, Interaction::Move { landing: None, .. });
+        let mut ids = self.changed_by(self.interaction.as_ref().filter(begun));
         // What the eraser is cutting is drawn as its pieces, which change with every
         // move — so it is live. Here and not in `local_live_ids`: the cut is in no
         // element until the release, and there is nothing of it to send a peer.
@@ -160,8 +165,13 @@ impl DrawEngine {
     /// What this engine's own gesture changes — never a peer's preview, which would be
     /// sent back to them as ours.
     pub(crate) fn local_live_ids(&self) -> HashSet<String> {
+        self.changed_by(self.interaction.as_ref())
+    }
+
+    /// What `gesture` changes, and what follows the pointer or the keys with no gesture at all.
+    fn changed_by(&self, gesture: Option<&Interaction>) -> HashSet<String> {
         let mut ids: HashSet<String> = HashSet::new();
-        match &self.interaction {
+        match gesture {
             Some(
                 Interaction::Draft { id, .. }
                 | Interaction::TextDraft { id, .. }
