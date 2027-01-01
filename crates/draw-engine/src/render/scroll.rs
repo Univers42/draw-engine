@@ -17,9 +17,10 @@
 //! viewport, so drawing only that strip is the difference between redrawing a hundred
 //! screen-sized shapes and redrawing the two or three that have just appeared.
 //!
-//! Lossless, which is why it is this rather than a per-element bitmap cache: a scroll by
-//! a whole number of device pixels is an exact copy, so a panned frame is identical to a
-//! freshly drawn one. Rasterising elements into bitmaps and scaling them — Excalidraw's
+//! A scroll by a whole number of device pixels is an exact copy, which is why it is this
+//! rather than a per-element bitmap cache. What is not exact is the line where the copy
+//! meets the strip, so it serves a camera that is moving ([`plan_carry`]), and the frame it
+//! stops on is drawn whole. Rasterising elements into bitmaps and scaling them — Excalidraw's
 //! approach — resamples, and at a zoom the bitmap was not rendered for it shows.
 //!
 //! This module decides; `wasm/paint.rs` carries it out. The decision is here because it
@@ -28,6 +29,7 @@
 use crate::camera::{Camera, WorldBounds};
 use crate::render::ink::PaintedFor;
 use crate::scene::geometry::Rect;
+use crate::scene::DrawElement;
 use crate::PaintView;
 
 /// Everything about a frame that, if it changes, invalidates the whole layer.
@@ -344,6 +346,23 @@ pub fn intersects_any(bounds: Rect, rects: &[Rect]) -> bool {
     })
 }
 
+/// The box an element can paint into, in device pixels: where the show has it at this
+/// moment, when one moves it (`render/bounds.rs` › `shown_bounds`).
+pub fn device_bounds(view: &PaintView, element: &DrawElement) -> Rect {
+    let world = match view.motion.get(element.id.as_str()) {
+        Some(moved) if !moved.is_still() => crate::render::bounds::shown_bounds(element, moved),
+        _ => crate::render::bounds::render_bounds(element),
+    };
+    let top_left = crate::world_to_screen(view.camera, world.min_x, world.min_y);
+    let bottom_right = crate::world_to_screen(view.camera, world.max_x, world.max_y);
+    Rect {
+        x: top_left.x * view.dpr,
+        y: top_left.y * view.dpr,
+        width: (bottom_right.x - top_left.x) * view.dpr,
+        height: (bottom_right.y - top_left.y) * view.dpr,
+    }
+}
+
 /// Whether redrawing only the exposed strips is cheaper than redrawing the frame.
 ///
 /// It usually is, and on a board of small shapes it is dramatically so. But a strip runs
@@ -504,7 +523,8 @@ const MOTION_MAX_DRIFT: f64 = 1.25;
 /// slightly scaled picture from a repainted one, so the picture is reused — with the
 /// edges it no longer covers painted for real, see [`MotionBlit::exposed`] — until those
 /// edges would be more than a sixth of the screen or it has been scaled by more than a
-/// quarter; then one real repaint, and reuse again from that. The frame after motion stops is
+/// quarter; then the picture is carried after a pan ([`plan_carry`]) or there is one real
+/// repaint, and reuse again from that. The frame after motion stops is
 /// always drawn from scratch, so nothing approximate is ever left on screen.
 ///
 /// `None` means repaint.
@@ -533,6 +553,67 @@ pub fn plan_motion(
     }
     let coverage = (covered_w * covered_h) / (device_width * device_height);
     (coverage >= MOTION_MIN_COVERAGE).then_some(MotionBlit { scale, dx, dy })
+}
+
+/// How the kept picture follows a pan that has left it behind: moved by whole pixels over
+/// the strips that came into view, which alone are painted. See [`plan_carry`].
+pub struct Carry<'a> {
+    /// How far the old picture is moved, in device pixels, whole ones.
+    pub dx: f64,
+    pub dy: f64,
+    /// The camera the new picture is of: the one that makes the move whole, up to half a
+    /// pixel from the frame's.
+    pub camera: Camera,
+    /// What the old picture does not reach, in device pixels.
+    pub exposed: Vec<Rect>,
+    /// What meets those strips, in stacking order. Painted unclipped and before the old
+    /// picture is put down, which then covers what spilled out of them: a clip would leave a
+    /// seam along its edge, and the seam would travel with the picture.
+    pub elements: Vec<&'a DrawElement>,
+}
+
+/// Whether the kept picture can be carried to where `view` is, and how, or `None` when the
+/// board has to be painted whole.
+///
+/// Only the picture of this very board, at this zoom, size and resolution, with nothing live:
+/// anything else about the frame changing means painting it. And only when the strips hold few
+/// enough of what is on the screen ([`scroll_is_worth_it`]).
+pub fn plan_carry<'a>(painted: (LayerKey, Camera), view: &PaintView<'a>) -> Option<Carry<'a>> {
+    if !view.live.is_empty() || view.showing || !view.onion.is_empty() {
+        return None;
+    }
+    let dpr = view.dpr;
+    let reached = |now: f64, then: f64| then + ((now - then) * dpr).round() / dpr;
+    let camera = Camera {
+        x: reached(view.camera.x, painted.1.x),
+        y: reached(view.camera.y, painted.1.y),
+        ..view.camera
+    };
+    let LayerPlan::Scroll { dx, dy, exposed } = plan_layer(Some(painted), layer_key(view), camera)
+    else {
+        return None;
+    };
+    let screen = [Rect {
+        x: 0.0,
+        y: 0.0,
+        width: view.width * dpr,
+        height: view.height * dpr,
+    }];
+    let (mut elements, mut on_screen) = (Vec::new(), 0);
+    for element in view.elements.iter().copied() {
+        let bounds = device_bounds(view, element);
+        on_screen += usize::from(intersects_any(bounds, &screen));
+        if intersects_any(bounds, &exposed) {
+            elements.push(element);
+        }
+    }
+    scroll_is_worth_it(elements.len(), on_screen).then_some(Carry {
+        dx,
+        dy,
+        camera,
+        exposed,
+        elements,
+    })
 }
 
 /// How much further out than the camera a picture repainted while zooming out is drawn —

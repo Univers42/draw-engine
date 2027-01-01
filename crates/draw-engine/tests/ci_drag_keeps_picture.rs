@@ -10,15 +10,19 @@
 //! pixels). [`Kept`] is its choice at each frame, `wasm/paint.rs`, made with the same functions,
 //! and what its pictures then hold: at every frame of every test here, whatever it counts, the
 //! canvas has each element of the board once, as it is now and cut at its frame as it is now, and
-//! no other, and every frame's name as it is now.
+//! no other, and every frame's name as it is now. While the camera moves it has each of those in
+//! sight.
 
 mod common;
 use common::*;
-use draw_engine::render::append::{plan_live, plan_on_top, PictureBase};
-use draw_engine::render::scroll::{
-    chrome_digest, is_on_the_screen, kept_key, layer_key, over_the_picture, plan_layer, KeptPart,
-    LayerKey, LayerPlan,
+use draw_engine::render::append::{
+    plan_live, plan_moving, plan_on_top, plan_still, Kept as Moved, PictureBase,
 };
+use draw_engine::render::scroll::{
+    chrome_digest, device_bounds, intersects_any, is_on_the_screen, kept_key, layer_key,
+    over_the_picture, KeptPart, LayerKey, LayerPlan,
+};
+use draw_engine::scene::geometry::Rect;
 use draw_engine::*;
 
 /// The picture kept of the board, and how many times it has been drawn from nothing.
@@ -28,12 +32,15 @@ struct Kept {
     above: Option<(LayerKey, Camera)>,
     base: Option<(PictureBase, u64)>,
     drawn: u32,
+    /// How many elements each picture carried along with a pan had painted into it.
+    carried: Vec<usize>,
     /// What is painted in the one picture and in the other, as it was then, in order.
     held: Vec<Painted>,
     held_above: Vec<Painted>,
     /// What the screen has over them, and the names that were written there.
     over: Option<u64>,
     names: Vec<Name>,
+    now: f64,
 }
 
 /// A frame's name as it is written: its colour, what it says, where, and whether it is faded.
@@ -50,13 +57,16 @@ impl Kept {
         let digest = chrome_digest(&view);
         if view.live.is_empty() {
             self.above = None;
+            if self.moving(&view) {
+                return;
+            }
             let mut appended = false;
             if let Some(top) = plan_on_top(self.picture, self.base.as_ref(), &view) {
                 self.held.extend(painted(&top, &view));
                 self.picture = Some((whole, view.camera));
                 appended = true;
             }
-            let plan = plan_layer(self.picture, whole, view.camera);
+            let plan = plan_still(self.picture, self.base.as_ref(), &view);
             if plan != LayerPlan::Reuse {
                 self.drawn += 1;
                 self.held = painted(&view.elements, &view);
@@ -91,6 +101,53 @@ impl Kept {
         }
         assert_is_the_board(&shown, &view);
     }
+
+    /// A frame of `view` made of the picture kept before, when one may be.
+    fn moving(&mut self, view: &PaintView) -> bool {
+        let Some(moving) = plan_moving(&mut self.picture, &mut self.base, view) else {
+            return false;
+        };
+        match moving.kept {
+            Moved::AsItIs => {}
+            Moved::Carried(carry) => {
+                self.carried.push(carry.elements.len());
+                self.put(painted(&carry.elements, view));
+            }
+            Moved::Ahead(_) => {
+                self.drawn += 1;
+                self.held = painted(&view.elements, view);
+            }
+        }
+        let all = screen(view);
+        let meeting = |boxes: &[Rect]| {
+            let meets = |el: &&DrawElement| intersects_any(device_bounds(view, el), boxes);
+            let those: Vec<_> = view.elements.iter().copied().filter(meets).collect();
+            painted(&those, view)
+        };
+        let shown = [
+            self.held.clone(),
+            meeting(&moving.blit.exposed(all.width, all.height)),
+        ]
+        .concat();
+        for (is, cut) in meeting(&[all]) {
+            let was = shown.iter().find(|(el, _)| el.id == is.id);
+            assert!(
+                was == Some(&(is.clone(), cut)),
+                "{} is in sight and not as it is now",
+                is.id
+            );
+        }
+        self.over = None;
+        self.names = names(view);
+        true
+    }
+
+    /// Paints `those` into the kept picture, over what it had of them.
+    fn put(&mut self, those: Vec<Painted>) {
+        self.held
+            .retain(|(was, _)| !those.iter().any(|(is, _)| is.id == was.id));
+        self.held.extend(those);
+    }
 }
 
 /// The names of `view`'s frames as they are written on the screen.
@@ -103,6 +160,16 @@ fn names(view: &PaintView) -> Vec<Name> {
     view.frame_names.iter().map(written).collect()
 }
 
+/// The screen, in device pixels.
+fn screen(view: &PaintView) -> Rect {
+    Rect {
+        x: 0.0,
+        y: 0.0,
+        width: view.width * view.dpr,
+        height: view.height * view.dpr,
+    }
+}
+
 /// `elements` as they are painted in a frame of `view`.
 fn painted(elements: &[&DrawElement], view: &PaintView) -> Vec<Painted> {
     let cut = |el: &DrawElement| view.frame_clips.get(&el.id).copied();
@@ -111,16 +178,16 @@ fn painted(elements: &[&DrawElement], view: &PaintView) -> Vec<Painted> {
 }
 
 /// That `shown` is every element of `view`'s, once each, as it is now and cut as it is now, and
-/// nothing else.
+/// nothing else in sight: a picture painted while the camera moved has some of what is round it.
 fn assert_is_the_board(shown: &[Painted], view: &PaintView) {
+    let listed = |el: &DrawElement| view.elements.iter().any(|of| of.id == el.id);
+    let mut shown = shown.to_vec();
+    shown.retain(|(el, _)| listed(el) || intersects_any(device_bounds(view, el), &[screen(view)]));
     let sorted = |mut all: Vec<Painted>| {
         all.sort_by(|(a, _), (b, _)| a.id.cmp(&b.id));
         all
     };
-    let (shown, board) = (
-        sorted(shown.to_vec()),
-        sorted(painted(&view.elements, view)),
-    );
+    let (shown, board) = (sorted(shown), sorted(painted(&view.elements, view)));
     let ids = |all: &[Painted]| all.iter().map(|(el, _)| el.id.clone()).collect::<Vec<_>>();
     assert_eq!(
         ids(&shown),
@@ -804,4 +871,291 @@ fn a_frames_name_is_written_again_when_anything_of_it_changes() {
     let mut view = engine.paint_view();
     view.frame_names.clear();
     assert_ne!(over_the_picture(&view), renamed, "gone");
+}
+
+/// A board of boxes every 100 px, far wider than the screen, drawn once and at rest.
+fn long_board(dpr: f64) -> (DrawEngine, Kept) {
+    let box_of = |i: i32| {
+        let (x, y) = (f64::from(i / 4) * 100.0, f64::from(i % 4) * 140.0 + 20.0);
+        named(&format!("b{i}"), x, y)
+    };
+    let mut engine = engine_with_scene((0..240).map(box_of).collect());
+    engine.set_viewport(800.0, 600.0, dpr);
+    let mut kept = Kept::default();
+    kept.frame(&engine);
+    assert_eq!(kept.drawn, 1, "the picture there is before the pan");
+    (engine, kept)
+}
+
+/// Pans by this, in one frame.
+fn pan(engine: &mut DrawEngine, kept: &mut Kept, (dx, dy): (f64, f64)) {
+    kept.now += 16.0;
+    engine.set_now(kept.now);
+    engine.pan_by(dx, dy);
+    kept.frame(engine);
+}
+
+/// Waits until the camera is no longer moving.
+fn rest(engine: &mut DrawEngine, kept: &mut Kept) {
+    kept.now += 1000.0;
+    engine.set_now(kept.now);
+    assert!(!engine.in_motion());
+    kept.frame(engine);
+}
+
+/// The picture follows the pan, and what is painted for it is what came into view. Once more
+/// where the pan starts when the screen has another resolution in motion, and once where it
+/// stops.
+#[test]
+fn a_long_pan_draws_the_board_where_it_stops_and_only_what_comes_in_before() {
+    for (dpr, first) in [(1.0, 0), (2.0, 1)] {
+        for step in [(-40.0, 0.0), (-40.3, 3.7), (-77.0, -1.0)] {
+            let (mut engine, mut kept) = long_board(dpr);
+            for _ in 0..60 {
+                pan(&mut engine, &mut kept, step);
+            }
+            assert_eq!(kept.drawn - 1, first, "{step:?} at dpr {dpr}, on the way");
+            assert!(kept.carried.len() > 3, "{step:?}: {:?}", kept.carried);
+            assert!(
+                kept.carried.iter().all(|&painted| painted <= 20),
+                "{step:?}: {:?} of 240",
+                kept.carried
+            );
+            rest(&mut engine, &mut kept);
+            assert_eq!(kept.drawn - 1, first + 1, "{step:?} at dpr {dpr}");
+            kept.frame(&engine);
+            assert_eq!(kept.drawn - 1, first + 1, "and no more");
+        }
+    }
+}
+
+/// Pans until the picture has been carried.
+fn carried() -> (DrawEngine, Kept) {
+    let (mut engine, mut kept) = long_board(1.0);
+    for _ in 0..20 {
+        pan(&mut engine, &mut kept, (-40.0, 0.0));
+        if !kept.carried.is_empty() {
+            return (engine, kept);
+        }
+    }
+    panic!("the whole screen has gone by and no picture was carried");
+}
+
+/// The board is not in it to the pixel, so nothing is painted over it and it is shown to nobody
+/// at rest: not where the camera was as it was carried either, which is where it stays here.
+#[test]
+fn a_carried_picture_is_not_taken_for_the_board() {
+    let (mut engine, mut kept) = carried();
+    let before = kept.drawn;
+    rest(&mut engine, &mut kept);
+    assert_eq!(kept.drawn - before, 1, "at rest");
+
+    let (mut engine, mut kept) = carried();
+    let before = kept.drawn;
+    engine.set_tool(DrawTool::Freedraw);
+    engine.begin_pointer(300.0, 90.0, false, false);
+    kept.frame(&engine);
+    assert!(engine.in_motion(), "a pen down before the pan has settled");
+    for step in 1..4 {
+        engine.move_pointer(300.0 + f64::from(step) * 9.0, 95.0, false, false);
+        kept.frame(&engine);
+    }
+    assert_eq!(kept.drawn - before, 1, "as the pen goes down");
+    engine.end_pointer();
+    rest(&mut engine, &mut kept);
+    assert_eq!(kept.drawn - before, 1, "and the stroke is painted over it");
+}
+
+type Change = Box<dyn Fn(&mut DrawEngine)>;
+
+/// What may come to a board while its camera moves.
+fn meanwhile() -> [(&'static str, Change); 4] {
+    let theirs = || {
+        let mut theirs = named("b20", 560.0, 20.0);
+        theirs.version = 90;
+        theirs
+    };
+    let peer = |preview: Vec<DrawElement>| {
+        let (id, name, color) = ("p".into(), "Ada".into(), "#1971c2".into());
+        vec![Peer {
+            id,
+            name,
+            color,
+            preview,
+            ..Default::default()
+        }]
+    };
+    [
+        (
+            "a patch",
+            Box::new(move |engine| {
+                let patch = serde_json::json!({ "type": "osidraw", "elements": [theirs()] });
+                assert!(engine.apply_remote_patch(&patch.to_string()));
+            }),
+        ),
+        (
+            "a resize",
+            Box::new(|engine| engine.set_viewport(900.0, 500.0, 1.0)),
+        ),
+        (
+            "a theme",
+            Box::new(|engine| {
+                let mut theme = engine.paint_view().theme;
+                theme.background = "#121212".into();
+                engine.set_theme(theme);
+            }),
+        ),
+        (
+            "a preview",
+            Box::new(move |engine| engine.set_peers(peer(vec![theirs()]))),
+        ),
+    ]
+}
+
+/// Anything about the board that is not where the camera is has it drawn: the picture is of
+/// what it was.
+#[test]
+fn a_board_that_changes_during_a_pan_is_drawn_again_and_then_carried() {
+    for (what, change) in meanwhile() {
+        let (mut engine, mut kept) = carried();
+        let (before, carries) = (kept.drawn, kept.carried.len());
+        change(&mut engine);
+        pan(&mut engine, &mut kept, (-40.0, 0.0));
+        assert_eq!(kept.drawn - before, 1, "{what}");
+        assert_eq!(kept.carried.len(), carries, "{what}: nothing to carry");
+        engine.set_peers(Vec::new());
+        let before = kept.drawn;
+        for _ in 0..20 {
+            pan(&mut engine, &mut kept, (-40.0, 0.0));
+        }
+        assert!(kept.carried.len() > carries, "{what}: and carried again");
+        assert!(kept.drawn - before <= 1, "{what}: {}", kept.drawn - before);
+        rest(&mut engine, &mut kept);
+    }
+}
+
+/// Boxes in rows of 80, 2,400 of them, drawn once from `camera` and at rest.
+fn wide_board(camera: Camera, dpr: f64) -> (DrawEngine, Kept) {
+    let box_of = |i: i32| {
+        let (x, y) = (f64::from(i % 80) * 100.0, f64::from(i / 80) * 100.0);
+        named(&format!("b{i}"), x, y)
+    };
+    let mut engine = engine_with_scene((0..2400).map(box_of).collect());
+    engine.set_viewport(1600.0, 900.0, dpr);
+    engine.set_camera(camera);
+    let mut kept = Kept::default();
+    kept.frame(&engine);
+    (engine, kept)
+}
+
+/// The next frame of an eased move: whether the camera is still on its way after it. Where it
+/// lands, the board is there to the pixel and nothing more is owed.
+fn eased(engine: &mut DrawEngine, kept: &mut Kept) -> bool {
+    kept.now += 16.0;
+    engine.set_now(kept.now);
+    engine.take_dirty();
+    kept.frame(engine);
+    if engine.camera != engine.camera_target() {
+        return true;
+    }
+    assert!(!engine.needs_frame(), "landed, and not at rest");
+    let view = engine.paint_view();
+    assert_eq!(view.dpr, engine.viewport().2, "at full resolution");
+    assert!(kept.picture == Some((layer_key(&view), view.camera)) && kept.base.is_some());
+    false
+}
+
+fn fit_what_is_far(engine: &mut DrawEngine) {
+    engine.select(vec!["b1215".into()]);
+    engine.zoom_to_fit_selection_in_viewport();
+}
+
+/// The whole board is painted where the camera lands, and before that when the picture would
+/// be stretched too far: six times of sixteen over a zoom of five times, where it was every
+/// frame. At twice the resolution as it starts, too. A move that only pans carries it.
+#[test]
+fn an_eased_move_does_not_draw_the_board_at_each_of_its_frames() {
+    let at = |scale| Camera {
+        x: 0.0,
+        y: 0.0,
+        scale,
+    };
+    type Move = (&'static str, f64, fn(&mut DrawEngine), [u32; 2], bool);
+    let moves: [Move; 5] = [
+        ("everything", 1.0, DrawEngine::zoom_to_fit, [5, 5], false),
+        ("a selection", 0.195, fit_what_is_far, [6, 6], false),
+        ("the same zoom", 1.0, fit_what_is_far, [1, 2], true),
+        ("a step in", 0.195, DrawEngine::zoom_in, [1, 2], false),
+        ("a step out", 0.195, DrawEngine::zoom_out, [2, 3], false),
+    ];
+    for (what, from, start, most, pans) in moves {
+        for (dpr, most) in [1.0, 2.0].into_iter().zip(most) {
+            let (mut engine, mut kept) = wide_board(at(from), dpr);
+            start(&mut engine);
+            let mut frames = 1;
+            while eased(&mut engine, &mut kept) {
+                frames += 1;
+            }
+            assert_eq!(frames, 16, "{what}: 250 ms of them");
+            let drawn = kept.drawn - 1;
+            assert!(
+                drawn <= most,
+                "{what} at dpr {dpr}: drawn {drawn} times in {frames} frames, not {most}"
+            );
+            assert_eq!(!kept.carried.is_empty(), pans, "{what} at dpr {dpr}");
+        }
+    }
+}
+
+/// What comes while the camera eases is on the next frame, and the board where it lands has it.
+#[test]
+fn a_board_that_changes_during_an_eased_move_is_drawn_again_and_lands_at_rest() {
+    let pen: Change = Box::new(|engine| {
+        engine.set_tool(DrawTool::Freedraw);
+        engine.begin_pointer(300.0, 90.0, false, false);
+        engine.move_pointer(340.0, 95.0, false, false);
+    });
+    for (what, change) in meanwhile().into_iter().chain([("a stroke", pen)]) {
+        for (start, dpr) in [
+            (DrawEngine::zoom_in as fn(&mut _), 1.0),
+            (DrawEngine::zoom_to_fit, 2.0),
+        ] {
+            let (mut engine, mut kept) = long_board(dpr);
+            start(&mut engine);
+            for _ in 0..5 {
+                assert!(eased(&mut engine, &mut kept), "{what}: on its way");
+            }
+            let before = kept.drawn;
+            change(&mut engine);
+            assert!(eased(&mut engine, &mut kept), "{what}: on its way");
+            assert_eq!(kept.drawn - before, 1, "{what}: drawn as it comes");
+            assert!(engine.in_motion(), "{what}");
+            // Let go on the way: the board lands with nothing held over it.
+            engine.end_pointer();
+            engine.set_peers(Vec::new());
+            while eased(&mut engine, &mut kept) {}
+        }
+    }
+}
+
+/// A show moves the camera too, and every frame of one is looked at.
+#[test]
+fn an_eased_move_in_a_show_is_not_in_motion_and_neither_is_one_that_jumps() {
+    let mut scene = named("scene", 0.0, 0.0);
+    scene.kind = DrawElementType::Frame;
+    let mut engine = engine_with_scene(vec![scene]);
+    engine.set_playback("scene", 0.0);
+    engine.zoom_in();
+    engine.set_now(100.0);
+    assert!(engine.camera != engine.camera_target(), "on its way");
+    assert!(!engine.in_motion());
+
+    engine.clear_playback();
+    engine.set_now(116.0);
+    assert!(engine.in_motion(), "the show over, it is as any other");
+
+    engine.set_now(1000.0);
+    engine.set_reduced_motion(true);
+    engine.zoom_in();
+    assert!(!engine.in_motion());
 }

@@ -340,6 +340,28 @@ fn zoom_in_eases_rather_than_jumps() {
 }
 
 #[test]
+fn a_camera_taken_on_its_way_moves_from_where_it_was_last_seen() {
+    for late in [1.0, 50.0, 400.0] {
+        let mut engine = DrawEngine::new();
+        engine.set_viewport(800.0, 600.0, 1.0);
+        engine.set_now(0.0);
+        engine.zoom_in();
+        engine.set_now(100.0);
+        let seen = engine.camera;
+
+        engine.take_camera(100.0 + late);
+        assert_eq!(engine.camera, seen, "{late} ms later");
+        engine.pan_by(-30.0, 20.0);
+        let there = draw_engine::pan_by(seen, -30.0, 20.0);
+        assert_eq!(engine.camera, there);
+        // The time was told all the same: the move counts as motion from now.
+        assert!(engine.in_motion());
+        engine.set_now(1000.0);
+        assert_eq!(engine.camera, there, "and the ease is over");
+    }
+}
+
+#[test]
 fn fit_eases_to_the_same_camera_an_instant_fit_would_land_on() {
     let rect = box_at(2000.0, 0.0, 100.0, 60.0);
     let mut engine = engine_with_scene(vec![rect]);

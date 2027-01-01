@@ -48,7 +48,8 @@ struct DebugRendering {
     /// between. Frames only — what an export paints onto its own canvas is not in it.
     elements_painted_total: u64,
     /// How many board-sized offscreen canvases the painter holds: one at rest, two while
-    /// a gesture or a show has something over what is live. Shared by every engine on
+    /// a gesture or a show has something over what is live or a pan has carried the
+    /// picture. Shared by every engine on
     /// the page, as the counters below are.
     kept_layers: usize,
     /// How each frame was served. **Read these first.** They are the outermost of three
@@ -713,8 +714,7 @@ impl WasmEngine {
 
     #[wasm_bindgen(js_name = zoomAt)]
     pub fn zoom_at(&self, sx: f64, sy: f64, factor: f64) {
-        self.cell.borrow_mut().engine.zoom_at(sx, sy, factor);
-        self.flush();
+        self.with_camera(|eng| eng.zoom_at(sx, sy, factor));
     }
 
     /// One wheel event's worth of zoom, anchored at the cursor.
@@ -724,8 +724,7 @@ impl WasmEngine {
     /// it belongs here where every host shares one answer.
     #[wasm_bindgen(js_name = wheelZoom)]
     pub fn wheel_zoom(&self, sx: f64, sy: f64, delta_y: f64) {
-        self.cell.borrow_mut().engine.wheel_zoom(sx, sy, delta_y);
-        self.flush();
+        self.with_now(|eng| eng.wheel_zoom(sx, sy, delta_y));
     }
 
     /// Everything the engine knows about itself, in one call.
@@ -813,8 +812,7 @@ impl WasmEngine {
 
     #[wasm_bindgen(js_name = panBy)]
     pub fn pan_by(&self, dx: f64, dy: f64) {
-        self.cell.borrow_mut().engine.pan_by(dx, dy);
-        self.flush();
+        self.with_camera(|eng| eng.pan_by(dx, dy));
     }
 
     pub fn fit(&self, padding: Option<f64>) {

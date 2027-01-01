@@ -373,6 +373,18 @@ impl WasmEngine {
         self.flush();
     }
 
+    /// [`Self::with_now`] for a step that moves the camera from where the host read it. See
+    /// [`DrawEngine::take_camera`].
+    pub(crate) fn with_camera(&self, f: impl FnOnce(&mut DrawEngine)) {
+        let now = now_ms();
+        {
+            let mut cell = self.cell.borrow_mut();
+            cell.engine.take_camera(now);
+            f(&mut cell.engine);
+        }
+        self.flush();
+    }
+
     /// [`Self::with_now`] for a step that answers the host, rather than only changing
     /// what the engine knows.
     pub(crate) fn with_now_answering<T>(&self, f: impl FnOnce(&mut DrawEngine) -> T) -> T {

@@ -5,11 +5,12 @@
 //! it is *visibly* wrong — reusing a layer that should have been redrawn leaves stale
 //! pixels on the board — so every reason to keep one is spelled out here.
 
+mod common;
 use draw_engine::render::scroll::{
     exposed_rects, intersects_any, kept_key, layer_key, plan_layer, KeptPart, LayerKey, LayerPlan,
 };
 use draw_engine::scene::geometry::Rect;
-use draw_engine::Camera;
+use draw_engine::{Camera, PaintView};
 
 fn key() -> LayerKey {
     LayerKey {
@@ -697,4 +698,103 @@ fn with_the_grid_on_a_zoom_past_its_step_is_another_picture() {
     for (on, off) in keys_at(1.0, true).iter().zip(keys_at(1.0, false)) {
         assert_ne!(on.chrome, off.chrome);
     }
+}
+
+/// How far a picture is carried and for which camera, the strips, and where the boxes painted
+/// for them stand.
+type Carried = (f64, f64, Camera, Vec<Rect>, Vec<f64>);
+
+/// Boxes of 60 by 40 every 100 px over 2400 px, and the view of them panned by `dx` with
+/// `change` made to it since the picture was painted.
+fn carry_of(
+    from: (f64, f64),
+    dx: f64,
+    dpr: f64,
+    change: impl Fn(&mut PaintView),
+) -> Option<Carried> {
+    carry_amid(from, dx, dpr, |_| {}, change)
+}
+
+/// [`carry_of`] where `amid` was so when the picture was painted, and still is.
+fn carry_amid(
+    from: (f64, f64),
+    dx: f64,
+    dpr: f64,
+    amid: impl Fn(&mut PaintView),
+    change: impl Fn(&mut PaintView),
+) -> Option<Carried> {
+    let mut engine =
+        common::engine_with_scene((0..24).map(|i| boxy(f64::from(i) * 100.0 + 50.0)).collect());
+    engine.set_viewport(1000.0, 600.0, dpr);
+    let all = engine.get_scene();
+    let mut view = engine.paint_view();
+    view.elements = all.iter().collect();
+    amid(&mut view);
+    let painted = (layer_key(&view), at(from.0, from.1));
+    view.camera = at(from.0 + dx, from.1);
+    change(&mut view);
+    let carry = draw_engine::render::scroll::plan_carry(painted, &view)?;
+    let elements = carry.elements.iter().map(|el| el.x).collect();
+    Some((carry.dx, carry.dy, carry.camera, carry.exposed, elements))
+}
+
+#[test]
+fn a_pan_past_the_picture_carries_it_and_paints_the_strip_that_came_in() {
+    // 30% of the screen: three of the ten boxes, and the one the old picture has half of.
+    let (dx, dy, camera, exposed, elements) =
+        carry_of((0.0, 0.0), -300.0, 1.0, |_| {}).expect("a carry");
+    assert_eq!((dx, dy, camera), (-300.0, 0.0, at(-300.0, 0.0)));
+    let strip = |x: f64, width: f64| {
+        let (y, height) = (0.0, 600.0);
+        vec![Rect {
+            x,
+            y,
+            width,
+            height,
+        }]
+    };
+    assert_eq!(exposed, strip(700.0, 300.0));
+    assert_eq!(elements, [950.0, 1050.0, 1150.0, 1250.0]);
+
+    // Moved by whole device pixels from wherever the picture was: the camera gives way.
+    let (dx, _, camera, exposed, _) =
+        carry_of((-10.25, 0.0), -300.3, 2.0, |_| {}).expect("a carry");
+    assert_eq!((dx, camera), (-601.0, at(-310.75, 0.0)));
+    assert_eq!(exposed[0].x, 2000.0 - 601.0);
+}
+
+#[test]
+fn only_the_picture_of_this_very_board_is_carried_and_only_when_little_comes_in() {
+    let carried =
+        |dx: f64, change: fn(&mut PaintView)| carry_of((0.0, 0.0), dx, 1.0, change).is_some();
+    assert!(carried(-300.0, |_| {}));
+    assert!(!carried(-700.0, |_| {}), "most of the screen is new");
+    assert!(!carried(-300.0, |view| view.camera.scale = 1.01));
+    assert!(!carried(-300.0, |view| view.dpr = 2.0));
+    assert!(!carried(-300.0, |view| view.width = 900.0));
+    assert!(!carried(-300.0, |view| view.scene_revision += 1));
+    assert!(!carried(-300.0, |view| view.theme.background = "#123456".into()));
+
+    // The picture already had these in it, so its key is the frame's: only the plan refuses.
+    let amid = |so: fn(&mut PaintView)| carry_amid((0.0, 0.0), -300.0, 1.0, so, |_| {}).is_some();
+    assert!(amid(|_| {}));
+    assert!(!amid(|view| view.showing = true), "a show");
+    assert!(
+        !amid(|view| {
+            let first = view.elements[0].id.clone();
+            view.live = Box::leak(Box::new([first].into()));
+        }),
+        "something live"
+    );
+    assert!(
+        !amid(|view| {
+            let ghost = draw_engine::OnionGhost {
+                elements: Vec::new(),
+                dx: 0.0,
+                dy: 0.0,
+            };
+            view.onion.insert("cel", ghost);
+        }),
+        "an onion skin"
+    );
 }

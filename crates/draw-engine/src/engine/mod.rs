@@ -664,6 +664,13 @@ impl DrawEngine {
         self.tick_camera_anim(now_ms);
     }
 
+    /// [`Self::set_now`] for a host about to move the camera itself. What it asks for was worked
+    /// out from the camera it can read, so an ease on its way ends there and not a step further.
+    pub fn take_camera(&mut self, now_ms: f64) {
+        self.camera_anim = None;
+        self.set_now(now_ms);
+    }
+
     /// Measures by size alone: every family is measured as one. Kept for hosts that
     /// have no fonts to tell apart; [`Self::set_measure_line`] replaces it.
     pub fn set_measure_text(&mut self, measure: fn(&str, f64) -> (f64, f64)) {

@@ -132,8 +132,11 @@ fn mid(a: Pt, b: Pt) -> Pt {
 ///
 /// A curve bounds its own hull, so the test never throws away a piece that reaches the
 /// view. Forty-eight halvings is a curve of ten thousand billion pixels cut to one.
+///
+/// No length is worked out here: nothing that is filled reads one, and the length of a curve
+/// that goes nowhere near is the dearest thing there is to know about it.
 pub fn flatten(steps: impl IntoIterator<Item = Step>, m: [f64; 6], near: Rect) -> Vec<Vec<Pt>> {
-    flatten_measured(steps, m, near)
+    flattened(steps, m, near, false)
         .into_iter()
         .map(|line| line.points)
         .collect()
@@ -179,6 +182,17 @@ fn halves(curve: [Pt; 4]) -> ([Pt; 4], [Pt; 4]) {
     ([p0, a, ab, middle], [middle, bc, c, p3])
 }
 
+thread_local! {
+    static MEASURED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many curves have had their length worked out ([`curve_length`]) on this thread. A
+/// length costs hundreds of halvings, and only a dash pattern reads it: a fill, and a line
+/// with no dashes, measure none.
+pub fn curves_measured() -> u64 {
+    MEASURED.with(std::cell::Cell::get)
+}
+
 /// How long a cubic is, to about a part in ten million: halved until its chord and the
 /// polygon of its control points, which bracket the length between them, agree to that.
 /// A dash is a few units long and a path at most tens of thousands of them, so that is a
@@ -186,6 +200,7 @@ fn halves(curve: [Pt; 4]) -> ([Pt; 4], [Pt; 4]) {
 fn curve_length(curve: [Pt; 4]) -> f64 {
     const DEEPEST: u32 = 28;
     const CLOSE: f64 = 1e-7;
+    MEASURED.with(|count| count.set(count.get() + 1));
     let mut total = 0.0;
     let mut waiting = vec![(curve, 0u32)];
     while let Some((piece, depth)) = waiting.pop() {
@@ -209,7 +224,19 @@ pub fn flatten_measured(
     m: [f64; 6],
     near: Rect,
 ) -> Vec<Measured> {
+    flattened(steps, m, near, true)
+}
+
+/// The points of [`flatten`], and with `measured` the lengths between them; without, every
+/// length is 0. The points are the same either way: no cut is decided by a length.
+fn flattened(
+    steps: impl IntoIterator<Item = Step>,
+    m: [f64; 6],
+    near: Rect,
+    measured: bool,
+) -> Vec<Measured> {
     const DEEPEST: u32 = 48;
+    let span = |a: Pt, b: Pt| if measured { span(a, b) } else { 0.0 };
     let mut lines: Vec<Measured> = Vec::new();
     let mut at: Option<Pt> = None;
     for step in steps {
@@ -250,7 +277,7 @@ pub fn flatten_measured(
                         continue;
                     }
                     if !hull(&curve).overlaps(near) {
-                        line.to(p3, curve_length(curve));
+                        line.to(p3, if measured { curve_length(curve) } else { 0.0 });
                         continue;
                     }
                     let (first, second) = halves(curve);
@@ -1014,6 +1041,35 @@ mod tests {
             "{} against {truth}",
             curve_length(quarter)
         );
+    }
+
+    /// A thousand bent curves a long way from the view, as the outline of a pen stroke drawn
+    /// far out and looked at from near is.
+    fn far_curves() -> Vec<Step> {
+        let mut steps = vec![Step::Move([1e6, 1e6])];
+        for i in 0..1000 {
+            let x = 1e6 + f64::from(i) * 100.0;
+            steps.push(Step::Cubic(
+                [x + 30.0, 1e6 + 80.0],
+                [x + 70.0, 1e6 - 80.0],
+                [x + 100.0, 1e6],
+            ));
+        }
+        steps
+    }
+
+    #[test]
+    fn a_fill_measures_no_curve_and_has_the_points_of_a_measured_line() {
+        let before = curves_measured();
+        let measured = flatten_measured(far_curves(), IDENTITY, VIEW);
+        let lengths = curves_measured() - before;
+        assert_eq!(lengths, 1000, "setup: every curve is far off, and measured");
+
+        let before = curves_measured();
+        let outlines = flatten(far_curves(), IDENTITY, VIEW);
+        assert_eq!(curves_measured() - before, 0, "a fill reads no length");
+        let points: Vec<Vec<Pt>> = measured.into_iter().map(|line| line.points).collect();
+        assert_eq!(outlines, points, "the same points, measured or not");
     }
 
     #[test]
