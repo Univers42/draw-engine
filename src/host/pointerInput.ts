@@ -95,6 +95,8 @@ export function attachPointerInput(session: HostSession): () => void {
   // `:9113-9122`). Here the events that show it are the pointer's own.
   let gesturePointer: number | null = null;
   let secondaryPointer: number | null = null;
+  // The pen that is on the board, whether or not its gesture is still open.
+  let penDown: number | null = null;
 
   const releaseCapture = (pointerId: number) => {
     if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
@@ -146,6 +148,7 @@ export function attachPointerInput(session: HostSession): () => void {
    */
   const settleMissedRelease = (event: PointerEvent) => {
     if (session.down && event.pointerId === gesturePointer) endGesture(event);
+    if (event.pointerId === penDown) penDown = null;
     if (event.pointerId === secondaryPointer) {
       secondaryPointer = null;
       clearPendingMove(session);
@@ -192,6 +195,21 @@ export function attachPointerInput(session: HostSession): () => void {
     // Before anything of this press: a pointer pressing again has let go since.
     settleMissedRelease(event);
     pointersDown.add(event.pointerId);
+    if (event.button !== 2) {
+      // A gesture still open is another pointer's: any press closes it, as the oracle's does
+      // (`App.tsx@1118751f:8574`), at its own last move and not where this press is. Left
+      // open, the moves of both went into what this press began. One that had not moved was
+      // no tap, as for a cancel below.
+      if (session.down) {
+        engine.pressOnlyCloses();
+        endGesture(event);
+      }
+      // With a pen on the board nothing else draws: it is the hand that holds the pen. The
+      // oracle starts nothing whatever the other pointer is (`:8772`); here a pen that comes
+      // down after the hand still draws, as it always did.
+      if (penDown !== null) return;
+      if (event.pointerType === "pen") penDown = event.pointerId;
+    }
     clearPendingMove(session);
     clearPendingHover(session);
     if (event.button === 2) {
@@ -304,6 +322,7 @@ export function attachPointerInput(session: HostSession): () => void {
 
   const onPointerUp = (event: PointerEvent) => {
     pointersDown.delete(event.pointerId);
+    if (event.pointerId === penDown) penDown = null;
     // A pointerup is the last button going up, and the button it names is only the last
     // one: left held, right pressed and the left let go first ends on a release that says
     // "right". It is still the release of the gesture this pointer opened.

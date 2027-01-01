@@ -547,6 +547,60 @@ describe("a release the canvas never hears of", () => {
     assert.deepEqual(engine.pressed, ["0.3", "press", "0.6", "move", "up"]);
   });
 
+  it("ends a pen's stroke where the pen is when a hand comes down, and begins none for it", () => {
+    // The oracle closes the gesture in progress at any press (`App.tsx@1118751f:8574`) and
+    // starts nothing with a second pointer down (`:8772`).
+    const engine = stubEngine();
+    const { fire, ups } = bound(engine);
+    const pen = { pointerId: 7, pointerType: "pen" };
+    const palm = { pointerId: 9, pointerType: "touch", clientX: 700, clientY: 500 };
+    fire("pointerdown", left({ ...pen, pressure: 0.3 }));
+    fire("pointermove", left({ ...pen, button: -1, pressure: 0.6, clientX: 440 }));
+    fire("pointerdown", left({ ...palm, pressure: 1 }));
+    const ended = ["0.3", "press", "0.6", "move", "up"];
+    assert.deepEqual(engine.pressed, ended, "with the move the frame was holding");
+    assert.deepEqual(ups, ["pointerdown"], "and the host is told, by the event that ended it");
+
+    fire("pointermove", left({ ...pen, button: -1, pressure: 0.7, clientX: 460 }));
+    fire("pointerup", left({ ...palm, buttons: 0, pressure: 0 }));
+    fire("pointerdown", left({ ...palm, pointerId: 10, pressure: 1 }));
+    runFrames();
+    fire("pointerup", left({ ...palm, pointerId: 10, buttons: 0, pressure: 0 }));
+    fire("pointerup", left({ ...pen, buttons: 0, pressure: 0, clientX: 460 }));
+    assert.equal(engine.pressed.filter((said) => said === "press").length, 1, "no hand draws");
+    assert.ok(!engine.pressed.some((said) => said.startsWith("up at")), "nor says where");
+
+    fire("pointerdown", left({ ...palm, pointerId: 11, pressure: 1 }));
+    assert.equal(engine.pressed.at(-1), "press", "with the pen gone, a finger draws");
+  });
+
+  it("lets a finger draw again when the pen's release never came", () => {
+    for (const gone of ["pointercancel", "lostpointercapture", "pointermove"]) {
+      const engine = stubEngine();
+      const { fire } = bound(engine);
+      fire("pointerdown", left({ pointerId: 7, pointerType: "pen" }));
+      fire("pointerdown", left({ pointerId: 9, pointerType: "touch" }));
+      fire(gone, left({ pointerId: 7, pointerType: "pen", button: -1, buttons: 0 }));
+      fire("pointerdown", left({ pointerId: 11, pointerType: "touch" }));
+      assert.equal(engine.gesture.at(-1), "beginPointer", gone);
+    }
+  });
+
+  it("closes a hand's press before the pen draws, and a hand that only rested was no tap", () => {
+    // The oracle starts nothing here either. Ours lets the pen draw with the hand on the
+    // glass, as it always did: a hand comes down before the pen as often as not.
+    const engine = stubEngine();
+    const { fire } = bound(engine);
+    fire("pointerdown", left({ pointerId: 9, pointerType: "touch" }));
+    fire("pointerdown", left({ pointerId: 7, pointerType: "pen" }));
+    assert.deepEqual(engine.gesture, [
+      "beginPointer",
+      "pressOnlyCloses",
+      "endPointer",
+      "beginPointer",
+    ]);
+  });
+
   it("counts Command and not Ctrl at the press on a Mac, where Ctrl asks for the menu", () => {
     // The key that reaches into a group and starts a band: Ctrl, and Command on a Mac
     // (`CTRL_OR_CMD`, `packages/common/src/keys.ts@1118751f:39`).
