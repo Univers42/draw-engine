@@ -23,7 +23,7 @@ use crate::render::bounds::{intersects_viewport, render_bounds};
 use crate::render::opts::is_coloured_loop;
 use crate::render::scroll::{
     chrome_digest, kept_key, layer_key, live_span, motion_repaint_camera, plan_carry, plan_layer,
-    plan_motion, Carry, KeptPart, LayerKey, LayerPlan, MotionBlit,
+    plan_motion_within, strips_are_light, Carry, KeptPart, LayerKey, LayerPlan, MotionBlit, Reach,
 };
 use crate::scene::{Change, DrawElement, DrawElementType, Scene};
 use crate::PaintView;
@@ -225,12 +225,12 @@ pub fn plan_moving<'a>(
     if !view.in_motion || old_key != (LayerKey { scale, ..key }) {
         return None;
     }
-    let shown = |from: Camera| {
-        let device = |side: f64| (side * view.dpr).round().max(1.0);
-        let (width, height) = (device(view.width), device(view.height));
-        plan_motion(from, view.camera, view.dpr, width, height)
-    };
-    if let Some(blit) = shown(from) {
+    let reach = Reach::of(view);
+    let device = |side: f64| (side * view.dpr).round().max(1.0);
+    let (width, height) = (device(view.width), device(view.height));
+    let shown =
+        |from: Camera| plan_motion_within(reach, from, view.camera, view.dpr, width, height);
+    if let Some(blit) = shown(from).filter(|blit| strips_are_light(view, reach, blit)) {
         let kept = Kept::AsItIs;
         return Some(MovingPlan { kept, blit });
     }
@@ -243,7 +243,13 @@ pub fn plan_moving<'a>(
     }
     // Zooming out, the repaint is drawn further out than the camera, so the steps after this
     // one are served by it too.
-    let ahead = motion_repaint_camera(from, view.camera, view.width, view.height)?;
+    let Some(ahead) = motion_repaint_camera(from, view.camera, view.width, view.height) else {
+        // Neither carried nor drawn further out: strips too full for a heavy frame are
+        // still less to paint than the board, for as long as a light frame would keep them.
+        let blit = plan_motion_within(Reach::LIGHT, from, view.camera, view.dpr, width, height)?;
+        let kept = Kept::AsItIs;
+        return Some(MovingPlan { kept, blit });
+    };
     let blit = shown(ahead)?;
     let scale = ahead.scale;
     *painted = Some((LayerKey { scale, ..key }, ahead));

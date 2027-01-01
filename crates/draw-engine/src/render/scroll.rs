@@ -535,11 +535,89 @@ pub fn plan_motion(
     device_width: f64,
     device_height: f64,
 ) -> Option<MotionBlit> {
+    plan_motion_within(Reach::LIGHT, painted, now, dpr, device_width, device_height)
+}
+
+/// How many elements a frame holds from which painting them all again is no longer a matter
+/// of a frame: on a board of 18,500 one repaint was 50 to 100 ms, and a wheel zoom asked for
+/// one in seven steps.
+pub const HEAVY_VIEW: usize = 2_000;
+
+/// How many elements the strips a kept picture does not reach may hold, on a heavy frame,
+/// and still be painted at every frame of the move.
+pub const STRIPS_AT_MOST: usize = 256;
+
+/// How far from the camera a kept picture may be and still be shown for it while the camera
+/// moves: how much smaller or larger than it was painted, and how much of the screen it has
+/// to cover.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reach {
+    pub shrunk: f64,
+    pub stretched: f64,
+    pub covered: f64,
+}
+
+impl Reach {
+    /// A frame that is painted again inside a frame: the picture is kept sharp, a quarter
+    /// either way, and covering five sixths of the screen.
+    pub const LIGHT: Self = Self {
+        shrunk: 1.0 / MOTION_MAX_DRIFT,
+        stretched: MOTION_MAX_DRIFT,
+        covered: MOTION_MIN_COVERAGE,
+    };
+    /// A frame too heavy for that ([`HEAVY_VIEW`]): the picture is stretched to three times
+    /// its size, soft for as long as the hand moves, rather than the board stand still for a
+    /// repaint every few steps. Shrunk it loses nothing the eye follows, and what it leaves
+    /// bare is judged by what is there ([`strips_are_light`]), not by how much.
+    pub const HEAVY: Self = Self {
+        shrunk: 0.125,
+        stretched: 3.0,
+        covered: 0.0,
+    };
+
+    pub fn of(view: &PaintView) -> Self {
+        if view.elements.len() >= HEAVY_VIEW {
+            Self::HEAVY
+        } else {
+            Self::LIGHT
+        }
+    }
+}
+
+/// Whether what `blit` leaves bare of the screen is little enough to paint at every frame.
+/// On a light frame [`plan_motion_within`] has said so already, by the area. On a heavy one
+/// it is what the strips hold that costs: none, when the whole board is in the picture and
+/// the camera draws back from it.
+pub fn strips_are_light(view: &PaintView, reach: Reach, blit: &MotionBlit) -> bool {
+    if reach == Reach::LIGHT {
+        return true;
+    }
+    let device = |side: f64| (side * view.dpr).round().max(1.0);
+    let exposed = blit.exposed(device(view.width), device(view.height));
+    if exposed.is_empty() {
+        return true;
+    }
+    let meeting = view
+        .elements
+        .iter()
+        .filter(|element| intersects_any(device_bounds(view, element), &exposed));
+    meeting.take(STRIPS_AT_MOST + 1).count() <= STRIPS_AT_MOST
+}
+
+/// [`plan_motion`] for a frame of this `reach`.
+pub fn plan_motion_within(
+    reach: Reach,
+    painted: Camera,
+    now: Camera,
+    dpr: f64,
+    device_width: f64,
+    device_height: f64,
+) -> Option<MotionBlit> {
     if painted.scale <= 0.0 || device_width <= 0.0 || device_height <= 0.0 {
         return None;
     }
     let scale = now.scale / painted.scale;
-    if !(1.0 / MOTION_MAX_DRIFT..=MOTION_MAX_DRIFT).contains(&scale) {
+    if !(reach.shrunk..=reach.stretched).contains(&scale) {
         return None;
     }
     // A screen point s under the old camera shows world point (s - c_old) / s_old, which
@@ -552,7 +630,7 @@ pub fn plan_motion(
         return None;
     }
     let coverage = (covered_w * covered_h) / (device_width * device_height);
-    (coverage >= MOTION_MIN_COVERAGE).then_some(MotionBlit { scale, dx, dy })
+    (coverage >= reach.covered).then_some(MotionBlit { scale, dx, dy })
 }
 
 /// How the kept picture follows a pan that has left it behind: moved by whole pixels over
