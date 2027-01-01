@@ -61,6 +61,21 @@ pub enum Change {
 /// draws it again.
 const JOURNAL_CAP: usize = 1024;
 
+thread_local! {
+    static WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many walks of a whole scene have been asked for on this thread: every
+/// [`Scene::iter_ordered`] and [`Scene::iter_places`]. A running total, as
+/// [`crate::render::bounds::boxes_worked_out`] is: read it either side.
+pub fn scene_walks() -> u64 {
+    WALKS.with(std::cell::Cell::get)
+}
+
+fn count_walk() {
+    WALKS.with(|walks| walks.set(walks.get() + 1));
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Scene {
     /// Every element, live and tombstoned, in z-order.
@@ -204,6 +219,7 @@ impl Scene {
     /// Double-ended so a hit test can walk from the top of the z-order down, and `Clone`
     /// so a two-pass scan can restart without materialising the list first.
     pub fn iter_ordered(&self) -> impl DoubleEndedIterator<Item = &DrawElement> + Clone {
+        count_walk();
         self.elements
             .iter()
             .map(Rc::as_ref)
@@ -233,6 +249,7 @@ impl Scene {
     /// [`Self::iter_ordered`], each with its place among every element the store holds:
     /// what [`Self::at`] takes, and good for as long as [`Self::revision`] stays.
     pub(crate) fn iter_places(&self) -> impl Iterator<Item = (usize, &DrawElement)> {
+        count_walk();
         let every = self.elements.iter().map(Rc::as_ref).enumerate();
         every.filter(|(_, element)| !element.is_deleted)
     }

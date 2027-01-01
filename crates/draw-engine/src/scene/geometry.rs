@@ -35,6 +35,22 @@ pub fn is_point_based(element: &DrawElement) -> bool {
     )
 }
 
+thread_local! {
+    static POINT_BOXES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATHS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times [`local_box`] has walked an element's points on this thread. A running
+/// total, as [`crate::render::bounds::boxes_worked_out`] is: read it either side.
+pub fn point_boxes_worked_out() -> u64 {
+    POINT_BOXES.with(std::cell::Cell::get)
+}
+
+/// How many paths [`drawn_path`] has built on this thread. A running total.
+pub fn paths_walked() -> u64 {
+    PATHS.with(std::cell::Cell::get)
+}
+
 /// The element's own coordinate box, relative to `element.x` / `element.y`.
 ///
 /// This is the region the geometry is generated into, and it is the single place that
@@ -45,6 +61,7 @@ pub fn local_box(element: &DrawElement) -> Rect {
     if is_point_based(element) {
         if let Some(points) = element.points.as_deref() {
             if !points.is_empty() {
+                POINT_BOXES.with(|boxes| boxes.set(boxes.get() + 1));
                 let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
                 let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
                 for p in points {
@@ -684,6 +701,7 @@ const CURVE_HIT_PIECES: usize = 16;
 /// `curve()` at roughness 0 (`generateLinearCollisionShape`,
 /// `element/src/shape.ts@1118751f:621-700`), which is [`catmull_rom_cubics`].
 pub(crate) fn drawn_path(element: &DrawElement) -> Vec<[f64; 2]> {
+    PATHS.with(|paths| paths.set(paths.get() + 1));
     let world: Vec<[f64; 2]> = element
         .points
         .as_deref()
