@@ -155,23 +155,25 @@ pub fn element_bounds(element: &DrawElement) -> WorldBounds {
 pub fn scene_bounds<'a>(
     elements: impl IntoIterator<Item = &'a DrawElement>,
 ) -> Option<WorldBounds> {
-    let mut bounds: Option<WorldBounds> = None;
-    for element in elements {
-        if element.is_deleted {
-            continue;
-        }
-        let next = element_bounds(element);
-        bounds = Some(match bounds {
-            None => next,
-            Some(cur) => WorldBounds {
-                min_x: cur.min_x.min(next.min_x),
-                min_y: cur.min_y.min(next.min_y),
-                max_x: cur.max_x.max(next.max_x),
-                max_y: cur.max_y.max(next.max_y),
-            },
-        });
+    elements.into_iter().fold(None, grown_by)
+}
+
+/// `bounds` with room made for `element`, which takes none when it is deleted: one step of
+/// [`scene_bounds`].
+pub(crate) fn grown_by(bounds: Option<WorldBounds>, element: &DrawElement) -> Option<WorldBounds> {
+    if element.is_deleted {
+        return bounds;
     }
-    bounds
+    let next = element_bounds(element);
+    Some(match bounds {
+        None => next,
+        Some(cur) => WorldBounds {
+            min_x: cur.min_x.min(next.min_x),
+            min_y: cur.min_y.min(next.min_y),
+            max_x: cur.max_x.max(next.max_x),
+            max_y: cur.max_y.max(next.max_y),
+        },
+    })
 }
 
 /// The union of every live element's *turned* bounds — Excalidraw's `getCommonBounds`

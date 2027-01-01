@@ -28,12 +28,13 @@
 //! engine is single-threaded (it runs in one WASM instance), so `Rc` is the right tool
 //! and `Arc` would only add atomics.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::camera::WorldBounds;
 use crate::scene::element::DrawElement;
-use crate::scene::geometry::scene_bounds;
+use crate::scene::geometry::grown_by;
 
 /// A revision number no other change, in any scene, has had.
 ///
@@ -143,6 +144,9 @@ pub struct Scene {
     /// scene, cannot be brought up to date from it. `None` until the journal is started:
     /// a scene that never was has no revision a picture could share with it.
     journal_from: Option<u64>,
+    /// [`Self::bounds`] as far as anybody has needed it: the revision it is of, how many of
+    /// `elements` are in it, and the box of those.
+    measured: Cell<(u64, usize, Option<WorldBounds>)>,
 }
 
 /// What changed since the host was last told.
@@ -736,8 +740,31 @@ impl Scene {
         self.reordered = false;
     }
 
+    /// The box of every live element, unturned. Measured once for each revision: a wheel
+    /// asks at every step of it, and moves nothing.
     pub fn bounds(&self) -> Option<WorldBounds> {
-        scene_bounds(self.iter_ordered())
+        self.bounds_until(|_| false)
+    }
+
+    /// [`Self::bounds`], or as much of it as is `enough`: for a question that more elements
+    /// cannot take the answer back from, since the box of more of them only grows.
+    ///
+    /// Takes up where the last one left off. Every change to `elements` moves the revision,
+    /// to one no other scene has had, and what was measured goes with it.
+    pub(crate) fn bounds_until(
+        &self,
+        enough: impl Fn(&WorldBounds) -> bool,
+    ) -> Option<WorldBounds> {
+        let (of, mut taken, mut bounds) = self.measured.get();
+        if of != self.revision {
+            (taken, bounds) = (0, None);
+        }
+        while taken < self.elements.len() && !bounds.as_ref().is_some_and(&enough) {
+            bounds = grown_by(bounds, &self.elements[taken]);
+            taken += 1;
+        }
+        self.measured.set((self.revision, taken, bounds));
+        bounds
     }
 
     /// Everything, tombstones included, in z-order, as owned elements.

@@ -1278,14 +1278,16 @@ impl DrawEngine {
     }
 
     pub fn content_in_view(&self) -> bool {
-        let Some(bounds) = self.scene.bounds() else {
-            return true;
-        };
         let view = crate::visible_world_rect(self.camera, self.width, self.height);
-        bounds.min_x <= view.max_x
-            && bounds.max_x >= view.min_x
-            && bounds.min_y <= view.max_y
-            && bounds.max_y >= view.min_y
+        let meets = |bounds: &WorldBounds| {
+            bounds.min_x <= view.max_x
+                && bounds.max_x >= view.min_x
+                && bounds.min_y <= view.max_y
+                && bounds.max_y >= view.min_y
+        };
+        // A box that meets the view goes on meeting it whatever is added to it.
+        let content = self.scene.bounds_until(meets);
+        content.is_none_or(|bounds| meets(&bounds))
     }
 }
 

@@ -1,5 +1,6 @@
 mod common;
 use common::*;
+use draw_engine::scene::geometry::point_boxes_worked_out;
 use draw_engine::*;
 
 #[test]
@@ -418,6 +419,146 @@ fn content_in_view_checks() {
     // Pan camera 50,000 px away:
     engine.pan_by(-50_000.0, -50_000.0);
     assert!(!engine.content_in_view());
+}
+
+/// `count` lines side by side, whose boxes are the boxes of their points.
+fn lines(count: u32) -> Vec<DrawElement> {
+    (0..count)
+        .map(|i| {
+            let x = 100.0 + f64::from(i) * 20.0;
+            connector(x, 100.0, x + 10.0, 200.0, DrawElementType::Line)
+        })
+        .collect()
+}
+
+/// How many boxes of points `ask` works out.
+fn measured(ask: impl FnOnce()) -> u64 {
+    let before = point_boxes_worked_out();
+    ask();
+    point_boxes_worked_out() - before
+}
+
+#[test]
+fn whether_the_content_is_in_view_measures_the_board_once_a_change_and_not_once_a_look() {
+    let drawn = lines(3);
+    let id = drawn[0].id.clone();
+    let mut engine = engine_with_scene(drawn);
+    engine.set_viewport(800.0, 600.0, 1.0);
+    engine.pan_by(-50_000.0, 0.0);
+    let look = |engine: &mut DrawEngine| {
+        for _ in 0..5 {
+            engine.pan_by(-10.0, 0.0);
+            assert!(!engine.content_in_view());
+        }
+    };
+    assert_eq!(measured(|| look(&mut engine)), 3, "panned five times");
+
+    engine.select(vec![id]);
+    engine.apply_style(stroke_patch("#aabbcc"));
+    assert_eq!(measured(|| look(&mut engine)), 3, "and after an edit");
+}
+
+#[test]
+fn content_that_is_in_view_is_known_to_be_from_the_first_of_it() {
+    let mut engine = engine_with_scene(lines(10));
+    engine.set_viewport(800.0, 600.0, 1.0);
+    let seen = measured(|| assert!(engine.content_in_view()));
+    assert_eq!(seen, 1);
+}
+
+/// Guard: the board between two far shapes is in view, and so is every view that touches
+/// the box of everything drawn, wherever it was asked before.
+#[test]
+fn the_content_is_what_is_drawn_taken_together_from_any_view() {
+    let far = [
+        box_at(-2_000.0, 0.0, 50.0, 50.0),
+        box_at(2_000.0, 0.0, 50.0, 50.0),
+    ];
+    let mut engine = engine_with_scene(far.to_vec());
+    engine.set_viewport(800.0, 600.0, 1.0);
+    for (x, y, want) in [
+        (0.0, 5_000.0, false),
+        (0.0, 0.0, true),
+        (-2_600.0, 0.0, true),
+        (-3_000.0, 0.0, false),
+        (2_040.0, 0.0, true),
+        (2_060.0, 0.0, false),
+        (0.0, -5_000.0, false),
+        (0.0, -590.0, true),
+    ] {
+        engine.set_camera(Camera {
+            x: -x,
+            y: -y,
+            scale: 1.0,
+        });
+        assert_eq!(engine.content_in_view(), want, "looking from {x}, {y}");
+    }
+    assert!(engine_with_scene(vec![]).content_in_view(), "empty");
+}
+
+/// Guard: nothing that changes the scene leaves the box it had before.
+#[test]
+fn the_bounds_of_a_scene_are_those_of_what_is_in_it_after_every_change() {
+    let mut scene = Scene::new(lines(4));
+    let ids: Vec<String> = scene.iter_ordered().map(|el| el.id.clone()).collect();
+    let kept = scene.snapshot();
+    let holds = |scene: &Scene, what: &str| {
+        // Twice: worked out, then kept.
+        for _ in 0..2 {
+            assert_eq!(scene.bounds(), scene_bounds(scene.iter_ordered()), "{what}");
+        }
+    };
+    holds(&scene, "as it came");
+    scene.update(&ids[0], |el| el.x -= 500.0);
+    holds(&scene, "moved");
+    scene.put(box_at(900.0, 900.0, 10.0, 10.0));
+    holds(&scene, "one more");
+    let mut other = scene.clone();
+    other.update(&ids[1], |el| el.y -= 700.0);
+    holds(&other, "a copy changed");
+    holds(&scene, "and not the one it was copied from");
+    scene.remove(&ids[0], 1.0);
+    holds(&scene, "one removed");
+    scene.bring_to_front(&ids[1]);
+    holds(&scene, "reordered");
+    scene.discard(&ids[3]);
+    holds(&scene, "one discarded");
+    let mut live = scene.ordered_cloned();
+    live.reverse();
+    live[0].x = -4_000.0;
+    scene.set_order(live);
+    holds(&scene, "put in another order, and one of them elsewhere");
+    for id in ids {
+        scene.discard(&id);
+    }
+    holds(&scene, "almost empty");
+    scene = Scene::from_snapshot(kept);
+    holds(&scene, "put back");
+}
+
+/// Guard: the same of an engine, for undo and for what a peer changes.
+#[test]
+fn content_undone_or_moved_by_a_peer_is_in_view_where_it_is_now() {
+    let mut engine = engine_with_scene(lines(1));
+    engine.set_viewport(800.0, 600.0, 1.0);
+    assert!(engine.content_in_view());
+    engine.select_all();
+    engine.delete_selection();
+    engine.paste_json(
+        Some(&engine_with_scene(lines(1)).export_json()),
+        Some((90_000.0, 90_000.0)),
+    );
+    assert!(!engine.content_in_view(), "only what was pasted far away");
+    engine.undo();
+    engine.undo();
+    assert!(engine.content_in_view(), "put back");
+
+    let mut theirs = engine.get_scene().remove(0);
+    theirs.x += 90_000.0;
+    theirs.version += 1;
+    let patch = serde_json::json!({ "type": "osidraw", "elements": [theirs] });
+    assert!(engine.apply_remote_patch(&patch.to_string()));
+    assert!(!engine.content_in_view(), "moved away by a peer");
 }
 
 // ------------------------------------------------------- the current stroke and fill
