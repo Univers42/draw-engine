@@ -250,6 +250,12 @@ impl Scene {
         self.index.get(id).map(|&i| self.elements[i].as_ref())
     }
 
+    /// Where `id` is in the z-order, tombstones counted: to put a few elements looked up in
+    /// the order of the scene without walking it.
+    pub(crate) fn place_of(&self, id: &str) -> Option<usize> {
+        self.index.get(id).copied()
+    }
+
     /// [`Self::iter_ordered`], each with its place among every element the store holds:
     /// what [`Self::at`] takes, and good for as long as [`Self::revision`] stays.
     pub(crate) fn iter_places(&self) -> impl Iterator<Item = (usize, &DrawElement)> {

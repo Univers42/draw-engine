@@ -5645,6 +5645,55 @@ fn a_show_has_no_selection_drawn_over_it() {
 }
 
 #[test]
+fn a_frame_looks_the_selection_up_and_does_not_walk_the_board_for_it() {
+    let walks = |engine: &DrawEngine| {
+        let before = draw_engine::scene::store::scene_walks();
+        engine.paint_view();
+        draw_engine::scene::store::scene_walks() - before
+    };
+    let mut engine = engine_with_scene(two_part_arm());
+    let bare = walks(&engine);
+    engine.select(vec!["fore".into()]);
+    assert_eq!(walks(&engine), bare);
+}
+
+/// Guard: what is found by looking up is told in the order of the scene, and each once.
+#[test]
+fn the_marks_of_a_selection_are_in_the_order_of_the_scene() {
+    let at = |x: f64| box_at(x, 100.0, 40.0, 40.0);
+    let held = || {
+        vec![
+            inside(box_at(500.0, 300.0, 100.0, 100.0), "first"),
+            inside(box_at(700.0, 300.0, 100.0, 100.0), "last"),
+            pinned(inside(at(100.0), "a"), 0.0, 0.0, "last"),
+            pinned(inside(at(200.0), "b"), 0.0, 0.0, "first"),
+            pinned(inside(at(300.0), "c"), 0.0, 0.0, "last"),
+        ]
+    };
+    let mut drawn = held();
+    let mut name = text_at(300.0, 100.0, 20.0, 20.0);
+    (name.id, name.container_id) = ("name".into(), Some("c".into()));
+    drawn[4].bound_text_id = Some("name".into());
+    let mut word = text_at(700.0, 300.0, 20.0, 20.0);
+    (word.id, word.container_id) = ("word".into(), Some("last".into()));
+    drawn[1].bound_text_id = Some("word".into());
+    drawn.extend([name, word]);
+    let mut engine = engine_with_scene(drawn);
+
+    engine.select(vec!["name".into(), "b".into(), "a".into()]);
+    let xs: Vec<f64> = marks(&engine).iter().map(|mark| mark.at.x).collect();
+    assert_eq!(xs, [100.0, 200.0, 300.0]);
+    let pinned_to = |engine: &DrawEngine| -> Vec<String> {
+        let view = engine.paint_view();
+        view.pinned_to.iter().map(|el| el.id.clone()).collect()
+    };
+    assert_eq!(pinned_to(&engine), ["last", "first"], "each once");
+
+    engine.select(vec!["c".into(), "b".into(), "word".into()]);
+    assert_eq!(pinned_to(&engine), ["first"], "its label selected is it");
+}
+
+#[test]
 fn what_a_selected_joint_is_pinned_to_is_handed_to_the_painter_to_outline() {
     let held = |engine: &DrawEngine| -> Vec<String> {
         engine

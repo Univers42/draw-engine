@@ -10,6 +10,7 @@
 //! nothing, and what it shows is asked for afresh at every paint
 //! ([`DrawEngine::motions_now`]). `docs/reference/rig.md`.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use serde::{Serialize, Serializer};
@@ -313,19 +314,25 @@ impl DrawEngine {
     /// is the same one every time: everything selected but the frames, a label being its
     /// shape ([`Self::entering_selection`]).
     fn rigged(&self) -> Vec<DrawElement> {
-        let ids: HashSet<&str> = self
-            .entering_selection()
-            .into_iter()
-            .map(|element| element.id.as_str())
-            .collect();
-        if ids.is_empty() {
-            return Vec::new();
-        }
-        self.scene
-            .iter_ordered()
-            .filter(|element| ids.contains(element.id.as_str()))
-            .cloned()
-            .collect()
+        self.rigging().into_iter().cloned().collect()
+    }
+
+    /// [`Self::rigged`], borrowed.
+    fn rigging(&self) -> Vec<&DrawElement> {
+        self.in_scene_order(self.entering_selection())
+    }
+
+    fn in_scene_order<'a>(&self, mut elements: Vec<&'a DrawElement>) -> Vec<&'a DrawElement> {
+        elements.sort_by_cached_key(|element| self.scene.place_of(&element.id));
+        elements
+    }
+
+    /// Those of `entering` with a joint, in the order of the scene: what a frame asks
+    /// [`Self::joint_marks`] and [`Self::pinned_to`] of. Hardly ever any, so only they are
+    /// put in order.
+    pub(super) fn jointed<'a>(&self, entering: &[&'a DrawElement]) -> Vec<&'a DrawElement> {
+        let jointed = entering.iter().copied();
+        self.in_scene_order(jointed.filter(|element| element.joint.is_some()).collect())
     }
 
     /// Writes `changed` as one step — and as none when nothing of it is a change.
@@ -1475,9 +1482,9 @@ impl DrawEngine {
             return HashMap::new();
         };
         let ids: HashSet<String> = self
-            .rigged()
+            .rigging()
             .into_iter()
-            .map(|element| element.id)
+            .map(|element| element.id.clone())
             .collect();
         let chosen = |element: &DrawElement| ids.contains(&element.id);
         let Some(draft) = draft else {
@@ -1545,7 +1552,7 @@ impl DrawEngine {
         }
         let posed = self.posed_now();
         let mut out = false;
-        for element in self.rigged() {
+        for element in self.rigging() {
             let moved = posed.get(&element.id);
             if moved.is_some_and(|moved| moved.hidden) {
                 continue;
@@ -1558,7 +1565,7 @@ impl DrawEngine {
             else {
                 return false;
             };
-            if intersects_viewport_shown(&element, moved, &element_bounds(frame)) {
+            if intersects_viewport_shown(element, moved, &element_bounds(frame)) {
                 return false;
             }
             out = true;
@@ -1741,27 +1748,31 @@ impl DrawEngine {
         self.write_rig(changed);
     }
 
-    /// The joints the canvas shows: one mark for each joint of what is selected, where
-    /// it is and where the thing it is pinned to holds it ([`JointMark`]). `motion` is
+    /// The joints the canvas shows: one mark for each joint of what is selected, `jointed`
+    /// ([`Self::jointed`]), where it is and where the thing it is pinned to holds it ([`JointMark`]). `motion` is
     /// what is moved at this moment ([`Self::motions_now`]): while an act is previewed
     /// the marks are **in the pose**, on the joint as it is shown. None while a scene is
     /// played — a show has no editor over it — and none in an export, whose view is
     /// stripped of them with the rest of the chrome (`frame.rs`).
     ///
     /// A whole group given one joint shows one mark, not one for each member.
-    pub(super) fn joint_marks(&self, motion: &HashMap<String, Moved>) -> Vec<JointMark> {
-        if self.playing {
-            return Vec::new();
-        }
+    pub(super) fn joint_marks(
+        &self,
+        motion: &HashMap<String, Moved>,
+        jointed: &[&DrawElement],
+    ) -> Vec<JointMark> {
         let shown = |element: &DrawElement, place: [f64; 2]| {
             let [x, y] = motion
                 .get(&element.id)
                 .map_or(place, |moved| apply(moved.matrix, place));
             Point { x, y }
         };
+        // Told by a set, as `entering_selection` is: a zero of either sign is the one place.
+        let place = |at: Point| [at.x + 0.0, at.y + 0.0].map(f64::to_bits);
+        let mut seen = HashSet::new();
         let mut marks: Vec<JointMark> = Vec::new();
-        for element in self.rigged() {
-            let Some(joint) = joint_in_world(&element) else {
+        for &element in jointed {
+            let Some(joint) = joint_in_world(element) else {
                 continue;
             };
             let to = element
@@ -1777,10 +1788,10 @@ impl DrawEngine {
                     )
                 });
             let mark = JointMark {
-                at: shown(&element, joint),
+                at: shown(element, joint),
                 to,
             };
-            if !marks.contains(&mark) {
+            if seen.insert((place(mark.at), mark.to.map(place))) {
                 marks.push(mark);
             }
         }
@@ -1791,14 +1802,21 @@ impl DrawEngine {
     /// selected element's joint names, that is not itself selected — the same thing the
     /// dashed line of its mark runs to ([`Self::joint_marks`]), shown whole, because on
     /// strokes that cross a line to a middle does not say which of them it is. None
-    /// while a scene is played, and none in an export.
-    pub(super) fn pinned_to(&self) -> Vec<&DrawElement> {
-        if self.playing {
-            return Vec::new();
-        }
-        let selected = self.rigged();
+    /// while a scene is played, and none in an export. `jointed` of `entering`, the
+    /// selection ([`Self::jointed`]).
+    pub(super) fn pinned_to(
+        &self,
+        jointed: &[&DrawElement],
+        entering: &[&DrawElement],
+    ) -> Vec<&DrawElement> {
+        let selected: OnceCell<HashSet<&str>> = OnceCell::new();
+        let selected = |id: &str| {
+            let ids = || entering.iter().map(|own| own.id.as_str()).collect();
+            selected.get_or_init(ids).contains(id)
+        };
+        let mut seen: HashSet<&str> = HashSet::new();
         let mut held: Vec<&DrawElement> = Vec::new();
-        for element in &selected {
+        for element in jointed {
             let to = element
                 .joint
                 .as_ref()
@@ -1806,12 +1824,8 @@ impl DrawEngine {
                 .and_then(|joint| joint.to.as_deref())
                 .and_then(|to| self.scene.get(to))
                 .filter(|to| !to.is_deleted && !is_frame(to) && !to.is_underlay())
-                .filter(|to| !selected.iter().any(|own| own.id == to.id));
-            if let Some(to) = to {
-                if !held.iter().any(|there| there.id == to.id) {
-                    held.push(to);
-                }
-            }
+                .filter(|to| !selected(&to.id) && seen.insert(&to.id));
+            held.extend(to);
         }
         held
     }

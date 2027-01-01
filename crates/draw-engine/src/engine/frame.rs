@@ -978,7 +978,15 @@ impl DrawEngine {
             _ => None,
         };
         let motion = self.motions_shown();
-        let joint_marks = self.joint_marks(&motion);
+        // A show has no editor over it: no joint of what is selected, and nothing it is
+        // pinned to.
+        let entering = if self.playing {
+            Vec::new()
+        } else {
+            self.entering_selection()
+        };
+        let jointed = self.jointed(&entering);
+        let joint_marks = self.joint_marks(&motion, &jointed);
         let hand = self.hand_shown(&motion);
         // A pose that moves what is selected: its frame goes where it is shown, and no
         // handle is drawn — none can be taken there (`rig.rs` › `selection_posed`).
@@ -1141,7 +1149,7 @@ impl DrawEngine {
             previews: sight.previews,
             eraser_ring: self.eraser_ring(),
             joint_marks,
-            pinned_to: self.pinned_to(),
+            pinned_to: self.pinned_to(&jointed, &entering),
             posed,
         })
     }
