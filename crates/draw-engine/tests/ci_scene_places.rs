@@ -157,3 +157,48 @@ fn a_paste_still_starts_off_the_path() {
     assert!(engine.insert_json(&json, Some((0.0, 0.0))));
     assert!(engine.get_scene().iter().all(|el| el.path_step.is_none()));
 }
+
+/// The Scenes list's move (`presentation.ts` › `moveStop`), through the call it makes.
+fn move_in_the_list(engine: &mut DrawEngine, from: usize, to: usize) {
+    let scene = engine.get_scene();
+    let mut ids: Vec<String> = scene_order(scene.iter())
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let moved = ids.remove(from);
+    ids.insert(to, moved);
+    engine.set_presentation_path(&ids);
+}
+
+#[test]
+fn a_place_given_by_id_is_the_move_the_scenes_list_makes_in_one_step() {
+    let frames = ["a", "b", "c", "d", "e"].map(|name| frame(name, None));
+    let mut by_hand = engine_with_scene(frames.to_vec());
+    let mut by_id = engine_with_scene(frames.to_vec());
+
+    // The fourth to the second place, then the first to the last.
+    move_in_the_list(&mut by_hand, 3, 1);
+    move_in_the_list(&mut by_hand, 0, 4);
+    let done = by_id
+        .edit_elements(
+            r#"{"edits":[{"id":"d","scene":{"place":2}},{"id":"a","scene":{"place":5}}]}"#,
+        )
+        .expect("nothing is in hand");
+    assert_eq!(done.edited, ["d", "a"]);
+    assert_eq!(order(&by_id), ["d", "b", "c", "e", "a"]);
+    let steps = |engine: &DrawEngine| ["a", "b", "c", "d", "e"].map(|name| step(engine, name));
+    assert_eq!(steps(&by_id), steps(&by_hand));
+
+    by_id.undo();
+    assert_eq!(order(&by_id), ["a", "b", "c", "d", "e"], "one undo");
+}
+
+#[test]
+fn a_scene_given_the_place_it_has_is_not_written() {
+    let frames = ["a", "b"].map(|name| frame(name, None));
+    let mut engine = engine_with_scene(frames.to_vec());
+    let before = engine.export_json();
+    engine.edit_elements(r#"{"edits":[{"id":"b","scene":{"place":2}}]}"#);
+    assert_eq!(engine.export_json(), before);
+    assert_eq!(step(&engine, "b"), None, "a board nobody ordered stays one");
+}

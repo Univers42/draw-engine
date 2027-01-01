@@ -9,7 +9,7 @@
 
 use crate::engine::DrawEngine;
 use crate::scene::element::bump_version;
-use crate::scene::playback::MAX_PATH_STEP;
+use crate::scene::playback::{scene_order, MAX_PATH_STEP};
 use crate::scene::{is_frame, DrawElement};
 
 impl DrawEngine {
@@ -35,6 +35,25 @@ impl DrawEngine {
             .collect();
         if !changed.is_empty() {
             self.apply_patches(changed);
+        }
+    }
+
+    /// Moves one scene to `place`, counted from 1, past either end being that end: what the
+    /// Scenes list does with a stop that is dragged (`presentation.ts` › `moveStop`), and
+    /// through its call. A scene that is there already is not written.
+    pub(super) fn move_scene_to(&mut self, id: &str, place: usize) {
+        let mut order: Vec<String> = scene_order(self.scene.iter_ordered())
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let Some(from) = order.iter().position(|other| other == id) else {
+            return;
+        };
+        let to = place.clamp(1, order.len()) - 1;
+        if to != from {
+            let moved = order.remove(from);
+            order.insert(to, moved);
+            self.set_presentation_path(&order);
         }
     }
 

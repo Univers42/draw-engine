@@ -89,6 +89,9 @@ struct EditScene {
     /// What the whole film is seen drawn with, on every frame, whichever this one is.
     #[serde(default)]
     pen: Option<Drawn>,
+    /// Where it plays, counted from 1 as the Scenes list shows it.
+    #[serde(default)]
+    place: Option<usize>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -172,8 +175,10 @@ impl DrawEngine {
     ///   the shape — an empty one removes it, as it does there;
     /// - an `enter` is [`Self::set_entrance_in_full`] and [`Self::set_stays`], on that one
     ///   element, and a `scene` is a frame's [`Self::set_scene_timing`] and the rest of the
-    ///   Scene rows, its `pen` the whole film's ([`Self::set_draws_with`]): an entrance asked
-    ///   of a frame, or a scene of anything else, is skipped;
+    ///   Scene rows, its `pen` the whole film's ([`Self::set_draws_with`]) and its `place`,
+    ///   from 1, the move the Scenes list makes, each from where the one before left the
+    ///   order ([`Self::move_scene_to`]): an entrance asked of a frame, or a scene of anything
+    ///   else, is skipped;
     /// - a `delete` is [`Self::delete_selection`], which lets the element's arrows go.
     ///
     /// The steps those would commit are held until the last edit and committed once
@@ -323,6 +328,9 @@ impl DrawEngine {
         }
         if let Some(scene) = &edit.scene {
             self.edit_scene(scene);
+            if let Some(place) = scene.place {
+                self.move_scene_to(&edit.id, place);
+            }
         }
         Did::Edited
     }
