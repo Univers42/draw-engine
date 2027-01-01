@@ -492,6 +492,9 @@ describe("a release the canvas never hears of", () => {
     fire("pointermove", left({ pointerId: 9, button: -1, buttons: 0 }));
     fire("pointercancel", left({ pointerId: 9, buttons: 0 }));
     runFrames();
+    assert.deepEqual(engine.gesture, ["beginPointer"], "where the other one is, is nothing of it");
+    fire("pointermove", left({ pointerId: 7, button: -1 }));
+    runFrames();
     assert.deepEqual(engine.gesture, ["beginPointer", "movePointer"], "still a drag");
   });
 
@@ -529,6 +532,18 @@ describe("a release the canvas never hears of", () => {
     fire("pointerdown", left({ pointerId: 7, pressure: 0.3, clientX: 400 }));
     fire("pointermove", left({ pointerId: 7, button: -1, pressure: 0.6, clientX: 440 }));
     fire("pointerup", left({ pointerId: 9, buttons: 0, pressure: 0, clientX: 700, clientY: 500 }));
+    assert.deepEqual(engine.pressed, ["0.3", "press", "0.6", "move", "up"]);
+  });
+
+  it("takes no move of another pointer's into the stroke, in the frame of its lift either", () => {
+    // A hand that is lifted nearly always moves as it goes.
+    const engine = stubEngine();
+    const { fire } = bound(engine);
+    const palm = { pointerId: 9, pointerType: "touch", clientX: 700, clientY: 500 };
+    fire("pointerdown", left({ pointerId: 7, pointerType: "pen", pressure: 0.3 }));
+    fire("pointermove", left({ pointerId: 7, button: -1, pressure: 0.6, clientX: 440 }));
+    fire("pointermove", left({ ...palm, button: -1, pressure: 1 }));
+    fire("pointerup", left({ ...palm, buttons: 0, pressure: 0 }));
     assert.deepEqual(engine.pressed, ["0.3", "press", "0.6", "move", "up"]);
   });
 

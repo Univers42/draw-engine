@@ -273,6 +273,8 @@ export function attachPointerInput(session: HostSession): () => void {
     // No button held, and a press of this pointer's still open: its release went
     // missing. Ended here, so this move is the hover it is and not the drag's next step.
     if (event.buttons === 0) settleMissedRelease(event);
+    // Where another pointer goes is nothing of the gesture's.
+    if (session.down && event.pointerId !== gesturePointer) return;
     if (
       middleFrom &&
       (Math.abs(event.clientX - middleFrom.x) > 1 || Math.abs(event.clientY - middleFrom.y) > 1)
