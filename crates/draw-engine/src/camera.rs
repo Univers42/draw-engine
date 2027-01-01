@@ -384,6 +384,18 @@ pub fn zoom_to_fit_bounds_at(
         ViewportFit::Contain if fills.is_finite() => fills,
         ViewportFit::Contain => ORACLE_MAX_ZOOM * natural,
     });
+    camera_centred_on(bounds, width, height, offsets, zoom)
+}
+
+/// The camera at `zoom` that has the middle of `bounds` in the middle of the room `offsets`
+/// leave: the oracle's `centerScrollOn` (`viewport.ts@1118751f:397-424`).
+pub fn camera_centred_on(
+    bounds: WorldBounds,
+    width: f64,
+    height: f64,
+    offsets: Offsets,
+    zoom: f64,
+) -> Camera {
     let center_x = (bounds.min_x + bounds.max_x) / 2.0;
     let center_y = (bounds.min_y + bounds.max_y) / 2.0;
     let scroll_x = (width - offsets.right) / 2.0 / zoom - center_x + offsets.left / 2.0 / zoom;

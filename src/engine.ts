@@ -307,6 +307,12 @@ export class DrawEngine {
     return this.inner.zoomToFitScene(frameId);
   }
 
+  /** The scene `frameId`, near enough to write on it: as {@link zoomToFitScene} has it, and
+   *  closer until it is `width` by `height` pixels, or as much as the room holds of that. */
+  zoomToWriteOn(frameId: string, width: number, height: number): boolean {
+    return this.inner.zoomToWriteOn(frameId, width, height);
+  }
+
   /** Shift+2: the selection — everything when nothing is — no closer than 100%. */
   zoomToFitSelectionInViewport(): void {
     this.inner.zoomToFitSelectionInViewport();

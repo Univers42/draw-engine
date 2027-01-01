@@ -1064,6 +1064,51 @@ impl DrawEngine {
         true
     }
 
+    /// The scene `frame`, near enough to be written on: as [`Self::zoom_to_fit_scene`] has it,
+    /// and closer when it would be less than `width` by `height` pixels there — or than the
+    /// room, where that is smaller. A scene longer one way than the room then goes past it,
+    /// and its words are in the part that is seen ([`super::SceneBox::sheet`]).
+    ///
+    /// Asked again on the way there it goes on, and does not begin again: a host asks at each
+    /// letter. Ours, 2027-01-01.
+    pub fn zoom_to_write_on(&mut self, frame: &str, width: f64, height: f64) -> bool {
+        let Some(frame) = self.live_frame(frame) else {
+            return false;
+        };
+        let bounds = crate::scene::element_bounds(frame);
+        let offsets = self.room_offsets();
+        let fit = crate::zoom_to_fit_bounds_at(
+            bounds,
+            self.width,
+            self.height,
+            offsets,
+            crate::ViewportFit::ScaleDown,
+            frame.unit().recip(),
+        );
+        let least = |wanted: f64, room: f64, side: f64| wanted.min(room.max(1.0)) / side;
+        let across = least(
+            width,
+            self.width - offsets.left - offsets.right,
+            bounds.max_x - bounds.min_x,
+        );
+        let down = least(
+            height,
+            self.height - offsets.top - offsets.bottom,
+            bounds.max_y - bounds.min_y,
+        );
+        let zoom = across.max(down);
+        let target = if zoom.is_finite() && zoom > fit.scale {
+            let zoom = crate::camera::normalize_zoom(zoom);
+            crate::camera::camera_centred_on(bounds, self.width, self.height, offsets, zoom)
+        } else {
+            fit
+        };
+        if target != self.camera_target() {
+            self.animate_camera_to(target, CAMERA_ZOOM_MS);
+        }
+        true
+    }
+
     /// The three fits' shared body: `getCommonBounds` of the selection when asked and
     /// there is one, else of every element — `[0, 0, 0, 0]` on an empty board, as the
     /// oracle's is, but for the fit that fills — through `zoomToFitBounds` into the room. Eased where the oracle

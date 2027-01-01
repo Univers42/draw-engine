@@ -371,3 +371,62 @@ fn a_press_on_the_edge_of_a_card_takes_the_scene_and_not_what_is_drawn_over_its_
     engine.set_tool(DrawTool::Select);
     assert_eq!(drag(&mut engine), ["drawing"]);
 }
+
+/// How large scene `id` is on the screen once the view has gone to it to write.
+fn written_on(engine: &mut DrawEngine, id: &str) -> SceneBox {
+    engine.set_reduced_motion(true);
+    assert!(engine.zoom_to_write_on(id, 320.0, 240.0));
+    box_of(engine, id)
+}
+
+#[test]
+fn a_scene_too_small_to_write_on_is_come_close_to_and_no_closer_than_it_takes() {
+    for (width, height) in [(60.0, 100.0), (80.0, 120.0), (200.0, 130.0), (40.0, 2000.0)] {
+        let mut engine = board(vec![scene_at("one", 5000.0, 700.0, width, height)]);
+        let place = written_on(&mut engine, "one");
+        assert!(place.clear, "{width} by {height}: {place:?}");
+        let (wide, high) = (place.sheet.width, place.sheet.height);
+        assert!(
+            wide >= 319.9 && high >= 239.9,
+            "{width} by {height}: {place:?}"
+        );
+        assert!(place.width < 320.1 || place.height < 240.1, "{place:?}");
+    }
+}
+
+#[test]
+fn a_scene_with_room_enough_is_shown_whole_as_any_other_visit_shows_it() {
+    for (width, height) in [(400.0, 300.0), (6000.0, 5000.0)] {
+        let mut engine = board(vec![scene_at("one", 5000.0, 700.0, width, height)]);
+        written_on(&mut engine, "one");
+        let written = engine.camera_target();
+        engine.zoom_to_fit_scene("one");
+        assert_eq!(engine.camera_target(), written);
+    }
+}
+
+#[test]
+fn in_a_window_with_less_room_than_that_it_takes_the_room_there_is() {
+    let mut engine = board(vec![scene_at("one", 0.0, 0.0, 60.0, 100.0)]);
+    engine.set_viewport(300.0, 200.0, 1.0);
+    let place = written_on(&mut engine, "one");
+    assert!(place.clear, "{place:?}");
+    assert!((251.9..300.1).contains(&place.width), "{place:?}");
+    assert!(!engine.zoom_to_write_on("nobody", 320.0, 240.0));
+}
+
+#[test]
+fn asked_again_on_the_way_it_goes_on_and_does_not_begin_again() {
+    let mut engine = board(vec![scene_at("one", 0.0, 0.0, 60.0, 100.0)]);
+    engine.set_now(0.0);
+    engine.zoom_to_write_on("one", 320.0, 240.0);
+    for step in 1..=200 {
+        engine.set_now(f64::from(step) * 10.0);
+        engine.zoom_to_write_on("one", 320.0, 240.0);
+        if box_of(&engine, "one").width > 319.9 {
+            assert!(step < 40, "there in the time of one move: {step}");
+            return;
+        }
+    }
+    panic!("it never gets there");
+}

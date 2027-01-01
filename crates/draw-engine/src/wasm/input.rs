@@ -828,6 +828,19 @@ impl WasmEngine {
         fitted
     }
 
+    /// Goes to a scene, near enough to write on it: `width` by `height` pixels of it at least.
+    /// See `DrawEngine::zoom_to_write_on`.
+    #[wasm_bindgen(js_name = zoomToWriteOn)]
+    pub fn zoom_to_write_on(&self, frame_id: &str, width: f64, height: f64) -> bool {
+        let there = self
+            .cell
+            .borrow_mut()
+            .engine
+            .zoom_to_write_on(frame_id, width, height);
+        self.flush();
+        there
+    }
+
     #[wasm_bindgen(js_name = zoomToFitSelection)]
     pub fn zoom_to_fit_selection(&self) {
         self.cell.borrow_mut().engine.zoom_to_fit_selection();
