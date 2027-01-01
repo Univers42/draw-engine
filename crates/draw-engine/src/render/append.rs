@@ -90,12 +90,7 @@ pub fn plan_on_top<'a>(
     } else {
         GAP / (view.camera.scale * view.dpr)
     };
-    plan_append(
-        base,
-        view.scene.changes_since(base.revision),
-        &view.elements,
-        gap,
-    )
+    plan_append(base, view.scene, &view.elements, gap)
 }
 
 /// `base` as it says the same of the scene as it is now, or `None` when it already does or
@@ -203,14 +198,14 @@ fn plan_below(
     live: &[&DrawElement],
 ) -> Option<PictureBase> {
     let (base, digest) = base?;
-    let changes = view.scene.changes_since(base.revision);
-    if !same_view(painted?, *digest, view) || !holds_all_but(base, changes, &view.elements, live) {
+    if !same_view(painted?, *digest, view) || !holds_all_but(base, view.scene, &view.elements, live)
+    {
         return None;
     }
     // One that is live and out of sight is not in `live`, and the picture has it all the same
     // where it was before — unless that was out of sight as well. Nothing else changed it: the
     // journal would have said so.
-    let out = on_top(base, changes?)?;
+    let out = on_top(base, view.scene.changes_since(base.revision)?)?;
     let sight = crate::camera::visible_world_rect(view.camera, view.width, view.height);
     let holds = |id: &String| {
         !out.contains(id.as_str())
@@ -258,22 +253,24 @@ fn on_top<'a>(base: &'a PictureBase, changes: &'a [(u64, Change)]) -> Option<Has
 /// The elements to paint over the picture to make it the scene as it is now, in order, or
 /// `None` when painting on top cannot get there.
 ///
-/// `changes` is the scene's journal since `base.revision`, or `None` when the journal
-/// does not reach back that far. `visible` is what the frame draws, in stacking order, and
-/// `gap` the least distance at which two things share no pixel: without end, they have to be
-/// the top of the stack.
+/// `visible` is what the frame draws of `scene`, in stacking order, and `gap` the least
+/// distance at which two things share no pixel: without end, they have to be the top of the
+/// stack.
 pub fn plan_append<'a>(
     base: &PictureBase,
-    changes: Option<&[(u64, Change)]>,
+    scene: &Scene,
     visible: &[&'a DrawElement],
     gap: f64,
 ) -> Option<Vec<&'a DrawElement>> {
-    let out = on_top(base, changes?)?;
+    let out = on_top(base, scene.changes_since(base.revision)?)?;
     let is_out = |element: &DrawElement| out.contains(element.id.as_str());
     let top: Vec<&DrawElement> = visible.iter().copied().filter(|el| is_out(el)).collect();
     // A group is cut at a frame or shown whole for what of it is in the frame
-    // (`engine/frame.rs`), so one more in it may change how the picture has the others.
-    let groups: HashSet<&String> = top.iter().filter_map(|el| el.group_ids.last()).collect();
+    // (`engine/frame.rs`), so one more in it may change how the picture has the others: seen or
+    // not, for the part of the frame it is over may be out of sight.
+    let groups: HashSet<&String> = (out.iter())
+        .filter_map(|id| scene.get(id)?.group_ids.last())
+        .collect();
     // ponytail: one box round all that is new so far, so a paste at two ends of a board is
     // painted again for what lies between; a box each would do, at their number times the
     // board's.
@@ -379,11 +376,11 @@ fn meets(element: &DrawElement, area: &WorldBounds) -> bool {
 /// ten milliseconds on 9,000 shapes, for a picture that was already on screen.
 fn holds_all_but(
     base: &PictureBase,
-    changes: Option<&[(u64, Change)]>,
+    scene: &Scene,
     visible: &[&DrawElement],
     live: &[&DrawElement],
 ) -> bool {
-    let Some(top) = plan_append(base, changes, visible, f64::INFINITY) else {
+    let Some(top) = plan_append(base, scene, visible, f64::INFINITY) else {
         return false;
     };
     // The same elements: a live one the picture holds would show twice — once where it
@@ -423,12 +420,7 @@ mod tests {
 
     fn plan(scene: &Scene, base: &PictureBase) -> Option<Vec<String>> {
         let visible = scene.ordered_refs();
-        ids(plan_append(
-            base,
-            scene.changes_since(base.revision),
-            &visible,
-            6.0,
-        ))
+        ids(plan_append(base, scene, &visible, 6.0))
     }
 
     fn painted(scene: &Scene) -> PictureBase {
@@ -563,12 +555,7 @@ mod tests {
     }
 
     fn holds(scene: &Scene, base: &PictureBase, ids: &[&str]) -> bool {
-        holds_all_but(
-            base,
-            scene.changes_since(base.revision),
-            &scene.ordered_refs(),
-            &live(scene, ids),
-        )
+        holds_all_but(base, scene, &scene.ordered_refs(), &live(scene, ids))
     }
 
     #[test]

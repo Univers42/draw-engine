@@ -625,3 +625,30 @@ fn a_picture_of_part_of_the_board_that_says_it_is_whole_is_painted_again() {
     let base = (PictureBase::whole(&view), chrome_digest(&view));
     assert!(plan_on_top(part, Some(&base), &view).is_none());
 }
+
+/// What somebody else has changed, as it reaches this board.
+fn patch(elements: &[DrawElement]) -> String {
+    serde_json::json!({ "type": "osidraw", "elements": elements }).to_string()
+}
+
+/// A group is cut at its frame or shown whole for all that is in it, seen or not: one more of it
+/// over the part of the frame that is out of sight cuts the one that is in sight.
+#[test]
+fn one_more_of_a_group_out_of_sight_cuts_the_one_in_sight() {
+    let [_, frame] = framed("f", -250.0, 100.0);
+    let mate = |id: &str, x: f64| {
+        let mut mate = named(id, x, 200.0);
+        mate.frame_id = Some("f".into());
+        mate.group_ids = vec!["g".into()];
+        mate
+    };
+    let mut engine = engine_with_scene(vec![mate("b", 400.0), frame]);
+    let mut kept = Kept::default();
+    kept.frame(&engine);
+    assert!(engine.paint_view().frame_clips.is_empty(), "b is whole");
+    assert!(engine.apply_remote_patch(&patch(&[mate("a", -200.0)])));
+    let view = engine.paint_view();
+    assert!(view.elements.iter().all(|el| el.id != "a"), "out of sight");
+    assert!(view.frame_clips.contains_key("b"), "and b is cut");
+    kept.frame(&engine);
+}
