@@ -736,15 +736,19 @@ impl Deep {
         width: f64,
         dash: Option<[f64; 2]>,
     ) {
-        use crate::render::deep::{dashed, flatten_measured, stroke_polygons};
+        use crate::render::deep::{dashed, flatten, flatten_measured, stroke_polygons};
         let width = width * self.scale;
         // A corner's point can stand ten half-widths off the line it closes, so a curve
         // is followed that far out from the view, and a pixel more for the antialiasing.
         let near = self.view.grown(width * 5.0 + 2.0);
-        let lines = flatten_measured(steps, self.matrix, near);
+        // Only a dash pattern is laid out along the path's length: a plain line asks for none.
         let drawn: Vec<Vec<crate::render::deep::Pt>> = match dash {
-            Some(pattern) => dashed(&lines, &pattern.map(|part| part * self.scale), near),
-            None => lines.into_iter().map(|line| line.points).collect(),
+            Some(pattern) => dashed(
+                &flatten_measured(steps, self.matrix, near),
+                &pattern.map(|part| part * self.scale),
+                near,
+            ),
+            None => flatten(steps, self.matrix, near),
         };
         self.fill(ctx, &stroke_polygons(&drawn, width, self.view.grown(1.0)));
     }
