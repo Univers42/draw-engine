@@ -24,8 +24,8 @@ use crate::render::ink::PaintedFor;
 use crate::render::opts::is_coloured_loop;
 use crate::render::scroll::{
     chrome_digest, is_heavy_at, kept_key, layer_key, live_span, motion_repaint_camera, plan_carry,
-    plan_layer, plan_motion_within, strips_are_light, Carry, KeptPart, LayerKey, LayerPlan,
-    MotionBlit, Reach, HEAVY_AHEAD, MOTION_AHEAD,
+    plan_layer, plan_motion_within, strips_are_light, strips_hold_at_most, Carry, KeptPart,
+    LayerKey, LayerPlan, MotionBlit, Reach, HEAVY_AHEAD, HEAVY_VIEW, MOTION_AHEAD,
 };
 use crate::scene::{Change, DrawElement, DrawElementType, Scene};
 use crate::PaintView;
@@ -260,7 +260,20 @@ pub fn plan_moving<'a>(
     let (width, height) = (device(view.width), device(view.height));
     let shown =
         |from: Camera| plan_motion_within(reach, from, view.camera, view.dpr, width, height);
-    if let Some(blit) = shown(from).filter(|blit| strips_are_light(view, reach, blit)) {
+    let kept = |reach: Reach| {
+        plan_motion_within(reach, from, view.camera, view.dpr, width, height)
+            .filter(|blit| strips_are_light(view, reach, blit))
+    };
+    // A pan blurs nothing, and a picture that lacks nothing of what the window shows is the
+    // board wherever it has gone: what it does not reach is paper. On a heavy board it is
+    // kept so. Slid half off the screen the frame is a light one, and carried, the picture
+    // was cut down to the window: the rest of the board was painted again to pan back to.
+    let panned = from.scale == view.camera.scale && view.scene.total_len() >= HEAVY_VIEW;
+    let whole = || {
+        plan_motion_within(Reach::HEAVY, from, view.camera, view.dpr, width, height)
+            .filter(|blit| panned && strips_hold_at_most(view, blit, 0))
+    };
+    if let Some(blit) = kept(reach).or_else(whole) {
         let kept = Kept::AsItIs;
         return Some(MovingPlan { kept, blit });
     }

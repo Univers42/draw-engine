@@ -896,6 +896,49 @@ fn a_heavy_board_keeps_its_picture_through_a_zoom() {
 }
 
 #[test]
+fn a_heavy_board_slid_off_the_screen_keeps_its_picture() {
+    // 40,000 boxes over 2000 by 2000, all of them in the picture. Panned until 1,200 are
+    // left in the window, the frame is a light one and the picture is still all of the
+    // board: it is not cut down to the window, and is there to pan back to.
+    let from = cam(250.0, 50.0, 0.25);
+    assert_eq!(moving(200, from, cam(-485.0, 50.0, 0.25)), Some("kept"));
+    // 100 boxes panned a third of the window are carried, as a light board always was.
+    let light = cam(450.0, 250.0, 1.0);
+    assert_eq!(moving(10, light, cam(150.0, 250.0, 1.0)), Some("carried"));
+}
+
+#[test]
+fn a_heavy_board_moves_at_the_size_it_rests_at() {
+    // On a screen of two device pixels a pixel a board in motion is painted at one: fewer
+    // pixels, at every frame of the move. A board of 2,000 shapes is not painted at every
+    // frame, it keeps its picture — and a picture of another size is not kept: it was the
+    // whole board painted when the move began, and again when it ended.
+    let dpr_moving = |across: usize| {
+        let boxes = (0..across * across).map(|i| {
+            let (column, row) = ((i % across) as f64, (i / across) as f64);
+            create_element_default(
+                DrawElementType::Rectangle,
+                Geometry {
+                    x: column * 10.0,
+                    y: row * 10.0,
+                    width: 8.0,
+                    height: 6.0,
+                },
+            )
+        });
+        let mut engine = common::engine_with_scene(boxes.collect());
+        engine.set_viewport(1000.0, 600.0, 2.0);
+        assert_eq!(engine.paint_view().dpr, 2.0, "setup: at rest");
+        engine.set_now(1000.0);
+        engine.pan_by(14.0, 9.0);
+        assert!(engine.in_motion(), "setup: the camera has just moved");
+        engine.paint_view().dpr
+    };
+    assert_eq!(dpr_moving(10), 1.0, "a light board");
+    assert_eq!(dpr_moving(45), 2.0, "a heavy one");
+}
+
+#[test]
 fn a_frame_is_heavy_by_what_is_on_the_screen() {
     // 2,500 boxes over 500 by 500, all of them in the window, and a quarter of them twice
     // nearer: painting those again is inside a frame, and sharp.

@@ -1014,7 +1014,12 @@ impl DrawEngine {
             }
             _ => None,
         };
-        let dpr = if self.in_motion() {
+        // Fewer pixels while it moves, for a board that is painted at every frame of the
+        // move. A heavy one is not: it keeps its picture (`Reach::HEAVY`), and a picture of
+        // another size is not kept — the whole board was painted when a move began and
+        // again when it ended, at every notch of a wheel on a screen of two pixels a pixel.
+        let light = self.scene.total_len() < crate::render::scroll::HEAVY_VIEW;
+        let dpr = if self.in_motion() && light {
             self.interactive_dpr()
         } else {
             self.quality_dpr()

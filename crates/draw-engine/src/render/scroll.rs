@@ -616,9 +616,12 @@ pub fn is_heavy_at(view: &PaintView, camera: Camera) -> bool {
 /// it is what the strips hold that costs: none, when the whole board is in the picture and
 /// the camera draws back from it.
 pub fn strips_are_light(view: &PaintView, reach: Reach, blit: &MotionBlit) -> bool {
-    if reach == Reach::LIGHT {
-        return true;
-    }
+    reach == Reach::LIGHT || strips_hold_at_most(view, blit, STRIPS_AT_MOST)
+}
+
+/// Whether what `blit` leaves bare of the screen holds no more than `most` elements: none,
+/// when it is paper.
+pub fn strips_hold_at_most(view: &PaintView, blit: &MotionBlit, most: usize) -> bool {
     let device = |side: f64| (side * view.dpr).round().max(1.0);
     let exposed = blit.exposed(device(view.width), device(view.height));
     if exposed.is_empty() {
@@ -628,7 +631,7 @@ pub fn strips_are_light(view: &PaintView, reach: Reach, blit: &MotionBlit) -> bo
         .elements
         .iter()
         .filter(|element| intersects_any(device_bounds(view, element), &exposed));
-    meeting.take(STRIPS_AT_MOST + 1).count() <= STRIPS_AT_MOST
+    meeting.take(most + 1).count() <= most
 }
 
 /// [`plan_motion`] for a frame of this `reach`.
