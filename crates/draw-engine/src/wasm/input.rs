@@ -714,7 +714,7 @@ impl WasmEngine {
 
     #[wasm_bindgen(js_name = zoomAt)]
     pub fn zoom_at(&self, sx: f64, sy: f64, factor: f64) {
-        self.with_now(|eng| eng.zoom_at(sx, sy, factor));
+        self.with_camera(|eng| eng.zoom_at(sx, sy, factor));
     }
 
     /// One wheel event's worth of zoom, anchored at the cursor.
@@ -812,7 +812,7 @@ impl WasmEngine {
 
     #[wasm_bindgen(js_name = panBy)]
     pub fn pan_by(&self, dx: f64, dy: f64) {
-        self.with_now(|eng| eng.pan_by(dx, dy));
+        self.with_camera(|eng| eng.pan_by(dx, dy));
     }
 
     pub fn fit(&self, padding: Option<f64>) {

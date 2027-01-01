@@ -304,6 +304,54 @@ test("the first frame of a camera move is one in motion, however long the board 
   }
 });
 
+/** What the page does to put the camera at `target` at once (`setCameraExact` of the host). */
+function putCamera(engine, target) {
+  const before = JSON.parse(engine.cameraJson());
+  engine.panBy(target.x - before.x, target.y - before.y);
+  const { x, y, scale } = JSON.parse(engine.cameraJson());
+  if (target.scale !== scale) engine.zoomAt(x, y, target.scale / scale);
+}
+
+test("a camera put somewhere is there, whatever ease it was on and however old the clock", () => {
+  const isAt = (engine, target, name) => {
+    const camera = JSON.parse(engine.cameraJson());
+    for (const part of ["x", "y", "scale"]) {
+      assert.ok(
+        Math.abs(camera[part] - target[part]) < 1e-6,
+        `${name}: ${part} is ${camera[part]}, not ${target[part]}`,
+      );
+    }
+  };
+  for (const late of [0, 1, 50, 400]) {
+    const { engine } = board(longBoard());
+    engine.movePointer(5, 595, false, false);
+    now += late;
+    // A board shown whole as it opens: the ease of the engine, and then its end at once.
+    engine.zoomToFit();
+    const whole = JSON.parse(engine.cameraTargetJson());
+    putCamera(engine, whole);
+    isAt(engine, whole, `whole, ${late} ms late`);
+    settle();
+    isAt(engine, whole, `whole, ${late} ms late, at rest`);
+  }
+  const { engine } = board(longBoard());
+  engine.movePointer(5, 595, false, false);
+  engine.zoomToFit();
+  for (let step = 0; step < 5; step += 1) turn();
+  now += 8;
+  const elsewhere = { x: -500, y: -100, scale: 1 };
+  putCamera(engine, elsewhere);
+  isAt(engine, elsewhere, "on the way");
+
+  // And zooming alone: about the point and by the factor of the camera that was read.
+  engine.zoomToFit();
+  for (let step = 0; step < 5; step += 1) turn();
+  const { x, y, scale } = JSON.parse(engine.cameraJson());
+  now += 8;
+  engine.zoomAt(x, y, 1 / scale);
+  isAt(engine, { x, y, scale: 1 }, "zoomed on the way");
+});
+
 test("a long pan paints the board whole no more than twice, and what comes in as it comes", () => {
   for (const dpr of [1, 2]) {
     for (const by of [-40, 40]) {
