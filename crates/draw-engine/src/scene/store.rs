@@ -151,6 +151,10 @@ pub struct Scene {
     /// than the whole board. This is what tells it the cached part is still good: it
     /// stays put while only live elements change, and moves the moment anything else
     /// does — a peer's edit arriving mid-drag, say.
+    ///
+    /// Moved by whatever changes a **place** as well, of something live or not: added,
+    /// taken out or put elsewhere in the stack. So what is kept by place is good for as
+    /// long as this stands, and of no other scene.
     static_revision: u64,
     /// Every change since `journal_from`, each with the revision it produced.
     ///
@@ -200,6 +204,7 @@ impl Scene {
     /// scene's own elements — and have them painted over the old board.
     pub(crate) fn start_journal(&mut self) {
         self.revision = next_revision();
+        self.static_revision = self.revision;
         self.journal.clear();
         self.journal_from = Some(self.revision);
     }
@@ -457,6 +462,8 @@ impl Scene {
             None => {
                 self.index.insert(element.id.clone(), self.elements.len());
                 self.elements.push(held(element));
+                // Said of something live too: a place more.
+                self.static_revision = next_revision();
             }
         }
     }
@@ -506,7 +513,8 @@ impl Scene {
     /// and undo gave back the one before (`engine/stamp.rs`).
     pub fn discard(&mut self, id: &str) {
         self.record(Change::Rearranged);
-        self.touch_static(id);
+        // Live or not: every place after it is another's.
+        self.static_revision = next_revision();
         if let Some(&i) = self.index.get(id) {
             match self.baseline.get(id) {
                 Some(None) => {
@@ -886,6 +894,37 @@ mod tests {
         assert!(scene.get("b").is_none());
         // The index must have been rebuilt, or "c" would now resolve to the wrong slot.
         assert_eq!(scene.get("c").unwrap().id, "c");
+    }
+
+    /// Whatever moves a place moves `static_revision`, for what is live as for the rest: a
+    /// peer's new shape is live from their preview of it, before it is here.
+    #[test]
+    fn what_changes_places_is_told_of_something_live_too() {
+        let mut scene = Scene::new([element("a"), element("b")]);
+        scene.set_live(["a", "new"].map(String::from).into());
+        let mut told = |change: fn(&mut Scene)| {
+            let before = scene.static_revision();
+            change(&mut scene);
+            scene.static_revision() != before
+        };
+        assert_eq!(
+            [
+                told(|scene| scene.put(element("a"))),
+                told(|scene| scene.put(element("new"))),
+                told(|scene| scene.put(element("new"))),
+                told(|scene| scene.discard("a")),
+                told(|scene| scene.discard("nobody")),
+            ],
+            [false, true, false, true, true],
+            "replaced, appended, replaced, discarded, and one that is not live"
+        );
+
+        let of = |scene: Scene| Scene::from_snapshot(scene.snapshot()).static_revision();
+        assert_ne!(
+            of(Scene::new([element("a")])),
+            of(Scene::new([element("b")])),
+            "two boards made of two snapshots"
+        );
     }
 
     #[test]
