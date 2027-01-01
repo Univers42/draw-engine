@@ -647,6 +647,20 @@ export class DrawEngine {
     this.inner.pressScene(frameId);
   }
 
+  /**
+   * Paints what is drawn in scene `frameId` into `canvas`, `longest` pixels on its longer side:
+   * not the scenes that lie over it. Answers which picture that is; given it again as `was`, it
+   * paints only if the scene has changed since. `undefined` with no such scene.
+   */
+  paintScenePicture(
+    frameId: string,
+    canvas: HTMLCanvasElement,
+    longest: number,
+    was: string,
+  ): string | undefined {
+    return this.inner.paintScenePicture(frameId, canvas, longest, was);
+  }
+
   insertImage(
     dataUrl: string,
     naturalWidth: number,

@@ -293,6 +293,21 @@ impl WasmEngine {
         self.cell.borrow_mut().engine.press_scene(frame_id);
     }
 
+    /// Paints a small picture of a scene into `canvas`, `longest` pixels on its longer side,
+    /// which it is given; but not when it would be the one that is on it, `was`. Which picture
+    /// that now is; `undefined` with no such scene. See `DrawEngine::scene_picture`.
+    #[wasm_bindgen(js_name = paintScenePicture)]
+    pub fn paint_scene_picture(
+        &self,
+        frame_id: &str,
+        canvas: &web_sys::HtmlCanvasElement,
+        longest: f64,
+        was: &str,
+    ) -> Option<String> {
+        let cell = self.cell.borrow();
+        super::thumbnail::scene_picture(&cell.engine, frame_id, canvas, longest, was)
+    }
+
     #[wasm_bindgen(js_name = getTool)]
     pub fn get_tool(&self) -> String {
         self.cell.borrow().engine.get_tool().as_str().to_string()

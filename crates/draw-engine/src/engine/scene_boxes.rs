@@ -7,6 +7,7 @@
 
 use crate::camera::{Point, WorldBounds};
 use crate::engine::DrawEngine;
+use crate::export::{thumbnail_options, ExportFrame, ExportScope, ExportScopeKind};
 use crate::render::bounds::intersects_viewport;
 use crate::scene::geometry::{
     element_outline_bounds, hit_test_element, segment_hits_clipped, segment_hits_element,
@@ -91,6 +92,14 @@ fn holds(outer: WorldBounds, inner: WorldBounds) -> bool {
         && outer.min_y <= inner.min_y
         && outer.max_x >= inner.max_x
         && outer.max_y >= inner.max_y
+}
+
+/// Whether the two have any of their room in common.
+fn overlaps(one: WorldBounds, other: WorldBounds) -> bool {
+    one.min_x < other.max_x
+        && one.max_x > other.min_x
+        && one.min_y < other.max_y
+        && one.max_y > other.min_y
 }
 
 impl DrawEngine {
@@ -271,6 +280,75 @@ impl DrawEngine {
     /// edge of its card ([`Self::turned_scene_at`]), which covers what is drawn over that edge.
     pub fn press_scene(&mut self, frame: &str) {
         self.pressed_scene = Some(frame.to_owned());
+    }
+
+    /// A picture of what is drawn in scene `frame`, `longest` pixels on its longer side: what is
+    /// its own, what is in a scene in it, and what lies over it and is in no scene. Not a scene
+    /// that only lies over it, nor what that holds. `None` for what is not a scene.
+    pub fn scene_picture(&self, frame: &str, longest: f64) -> Option<ExportScope<'_>> {
+        let frame = self.live_frame(frame)?;
+        let options = thumbnail_options(false);
+        // The scene and every one in it, however deep. Each is added once, so frames that say
+        // they are in each other end it.
+        let mut scenes = std::collections::HashSet::from([frame.id.as_str()]);
+        loop {
+            let known = scenes.len();
+            for inner in self.scene.iter_ordered().filter(|el| is_frame(el)) {
+                if inner
+                    .frame_id
+                    .as_deref()
+                    .is_some_and(|id| scenes.contains(id))
+                {
+                    scenes.insert(&inner.id);
+                }
+            }
+            if scenes.len() == known {
+                break;
+            }
+        }
+        let area = frame_clip_bounds(frame);
+        let elements = self
+            .scene
+            .iter_ordered()
+            .filter(|element| !element.is_deleted && !element.is_underlay() && !is_frame(element))
+            .filter(|element| match element.frame_id.as_deref() {
+                Some(owner) => scenes.contains(owner),
+                None => overlaps(element_outline_bounds(element), area),
+            })
+            .collect();
+        let mut target = ExportFrame::of_frame(frame, &options);
+        target.frame_labels = false;
+        target.frame_clip = true;
+        target.scale = longest / target.width.max(target.height);
+        target.scale.is_finite().then_some(ExportScope {
+            frame: target,
+            elements,
+            kind: ExportScopeKind::Selection,
+        })
+    }
+
+    /// What a picture of `scope` ([`Self::scene_picture`]) is painted from, in one number: the
+    /// same as long as the same is drawn there, whatever else on the board has changed. So a
+    /// host paints again only the scene that is another, and none for a word written on one.
+    pub fn scene_picture_stamp(&self, scope: &ExportScope) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut stamp = std::collections::hash_map::DefaultHasher::new();
+        // A font that arrives changes what is painted and nothing in the scene.
+        self.fonts_epoch().hash(&mut stamp);
+        format!("{:?}", self.theme()).hash(&mut stamp);
+        for side in [
+            scope.frame.width,
+            scope.frame.height,
+            scope.frame.scale,
+            scope.frame.camera().x,
+            scope.frame.camera().y,
+        ] {
+            side.to_bits().hash(&mut stamp);
+        }
+        for element in &scope.elements {
+            (&element.id, element.version, element.version_nonce).hash(&mut stamp);
+        }
+        stamp.finish()
     }
 
     /// Where the words of a box on the screen go, and whether they are all in the room the

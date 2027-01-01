@@ -372,6 +372,76 @@ fn a_press_on_the_edge_of_a_card_takes_the_scene_and_not_what_is_drawn_over_its_
     assert_eq!(drag(&mut engine), ["drawing"]);
 }
 
+/// What is in the small picture of a scene.
+fn pictured(engine: &DrawEngine, id: &str) -> Vec<String> {
+    let scope = engine.scene_picture(id, 320.0).expect("a scene");
+    scope.elements.iter().map(|each| each.id.clone()).collect()
+}
+
+#[test]
+fn the_small_picture_of_a_scene_has_no_other_scene_that_lies_over_it() {
+    let inside = |id: &str, x: f64, frame: Option<&str>| {
+        let mut drawing = box_at(x, 50.0, 40.0, 40.0);
+        drawing.id = id.to_owned();
+        drawing.frame_id = frame.map(str::to_owned);
+        drawing
+    };
+    let mut nested = scene_at("nested", 200.0, 20.0, 100.0, 100.0);
+    nested.frame_id = Some("one".to_owned());
+    let engine = board(vec![
+        scene_at("one", 0.0, 0.0, 400.0, 200.0),
+        inside("its own", 50.0, Some("one")),
+        nested,
+        inside("in the one in it", 220.0, Some("nested")),
+        inside("over it, in no scene", 120.0, None),
+        inside("far from it", 900.0, None),
+        scene_at("neighbour", 40.0, 40.0, 400.0, 200.0),
+        inside("the neighbour's", 90.0, Some("neighbour")),
+    ]);
+    assert_eq!(
+        pictured(&engine, "one"),
+        ["its own", "in the one in it", "over it, in no scene"]
+    );
+    let frame = engine.scene_picture("one", 320.0).expect("a scene").frame;
+    assert_eq!((frame.pixel_width(), frame.pixel_height()), (320, 160));
+    assert!(!frame.frame_labels, "nor a neighbour's name");
+    assert!(engine.scene_picture("its own", 320.0).is_none());
+}
+
+#[test]
+fn the_small_picture_is_another_when_the_scene_is_and_not_for_the_rest_of_the_board() {
+    let inside = |id: &str, x: f64, frame: &str| {
+        let mut drawing = box_at(x, 50.0, 40.0, 40.0);
+        drawing.id = id.to_owned();
+        drawing.frame_id = Some(frame.to_owned());
+        drawing
+    };
+    let mut engine = board(vec![
+        scene_at("one", 0.0, 0.0, 400.0, 200.0),
+        inside("a", 50.0, "one"),
+        scene_at("two", 500.0, 0.0, 400.0, 200.0),
+        inside("b", 550.0, "two"),
+    ]);
+    let stamp = |engine: &DrawEngine| {
+        let scope = engine.scene_picture("one", 320.0).expect("a scene");
+        engine.scene_picture_stamp(&scope)
+    };
+    let first = stamp(&engine);
+    engine.set_scene_note("one", "Why is the sea blue?", 5);
+    engine.pan_by(30.0, 10.0);
+    engine.select(vec!["b".to_owned()]);
+    engine.delete_selection();
+    assert_eq!(stamp(&engine), first);
+    engine.select(vec!["a".to_owned()]);
+    engine.nudge_selection(5.0, 0.0);
+    let moved = stamp(&engine);
+    assert_ne!(moved, first);
+    let mut theme = engine.theme().clone();
+    theme.background = "#123456".to_owned();
+    engine.set_theme(theme);
+    assert_ne!(stamp(&engine), moved, "another paper");
+}
+
 /// How large scene `id` is on the screen once the view has gone to it to write.
 fn written_on(engine: &mut DrawEngine, id: &str) -> SceneBox {
     engine.set_reduced_motion(true);
