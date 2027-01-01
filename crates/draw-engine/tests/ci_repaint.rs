@@ -197,6 +197,25 @@ fn alt_over_a_shape_asks_for_a_frame_to_take_the_midpoint_off() {
     assert!(asked, "the dot would stay with Alt held");
 }
 
+/// The arrow tool's halo goes with the tool, and a key changes it with the pointer still.
+#[test]
+fn leaving_the_arrow_tool_asks_for_a_frame_to_take_the_halo_off() {
+    let asked = [DrawTool::Select, DrawTool::Text].map(|tool| {
+        // Over the shape, and over nothing.
+        [(225.0, 142.0), (500.0, 400.0)].map(|(x, y)| {
+            let (mut engine, _) = board();
+            engine.set_tool(DrawTool::Arrow);
+            engine.hover_pointer(x, y);
+            let lit = engine.paint_view().binding_highlight.is_some();
+            assert_eq!(lit, x < 300.0, "setup");
+            let asked = asked_for_a_frame(&mut engine, |e| e.set_tool(tool));
+            assert!(engine.paint_view().binding_highlight.is_none());
+            asked
+        })
+    });
+    assert_eq!(asked, [[true, false]; 2], "lit, and with nothing lit");
+}
+
 #[test]
 fn a_right_button_that_takes_over_a_marquee_asks_for_a_frame_to_clear_it() {
     let (mut engine, _) = board();

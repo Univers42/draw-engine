@@ -134,7 +134,11 @@ impl DrawEngine {
     /// end — when a gesture ends, is cancelled or taken over by a peer, when the tool
     /// changes, and when undo replaces the scene under a drag.
     pub(crate) fn clear_binding_suggestion(&mut self) {
-        self.binding_highlight = None;
+        // Asked for here, since not every caller changes the picture otherwise: a key that
+        // changes the tool does nothing else to it.
+        if self.binding_highlight.take().is_some() {
+            self.request_draw();
+        }
         self.binding_point = None;
         self.binding_snaps = None;
         self.binding_elbow = false;
