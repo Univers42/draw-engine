@@ -522,3 +522,67 @@ test("a theme that changes nothing but the colour of the names reaches them", ()
     assert.deepEqual(seen(colour, other), [true, false], `in ${colour}`);
   }
 });
+
+/** 5,000 boxes side by side, all of them in the window: more than a frame paints. */
+function heavyBoard() {
+  return Array.from({ length: 5000 }, (_, i) => {
+    const row = { y: 20 + Math.floor(i / 100) * 11, width: 5, height: 6 };
+    return element(`h${i}`, 20 + (i % 100) * 7.5, i % 2 ? RED : BLUE, row);
+  });
+}
+
+/** Turns until a frame has painted elements: none has while the kept picture is moved. */
+function untilPainted({ engine, work }) {
+  engine.paintStatsJson();
+  for (let turns = 0; turns < 30 && work().mostElementsPainted === 0; turns += 1) turn();
+  return work().mostElementsPainted;
+}
+
+test("a heavy board come to rest is painted a part a frame, and is the board painted whole", () => {
+  const moves = { zoomAt: [400, 300, 1.05], panBy: [-3, 0] };
+  for (const [move, by] of Object.entries(moves)) {
+    const heavy = board(heavyBoard());
+    heavy.engine[move](...by);
+    turn();
+    assert.equal(untilPainted(heavy), 2000, `${move}: what the first frame at rest paints`);
+    settle();
+    const { mostElementsPainted, wholeRepaints } = heavy.work();
+    assert.equal(mostElementsPainted, 2000, `${move}: what a frame paints at most`);
+    assert.equal(wholeRepaints, 1, `${move}: the picture is whole once`);
+    assert.deepEqual(heavy.seen(RED, BLUE), [true, true], move);
+    isPaintedWhole(heavy, move);
+  }
+});
+
+test("a picture left in parts by what happens next is not what the board is left with", () => {
+  const theirs = element("h20", 700, BLUE, { y: 300, version: 90 });
+  const meanwhile = {
+    "a pan": (engine) => engine.panBy(-40, 0),
+    "a zoom": (engine) => engine.zoomAt(400, 300, 0.9),
+    "a stroke": (engine) => {
+      engine.setTool("freedraw");
+      engine.beginPointer(300, 90, false, false);
+      turn();
+      engine.movePointer(340, 110, false, false);
+      turn();
+      engine.endPointer();
+    },
+    "a patch": (engine) => {
+      const patch = { type: "osidraw", version: 1, elements: [theirs] };
+      assert.ok(engine.applyRemotePatch(JSON.stringify(patch)));
+    },
+    "a theme": (engine) => {
+      const theme = { background: "#121212", grid: "#eeeeee", accent: "#6965db" };
+      engine.setTheme(JSON.stringify(theme));
+    },
+  };
+  for (const [what, happens] of Object.entries(meanwhile)) {
+    const heavy = board(heavyBoard());
+    heavy.engine.zoomAt(400, 300, 1.05);
+    turn();
+    assert.equal(untilPainted(heavy), 2000, `${what}: a part of the picture is painted`);
+    happens(heavy.engine);
+    assert.deepEqual(heavy.seen(RED, BLUE), [true, true], what);
+    isPaintedWhole(heavy, what);
+  }
+});

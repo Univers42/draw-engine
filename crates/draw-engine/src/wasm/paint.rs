@@ -36,6 +36,9 @@ pub struct CanvasPainter<'a> {
     pub ctx: &'a CanvasRenderingContext2d,
     /// Whether the last picture had everything that is kept painted again.
     pub whole: bool,
+    /// Whether the exact picture is still being painted, a part a frame, and the next frame
+    /// is owed for it (`render/append.rs` › `Slices`).
+    pub unfinished: bool,
 }
 
 thread_local! {
@@ -1338,6 +1341,11 @@ struct Layers {
     /// something that cannot be: what is below a live element with more above it, or a
     /// picture carried along with a pan, which is not the board to the pixel.
     base: Option<(crate::render::append::PictureBase, u64)>,
+    /// The exact picture of the board at rest, as far as it is painted into `above`, while
+    /// `front` is shown where the camera is. Taken out at the start of every frame, and put
+    /// back only by the frame that paints the next part of the same picture: anything else
+    /// a frame does is free to use the second canvas.
+    slices: Option<crate::render::append::Slices>,
 }
 
 thread_local! {
@@ -1428,7 +1436,8 @@ pub fn path_cache_stats() -> (u64, u64) {
 
 /// How many offscreen canvases the painter is holding, each the size of the board: none
 /// before the first frame, one at rest, two while a gesture or a show has something
-/// over what is live or a pan has carried the picture.
+/// over what is live, a pan has carried the picture, or the exact picture of a heavy board
+/// is being painted a part a frame.
 ///
 /// The second is let go when nothing is live any more and the camera is still, and nothing else would say
 /// whether it was: a canvas kept for no reason paints the same picture as one let go.
@@ -1661,6 +1670,86 @@ fn carry_picture(
     // way across a board of them has none.
     evict_images(&view.elements);
     Some(())
+}
+
+/// Shows the kept picture where `blit` has it, on the paper, with what it does not reach
+/// painted for real and the frames' names over it: the frame of a camera that moves, and of
+/// one at rest whose exact picture is not whole yet.
+fn show_kept(
+    ctx: &CanvasRenderingContext2d,
+    layers: &mut Layers,
+    view: &PaintView,
+    blit: &crate::render::scroll::MotionBlit,
+) {
+    STATE.with(|s| s.borrow_mut().reset());
+    FONT.with(|f| *f.borrow_mut() = None);
+    ctx.set_global_alpha(1.0);
+    let _ = ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+    let (w, h) = (f64::from(layers.device.0), f64::from(layers.device.1));
+    // The paper first: a scaled picture's edge is a fraction of a pixel, and what shows
+    // through it must be the paper.
+    set_fill(ctx, &view.theme.background);
+    ctx.fill_rect(0.0, 0.0, w, h);
+    let _ = ctx.set_transform(blit.scale, 0.0, 0.0, blit.scale, blit.dx, blit.dy);
+    let _ = ctx.draw_image_with_html_canvas_element(&layers.front, 0.0, 0.0);
+    // Then what the picture does not reach, painted for real.
+    let exposed = blit.exposed(w, h);
+    if !exposed.is_empty() {
+        paint_board(ctx, view, Some(&exposed), Sheet::Painted);
+    }
+    paint_frame_names(ctx, view);
+    layers.over = None;
+}
+
+/// Paints the next part of the exact picture of `view` into the second canvas: the paper and
+/// the grid first, then the elements from where `slices` left them, for [`SLICE_MS`] or
+/// [`SLICE_AT_MOST`] of them. The same operations in the same order as the board painted at
+/// once, so the same picture. Begun again when `slices` is of another frame; `None` when the
+/// browser refused the canvas.
+///
+/// [`SLICE_MS`]: crate::render::append::SLICE_MS
+/// [`SLICE_AT_MOST`]: crate::render::append::SLICE_AT_MOST
+fn paint_slice(
+    layers: &mut Layers,
+    view: &PaintView,
+    key: crate::render::scroll::LayerKey,
+    slices: Option<crate::render::append::Slices>,
+) -> Option<crate::render::append::Slices> {
+    use crate::render::append::{Slices, SLICE_AT_MOST, SLICE_MS};
+    if layers.above.is_none() {
+        layers.above = make_layer(layers.device.0, layers.device.1);
+    }
+    let (_, ctx) = layers.above.as_ref()?;
+    let (camera, of) = (view.camera, view.elements.len());
+    let begun = Slices {
+        key,
+        camera,
+        of,
+        done: 0,
+        over: None,
+    };
+    let mut slices = slices
+        .filter(|slices| (slices.key, slices.camera, slices.of) == (key, camera, of))
+        .unwrap_or(begun);
+    if slices.done == 0 {
+        paint_layer(ctx, view, &[], true);
+    }
+    STATE.with(|s| s.borrow_mut().reset());
+    FONT.with(|f| *f.borrow_mut() = None);
+    ctx.save();
+    ctx.set_global_alpha(1.0);
+    let started = super::now_ms();
+    let most = (slices.done + SLICE_AT_MOST).min(of);
+    while slices.done < most {
+        let next = (slices.done + 64).min(most);
+        paint_elements(ctx, view, &view.elements[slices.done..next]);
+        slices.done = next;
+        if super::now_ms() - started >= SLICE_MS {
+            break;
+        }
+    }
+    ctx.restore();
+    Some(slices)
 }
 
 /// Draws a cached layer from scratch: the paper and the grid when it is the bottom one,
@@ -2017,7 +2106,7 @@ fn paint_board(
 
 impl Painter for CanvasPainter<'_> {
     fn paint(&mut self, view: &PaintView) {
-        use crate::render::append::{plan_moving, plan_still, Kept};
+        use crate::render::append::{plan_moving, plan_slices, plan_still, Kept};
         use crate::render::scroll::{is_on_the_screen, over_the_picture, LayerPlan};
 
         follow_ink(&view.theme, true);
@@ -2029,6 +2118,7 @@ impl Painter for CanvasPainter<'_> {
             (view.height * dpr).round().max(1.0) as u32,
         );
         let key = layer_key(view);
+        let unfinished = std::cell::Cell::new(false);
 
         let drew_everything = LAYERS.with(|cell| {
             let mut slot = cell.borrow_mut();
@@ -2047,6 +2137,7 @@ impl Painter for CanvasPainter<'_> {
                     above: None,
                     above_painted: None,
                     base: None,
+                    slices: None,
                 });
             }
             let layers = slot.as_mut().expect("just built");
@@ -2060,7 +2151,10 @@ impl Painter for CanvasPainter<'_> {
             // A second canvas the size of the board is not held for a board at rest. While
             // the camera moves it is, with nothing kept in it, for the picture to be carried
             // through.
-            if !view.in_motion && (!live || layers.above_painted.is_none()) {
+            // Nor while the exact picture is being painted into it, a part a frame.
+            let slices = layers.slices.take();
+            let spare_is_free = !live || layers.above_painted.is_none();
+            if !view.in_motion && slices.is_none() && spare_is_free {
                 layers.above = None;
             }
             if live {
@@ -2090,25 +2184,7 @@ impl Painter for CanvasPainter<'_> {
                         paint_board(&layers.front_ctx, &ahead, None, Sheet::Painted);
                     }
                 }
-                let blit = moving.blit;
-                STATE.with(|s| s.borrow_mut().reset());
-                FONT.with(|f| *f.borrow_mut() = None);
-                ctx.set_global_alpha(1.0);
-                let _ = ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
-                let (w, h) = (f64::from(device.0), f64::from(device.1));
-                // The paper first: a scaled picture's edge is a fraction of a pixel, and
-                // what shows through it must be the paper.
-                set_fill(ctx, &view.theme.background);
-                ctx.fill_rect(0.0, 0.0, w, h);
-                let _ = ctx.set_transform(blit.scale, 0.0, 0.0, blit.scale, blit.dx, blit.dy);
-                let _ = ctx.draw_image_with_html_canvas_element(&layers.front, 0.0, 0.0);
-                // Then what the picture does not reach, painted for real.
-                let exposed = blit.exposed(w, h);
-                if !exposed.is_empty() {
-                    paint_board(ctx, view, Some(&exposed), Sheet::Painted);
-                }
-                paint_frame_names(ctx, view);
-                layers.over = None;
+                show_kept(ctx, layers, view, &moving.blit);
                 return Some(repainted);
             }
 
@@ -2137,8 +2213,38 @@ impl Painter for CanvasPainter<'_> {
                 // along the clip edge that travelled and accumulated: `e2e/layer.spec.ts`
                 // compares a panned frame against a freshly drawn one, exactly.
                 LayerPlan::Redraw | LayerPlan::Scroll { .. } => {
+                    // A board too heavy to paint inside a frame is painted a part a frame
+                    // into the second canvas, with the picture it had shown where the camera
+                    // is: whole in one frame, it stood still each time the camera came to rest.
+                    let sliced = plan_slices(layers.painted, view)
+                        .and_then(|blit| Some((blit, paint_slice(layers, view, key, slices)?)));
+                    match sliced {
+                        Some((blit, mut slices)) if slices.done < slices.of => {
+                            // Shown once, and again when what is over it changes: the
+                            // picture under it is the same for as long as this one is made.
+                            if slices.over.is_none() || slices.over != over {
+                                show_kept(ctx, layers, view, &blit);
+                            }
+                            slices.over = over;
+                            layers.slices = Some(slices);
+                            layers.over = None;
+                            unfinished.set(true);
+                            return Some(false);
+                        }
+                        Some(_) => {
+                            if let Some((canvas, canvas_ctx)) = layers.above.take() {
+                                layers.front = canvas;
+                                layers.front_ctx = canvas_ctx;
+                            }
+                        }
+                        None => {
+                            paint_board(&layers.front_ctx, view, None, Sheet::Painted);
+                            if !view.in_motion {
+                                layers.above = None;
+                            }
+                        }
+                    }
                     count_plan(1, 0, 0);
-                    paint_board(&layers.front_ctx, view, None, Sheet::Painted);
                     layers.base = Some((crate::render::append::PictureBase::whole(view), digest));
                     true
                 }
@@ -2171,6 +2277,7 @@ impl Painter for CanvasPainter<'_> {
         // Only after a full redraw. On a reuse nothing was asked of the caches, and on a
         // scroll only the strip was — so "what this frame used" is not the set to keep.
         self.whole = drew_everything;
+        self.unfinished = unfinished.get();
         if drew_everything {
             evict_paths(view);
             evict_images(&view.elements);

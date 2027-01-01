@@ -507,15 +507,20 @@ fn paint_frame(cell: &Rc<RefCell<EngineCell>>) {
     let mut painter = CanvasPainter {
         ctx: &surface.ctx,
         whole: false,
+        unfinished: false,
     };
     paint::with_paths_of(&cell.paths, || painter.paint(&view));
-    let whole = painter.whole;
+    let (whole, unfinished) = (painter.whole, painter.unfinished);
     let painted = now_ms();
     let painted_elements = paint::elements_painted() - painted_before;
     let paths_after = paint::path_cache_stats();
     drop(view);
 
     cell.engine.take_dirty();
+    // The exact picture is not whole yet: the next frame paints more of it.
+    if unfinished {
+        cell.engine.request_draw();
+    }
 
     // Recorded so a slow frame can be attributed rather than guessed at. Measuring a
     // frame from outside only gives the rAF interval — the display cadence plus

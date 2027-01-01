@@ -798,3 +798,153 @@ fn only_the_picture_of_this_very_board_is_carried_and_only_when_little_comes_in(
         "an onion skin"
     );
 }
+
+/// What becomes of the picture kept of `across` by `across` boxes, painted for `from`, in a
+/// frame in motion at `to`: kept as it is, carried, painted again further out, or `None` when
+/// the board is painted whole where the camera is. The window is 1000 by 600.
+fn moving(across: usize, from: Camera, to: Camera) -> Option<&'static str> {
+    use draw_engine::render::append::{plan_moving, Kept};
+    let boxes = (0..across * across).map(|i| {
+        let (column, row) = ((i % across) as f64, (i / across) as f64);
+        create_element_default(
+            DrawElementType::Rectangle,
+            Geometry {
+                x: column * 10.0,
+                y: row * 10.0,
+                width: 8.0,
+                height: 6.0,
+            },
+        )
+    });
+    let mut engine = common::engine_with_scene(boxes.collect());
+    engine.set_viewport(1000.0, 600.0, 1.0);
+    let all = engine.get_scene();
+    let mut view = engine.paint_view();
+    view.elements = all.iter().collect();
+    view.in_motion = true;
+    view.camera = from;
+    let mut painted = Some((layer_key(&view), from));
+    view.camera = to;
+    let plan = plan_moving(&mut painted, &mut None, &view)?;
+    Some(match plan.kept {
+        Kept::AsItIs => "kept",
+        Kept::Carried(_) => "carried",
+        Kept::Ahead(_) => "ahead",
+    })
+}
+
+/// The camera that shows, `by` times larger about the middle of the window, what `from` does.
+fn nearer(from: Camera, by: f64) -> Camera {
+    cam(
+        500.0 - (500.0 - from.x) * by,
+        300.0 - (300.0 - from.y) * by,
+        from.scale * by,
+    )
+}
+
+#[test]
+fn a_light_board_is_painted_again_once_its_picture_is_a_quarter_off() {
+    // 100 boxes, all in the window: painting them is nothing, and the picture stays sharp.
+    let from = cam(450.0, 250.0, 1.0);
+    assert_eq!(moving(10, from, nearer(from, 1.2)), Some("kept"));
+    assert_eq!(moving(10, from, nearer(from, 2.0)), None);
+    assert_eq!(moving(10, from, nearer(from, 0.5)), Some("ahead"));
+}
+
+#[test]
+fn a_heavy_board_keeps_its_picture_through_a_zoom() {
+    // 2,500 boxes over 500 by 500, all of them in the window: one repaint is past a frame.
+    let from = cam(250.0, 50.0, 1.0);
+    // Nearer: stretched, and soft until the hand rests, up to three times.
+    assert_eq!(moving(50, from, nearer(from, 2.0)), Some("kept"));
+    assert_eq!(moving(50, from, nearer(from, 2.9)), Some("kept"));
+    assert_eq!(moving(50, from, nearer(from, 3.1)), None);
+    // Further: the whole board is in the picture, and what it leaves bare is paper.
+    assert_eq!(moving(50, from, nearer(from, 0.5)), Some("kept"));
+    assert_eq!(moving(50, from, nearer(from, 0.2)), Some("kept"));
+    assert_eq!(moving(50, from, nearer(from, 0.1)), Some("ahead"));
+}
+
+#[test]
+fn a_heavy_board_is_painted_further_out_when_what_comes_into_sight_is_much() {
+    // 10,000 boxes over 1000 by 1000, six in ten of them in the window. Drawing back from
+    // them brings rows of boxes into the strips: more than are painted at every frame.
+    let from = cam(0.0, 0.0, 1.0);
+    assert_eq!(moving(100, from, nearer(from, 0.7)), Some("ahead"));
+    // A little of a row is painted there, as before.
+    assert_eq!(moving(100, from, nearer(from, 0.99)), Some("kept"));
+    // And a pan that brings eight columns in, 480 boxes, carries the picture at once, rather
+    // than paint a strip that grows at every frame; two columns are painted there.
+    let aside = cam(-200.0, 0.0, 1.0);
+    assert_eq!(moving(100, aside, cam(-120.0, 0.0, 1.0)), Some("carried"));
+    assert_eq!(moving(100, aside, cam(-180.0, 0.0, 1.0)), Some("kept"));
+}
+
+/// Where the picture kept of `across` by `across` boxes, painted for `from`, is shown while the
+/// exact one of the board at rest at `to` is painted a part a frame; `None` when that one is
+/// painted at once. `live` is a box a hand is on.
+fn resting(across: usize, from: Camera, to: Camera, live: bool) -> Option<(f64, f64, f64)> {
+    use draw_engine::render::append::plan_slices;
+    let boxes = (0..across * across).map(|i| {
+        let (column, row) = ((i % across) as f64, (i / across) as f64);
+        create_element_default(
+            DrawElementType::Rectangle,
+            Geometry {
+                x: column * 10.0,
+                y: row * 10.0,
+                width: 8.0,
+                height: 6.0,
+            },
+        )
+    });
+    let mut engine = common::engine_with_scene(boxes.collect());
+    engine.set_viewport(1000.0, 600.0, 1.0);
+    let all = engine.get_scene();
+    let held: std::collections::HashSet<String> =
+        all.iter().take(1).map(|e| e.id.clone()).collect();
+    let mut view = engine.paint_view();
+    view.elements = all.iter().collect();
+    view.camera = from;
+    let painted = Some((layer_key(&view), from));
+    view.camera = to;
+    if live {
+        view.live = &held;
+    }
+    let blit = plan_slices(painted, &view)?;
+    Some((blit.scale, blit.dx, blit.dy))
+}
+
+#[test]
+fn a_heavy_board_at_rest_is_painted_in_parts_under_the_picture_it_had() {
+    // 2,500 boxes over 500 by 500, all of them in the window.
+    let from = cam(250.0, 50.0, 1.0);
+    // Where a zoom left it: the picture stretched, as the last frame of the zoom showed it.
+    let (scale, dx, dy) = resting(50, from, nearer(from, 2.0), false).expect("in parts");
+    assert_eq!((scale, dx, dy), (2.0, -500.0, -300.0));
+    // Where a pan left it, with the paper alone in what came into sight.
+    assert_eq!(
+        resting(50, from, cam(350.0, 50.0, 1.0), false),
+        Some((1.0, 100.0, 0.0))
+    );
+    // Not with a hand on something: what is under it is wanted now.
+    assert_eq!(resting(50, from, nearer(from, 2.0), true), None);
+    // Nor past what the picture is stretched to, where nothing of it is shown.
+    assert_eq!(resting(50, from, nearer(from, 3.1), false), None);
+}
+
+#[test]
+fn a_light_board_at_rest_is_painted_at_once() {
+    // 100 boxes: the whole of it is painted inside a frame, and is sharp at once.
+    let from = cam(450.0, 250.0, 1.0);
+    assert_eq!(resting(10, from, nearer(from, 1.2), false), None);
+    assert_eq!(resting(10, from, cam(460.0, 250.0, 1.0), false), None);
+}
+
+#[test]
+fn a_heavy_board_at_rest_is_painted_at_once_where_much_came_into_sight() {
+    // 10,000 boxes over 1000 by 1000. Eight columns of them came in, 480 boxes: painting
+    // those under the old picture and then the board is the board painted twice.
+    let aside = cam(-200.0, 0.0, 1.0);
+    assert_eq!(resting(100, aside, cam(-120.0, 0.0, 1.0), false), None);
+    assert!(resting(100, aside, cam(-180.0, 0.0, 1.0), false).is_some());
+}
