@@ -7,6 +7,7 @@
 
 mod common;
 use common::*;
+use draw_engine::render::ink::PaintedFor;
 use draw_engine::*;
 
 fn scene_at(id: &str, x: f64, y: f64, width: f64, height: f64) -> DrawElement {
@@ -440,6 +441,24 @@ fn the_small_picture_is_another_when_the_scene_is_and_not_for_the_rest_of_the_bo
     theme.background = "#123456".to_owned();
     engine.set_theme(theme);
     assert_ne!(stamp(&engine), moved, "another paper");
+}
+
+#[test]
+fn the_small_picture_is_the_board_s_and_not_a_file_s() {
+    let mut drawing = box_at(50.0, 50.0, 40.0, 40.0);
+    drawing.id = "a".to_owned();
+    drawing.frame_id = Some("one".to_owned());
+    let mut engine = board(vec![scene_at("one", 0.0, 0.0, 400.0, 200.0), drawing]);
+    engine.select(vec!["a".to_owned()]);
+    let scope = engine.scene_picture("one", 320.0).expect("a scene");
+    let small = engine.scene_picture_view(&scope);
+    // So the lines nobody can see are left out of it, as they are on the board beside it.
+    assert_eq!(small.painted_for, engine.paint_view().painted_for);
+    assert_eq!(small.painted_for, PaintedFor::Board);
+    assert_eq!(small.theme.background, engine.theme().background);
+    assert!(small.selected.is_empty(), "and none of the board's marks");
+    let file = engine.export_view_of(&scope.frame, &scope.elements);
+    assert_eq!(file.painted_for, PaintedFor::File, "a PNG of it is a file");
 }
 
 /// How large scene `id` is on the screen once the view has gone to it to write.

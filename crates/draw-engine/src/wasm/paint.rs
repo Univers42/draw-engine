@@ -1112,8 +1112,9 @@ thread_local! {
     /// it is generated afresh and no cache is asked or told: see [`replay_fresh`].
     static FRESH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 
-    /// What the picture being painted is for. A file, unless a frame says otherwise for as
-    /// long as it is painted: every export comes through [`paint_static`] without one.
+    /// What the picture being painted is for, as its view says (`PaintView::painted_for`), for
+    /// as long as it is painted: a frame sets it, and so does [`paint_static`], through which
+    /// an export and a scene's small picture come without one.
     static PICTURE: std::cell::Cell<PaintedFor> =
         const { std::cell::Cell::new(PaintedFor::File) };
 
@@ -2025,6 +2026,7 @@ pub(crate) fn paint_static(
     // Here as well as at the top of a frame: an export paints through this function
     // without a frame, and may come before the first frame after `setTheme`.
     follow_ink(&view.theme, sheet != Sheet::None);
+    let around = PICTURE.with(|picture| picture.replace(view.painted_for));
     // A fresh context has none of the state the cache believes it set.
     STATE.with(|s| s.borrow_mut().reset());
     FONT.with(|f| *f.borrow_mut() = None);
@@ -2087,6 +2089,7 @@ pub(crate) fn paint_static(
     paint_elements(ctx, view, &elements);
     paint_frame_names(ctx, view);
     ctx.restore();
+    PICTURE.with(|picture| picture.set(around));
 }
 
 impl Painter for CanvasPainter<'_> {

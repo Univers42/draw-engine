@@ -150,7 +150,7 @@ pub(super) fn scene_picture(
     canvas.set_width(scope.frame.pixel_width().max(1));
     canvas.set_height(scope.frame.pixel_height().max(1));
     let ctx: CanvasRenderingContext2d = canvas.get_context("2d").ok()??.dyn_into().ok()?;
-    let view = engine.export_view_of(&scope.frame, &scope.elements);
+    let view = engine.scene_picture_view(&scope);
     super::paint::with_paths_of(paths, || {
         super::paint::paint_static(&ctx, &view, None, super::paint::Sheet::Painted);
     });

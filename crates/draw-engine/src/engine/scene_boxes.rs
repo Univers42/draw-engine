@@ -6,9 +6,10 @@
 //! painted under it, as an embed's page would ([`super::image::EmbedFrame`]).
 
 use crate::camera::{Point, WorldBounds};
-use crate::engine::DrawEngine;
+use crate::engine::{DrawEngine, PaintView};
 use crate::export::{thumbnail_options, ExportFrame, ExportScope, ExportScopeKind};
 use crate::render::bounds::intersects_viewport;
+use crate::render::ink::PaintedFor;
 use crate::scene::geometry::{
     element_outline_bounds, hit_test_element, segment_hits_clipped, segment_hits_element,
 };
@@ -325,6 +326,16 @@ impl DrawEngine {
             elements,
             kind: ExportScopeKind::Selection,
         })
+    }
+
+    /// What a picture of `scope` ([`Self::scene_picture`]) is painted from: framed as an
+    /// export of it is, and **the board's picture, not a file's**. It is looked at on the
+    /// board, beside what it is of, and is neither kept nor sent, so the lines in no colour
+    /// are left out of it as they are there (`render/ink.rs` › `PaintedFor`).
+    pub fn scene_picture_view<'a>(&'a self, scope: &ExportScope<'a>) -> PaintView<'a> {
+        let mut view = self.export_view_of(&scope.frame, &scope.elements);
+        view.painted_for = PaintedFor::Board;
+        view
     }
 
     /// What a picture of `scope` ([`Self::scene_picture`]) is painted from, in one number: the
