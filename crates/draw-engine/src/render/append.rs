@@ -19,9 +19,11 @@
 use std::collections::HashSet;
 
 use crate::camera::{Camera, WorldBounds};
-use crate::render::bounds::render_bounds;
+use crate::render::bounds::{intersects_viewport, render_bounds};
 use crate::render::opts::is_coloured_loop;
-use crate::render::scroll::{chrome_digest, layer_key, LayerKey};
+use crate::render::scroll::{
+    chrome_digest, kept_key, live_span, plan_layer, KeptPart, LayerKey, LayerPlan,
+};
 use crate::scene::{Change, DrawElement, DrawElementType, Scene};
 use crate::PaintView;
 
@@ -31,8 +33,20 @@ pub struct PictureBase {
     /// The scene revision it was painted at.
     pub revision: u64,
     /// Elements that are not in it: the live elements of a gesture, which are drawn over the
-    /// picture every frame rather than into it, and what has been added since.
+    /// picture every frame rather than into it, and what has been added since. Those out of
+    /// sight too, carried off by a peer or wholly erased: when the gesture is called off they
+    /// are in sight again, and nothing in the journal says so.
     pub left_out: Vec<String>,
+}
+
+impl PictureBase {
+    /// A picture of all of `view`.
+    pub fn whole(view: &PaintView) -> Self {
+        Self {
+            revision: view.scene_revision,
+            left_out: Vec::new(),
+        }
+    }
 }
 
 /// Whether `view` is of what the kept picture is of but for its elements: the same place at
@@ -64,7 +78,10 @@ pub fn plan_on_top<'a>(
 ) -> Option<Vec<&'a DrawElement>> {
     let (base, digest) = base?;
     let painted = painted?;
-    if !same_view(painted, *digest, view) || painted.0 == layer_key(view) {
+    // One that lacks nothing and has missed nothing is the board already, or it is not what
+    // it says it is: nothing painted over it would help.
+    let lacks_nothing = base.revision == view.scene_revision && base.left_out.is_empty();
+    if !same_view(painted, *digest, view) || lacks_nothing {
         return None;
     }
     // In a show a thing is not where its box says: then only the top of the stack will do.
@@ -98,30 +115,115 @@ pub fn caught_up(base: &PictureBase, scene: &Scene) -> Option<PictureBase> {
     })
 }
 
+/// How a frame is made while something is live: what the two kept pictures round it are to
+/// hold, and whether they have to be painted for that.
+pub struct LivePlan<'a> {
+    /// The picture below is of `view.elements[..first]`.
+    pub first: usize,
+    pub paint_below: bool,
+    /// What is painted between the two, fresh at every frame.
+    pub live: Vec<&'a DrawElement>,
+    /// What the picture above is of. There is none when this is empty.
+    pub above: Vec<&'a DrawElement>,
+    pub paint_above: bool,
+}
+
+/// Plans a frame of `view` while something is live, and records the kept pictures as they are
+/// once that plan is carried out: `painted` and `base` of the one below, as [`plan_on_top`]
+/// has them, and `above_painted` of the one above.
+pub fn plan_live<'a>(
+    painted: &mut Option<(LayerKey, Camera)>,
+    base: &mut Option<(PictureBase, u64)>,
+    above_painted: &mut Option<(LayerKey, Camera)>,
+    view: &PaintView<'a>,
+) -> LivePlan<'a> {
+    let is_live = |element: &&DrawElement| view.live.contains(&element.id);
+    let (first, end) = live_span(&view.elements, is_live);
+    let (live, above): (Vec<&DrawElement>, Vec<&DrawElement>) = if view.showing {
+        (
+            view.elements[first..end].to_vec(),
+            view.elements[end..].to_vec(),
+        )
+    } else {
+        view.elements[first..]
+            .iter()
+            .partition(|element| view.live.contains(&element.id))
+    };
+    let stale = |kept: Option<(LayerKey, Camera)>, key: LayerKey| {
+        !matches!(plan_layer(kept, key, view.camera), LayerPlan::Reuse)
+    };
+
+    if let Some((base, _)) = base {
+        if let Some(now) = caught_up(base, view.scene) {
+            *base = now;
+        }
+    }
+    let below_key = kept_key(view, KeptPart::Below, first);
+    let mut paint_below = false;
+    if stale(*painted, below_key) {
+        let adopted = plan_below(*painted, base.as_ref(), view, &live);
+        paint_below = adopted.is_none();
+        *base = adopted
+            .or_else(|| {
+                // Everything but the live elements, when they are the top of the stack: then
+                // the whole scene is this picture with them painted over it, which is how the
+                // frame after the gesture gets it. Never after a show: its picture is of a
+                // moment, with what had not begun left out of it, and the board at rest is not
+                // that picture with anything painted over it.
+                (above.is_empty() && !view.showing).then(|| PictureBase {
+                    revision: view.scene_revision,
+                    left_out: view.live.iter().cloned().collect(),
+                })
+            })
+            .map(|base| (base, chrome_digest(view)));
+        *painted = Some((below_key, view.camera));
+    }
+
+    let mut paint_above = false;
+    if !above.is_empty() {
+        let above_key = kept_key(view, KeptPart::Above, above.len());
+        paint_above = stale(*above_painted, above_key);
+        *above_painted = Some((above_key, view.camera));
+    }
+    LivePlan {
+        first,
+        paint_below,
+        live,
+        above,
+        paint_above,
+    }
+}
+
 /// What the kept picture holds as the layer below a gesture whose elements are `live`, when
 /// it already is that layer ([`holds_all_but`]), or `None` when it has to be painted.
-pub fn plan_below(
+fn plan_below(
     painted: Option<(LayerKey, Camera)>,
     base: Option<&(PictureBase, u64)>,
     view: &PaintView,
     live: &[&DrawElement],
 ) -> Option<PictureBase> {
     let (base, digest) = base?;
-    if !same_view(painted?, *digest, view)
-        || !holds_all_but(
-            base,
-            view.scene.changes_since(base.revision),
-            &view.elements,
-            live,
-        )
-    {
+    let changes = view.scene.changes_since(base.revision);
+    if !same_view(painted?, *digest, view) || !holds_all_but(base, changes, &view.elements, live) {
         return None;
     }
-    let mut left_out = base.left_out.clone();
-    left_out.extend(live.iter().map(|element| element.id.clone()));
+    // One that is live and out of sight is not in `live`, and the picture has it all the same
+    // where it was before — unless that was out of sight as well. Nothing else changed it: the
+    // journal would have said so.
+    let out = on_top(base, changes?)?;
+    let sight = crate::camera::visible_world_rect(view.camera, view.width, view.height);
+    let holds = |id: &String| {
+        !out.contains(id.as_str())
+            && (view.scene.get(id))
+                .is_some_and(|el| !el.is_deleted && intersects_viewport(el, &sight))
+    };
+    if view.live.iter().any(holds) {
+        return None;
+    }
+    let left_out: HashSet<&String> = base.left_out.iter().chain(view.live).collect();
     Some(PictureBase {
         revision: base.revision,
-        left_out,
+        left_out: left_out.into_iter().cloned().collect(),
     })
 }
 
@@ -275,7 +377,7 @@ fn meets(element: &DrawElement, area: &WorldBounds) -> bool {
 /// Then the layer a gesture draws over needs no painting at all. The first frame of every
 /// new shape, stroke or Alt-drag copy used to paint all the rest of the board afresh —
 /// ten milliseconds on 9,000 shapes, for a picture that was already on screen.
-pub fn holds_all_but(
+fn holds_all_but(
     base: &PictureBase,
     changes: Option<&[(u64, Change)]>,
     visible: &[&DrawElement],

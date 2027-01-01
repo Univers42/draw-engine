@@ -7,13 +7,15 @@
 //! copy on top.
 //!
 //! The painter itself needs a canvas (`e2e/layer.spec.ts` counts there, and compares the
-//! pixels). [`Kept`] is its choice at each frame, `wasm/paint.rs`, made with the same functions.
+//! pixels). [`Kept`] is its choice at each frame, `wasm/paint.rs`, made with the same functions,
+//! and what its pictures then hold: at every frame of every test here, whatever it counts, the
+//! canvas has each element of the board once, as it is now, and no other.
 
 mod common;
 use common::*;
-use draw_engine::render::append::{caught_up, plan_below, plan_on_top, PictureBase};
+use draw_engine::render::append::{plan_live, plan_on_top, PictureBase};
 use draw_engine::render::scroll::{
-    chrome_digest, kept_key, layer_key, live_span, plan_layer, KeptPart, LayerKey, LayerPlan,
+    chrome_digest, kept_key, layer_key, plan_layer, KeptPart, LayerKey, LayerPlan,
 };
 use draw_engine::*;
 
@@ -24,6 +26,9 @@ struct Kept {
     above: Option<(LayerKey, Camera)>,
     base: Option<(PictureBase, u64)>,
     drawn: u32,
+    /// What is painted in the one picture and in the other, as it was then, in order.
+    held: Vec<DrawElement>,
+    held_above: Vec<DrawElement>,
 }
 
 impl Kept {
@@ -37,47 +42,74 @@ impl Kept {
         };
         if view.live.is_empty() {
             self.above = None;
-            let on_top = plan_on_top(self.picture, self.base.as_ref(), &view).is_some();
-            if !on_top && !good(self.picture, whole) {
+            if let Some(top) = plan_on_top(self.picture, self.base.as_ref(), &view) {
+                self.held.extend(top.into_iter().cloned());
+            } else if !good(self.picture, whole) {
                 self.drawn += 1;
+                self.held = owned(&view.elements);
             }
             self.picture = Some((whole, view.camera));
-            let base = PictureBase {
-                revision: view.scene_revision,
-                left_out: Vec::new(),
-            };
+            let base = PictureBase::whole(&view);
             self.base = Some((base, digest));
+            assert_is_the_board(&self.held, &view);
+            assert_hides_what_it_should(&self.held, &view);
             return;
         }
-        let (first, _) = live_span(&view.elements, |el| view.live.contains(&el.id));
-        let (live, above): (Vec<&DrawElement>, Vec<&DrawElement>) = view.elements[first..]
-            .iter()
-            .partition(|el| view.live.contains(&el.id));
-        if let Some((base, _)) = &mut self.base {
-            if let Some(now) = caught_up(base, view.scene) {
-                *base = now;
-            }
+        let plan = plan_live(&mut self.picture, &mut self.base, &mut self.above, &view);
+        if plan.paint_below {
+            self.held = owned(&view.elements[..plan.first]);
         }
-        let below = kept_key(&view, KeptPart::Below, first);
-        let mut drew = false;
-        if !good(self.picture, below) {
-            let adopted = plan_below(self.picture, self.base.as_ref(), &view, &live);
-            drew = adopted.is_none();
-            let base = adopted.or_else(|| {
-                above.is_empty().then(|| PictureBase {
-                    revision: view.scene_revision,
-                    left_out: live.iter().map(|el| el.id.clone()).collect(),
-                })
-            });
-            self.base = base.map(|base| (base, digest));
-            self.picture = Some((below, view.camera));
+        if plan.paint_above {
+            self.held_above = owned(&plan.above);
         }
-        if !above.is_empty() {
-            let key = kept_key(&view, KeptPart::Above, above.len());
-            drew |= !good(self.above, key);
-            self.above = Some((key, view.camera));
+        self.drawn += u32::from(plan.paint_below || plan.paint_above);
+        let mut shown = self.held.clone();
+        shown.extend(plan.live.into_iter().cloned());
+        if !plan.above.is_empty() {
+            shown.extend(self.held_above.iter().cloned());
         }
-        self.drawn += u32::from(drew);
+        assert_is_the_board(&shown, &view);
+    }
+}
+
+fn owned(elements: &[&DrawElement]) -> Vec<DrawElement> {
+    elements.iter().copied().cloned().collect()
+}
+
+/// That `shown` is every element of `view`'s, once each and as it is now, and nothing else.
+fn assert_is_the_board(shown: &[DrawElement], view: &PaintView) {
+    let sorted = |mut all: Vec<DrawElement>| {
+        all.sort_by(|a, b| a.id.cmp(&b.id));
+        all
+    };
+    let (shown, board) = (sorted(shown.to_vec()), sorted(owned(&view.elements)));
+    let ids = |all: &[DrawElement]| all.iter().map(|el| el.id.clone()).collect::<Vec<_>>();
+    assert_eq!(
+        ids(&shown),
+        ids(&board),
+        "what is on the canvas, and ought to be"
+    );
+    assert!(shown == board, "one on the canvas is not as it is now");
+}
+
+/// That no two things of `shown` that lie over each other were painted the other way round. A
+/// frame is its edge alone, and hides nothing it is round.
+fn assert_hides_what_it_should(shown: &[DrawElement], view: &PaintView) {
+    let place = |el: &DrawElement| view.elements.iter().position(|of| of.id == el.id);
+    let solid = |el: &&DrawElement| el.kind != DrawElementType::Frame;
+    for (at, under) in shown.iter().enumerate().filter(|(_, el)| solid(el)) {
+        for over in shown[at + 1..].iter().filter(solid) {
+            let apart = !draw_engine::render::bounds::intersects_viewport(
+                over,
+                &draw_engine::render::bounds::render_bounds(under),
+            );
+            assert!(
+                apart || place(under) < place(over),
+                "{} was painted over {}",
+                over.id,
+                under.id
+            );
+        }
     }
 }
 
@@ -392,10 +424,7 @@ fn in_a_show_only_what_is_over_everything_is_painted_over_the_picture() {
         let mut engine = engine_with_scene(framed("f", 50.0, 50.0).to_vec());
         let view = engine.paint_view();
         let painted = Some((layer_key(&view), view.camera));
-        let base = PictureBase {
-            revision: view.scene_revision,
-            left_out: Vec::new(),
-        };
+        let base = PictureBase::whole(&view);
         let base = (base, chrome_digest(&view));
         drawn_by_a_stroke(&mut engine, &at);
         let mut view = engine.paint_view();
@@ -403,4 +432,176 @@ fn in_a_show_only_what_is_over_everything_is_painted_over_the_picture() {
         view.showing = true;
         assert_eq!(plan_on_top(painted, Some(&base), &view).is_some(), over_all);
     }
+}
+
+/// A board of `x` and then `z`, apart from each other, and a frame round nothing of them when
+/// `framed`.
+fn x_and_z(framed_too: bool) -> DrawEngine {
+    let mut scene = vec![named("x", 100.0, 100.0), named("z", 400.0, 100.0)];
+    if framed_too {
+        scene.extend(framed("f", 50.0, 250.0));
+    }
+    engine_with_scene(scene)
+}
+
+/// Somebody else holding `x` at `at`.
+fn holding_x(engine: &mut DrawEngine, at: f64) {
+    let mut moved = get(engine, "x");
+    moved.x = at;
+    engine.set_peers(vec![Peer {
+        id: "p".into(),
+        preview: vec![moved],
+        ..Peer::default()
+    }]);
+}
+
+const OUT_OF_SIGHT: f64 = 1e5;
+
+/// What somebody else carries out of sight and lets go of with nothing changed — an Escape, a
+/// connection lost — is seen again where it lies.
+#[test]
+fn what_a_peer_carried_out_of_sight_and_let_go_is_back_on_the_board() {
+    for framed_too in [false, true] {
+        // By degrees, and gone in the first that is heard of it.
+        for path in [&[150.0, OUT_OF_SIGHT][..], &[OUT_OF_SIGHT]] {
+            let mut engine = x_and_z(framed_too);
+            let mut kept = Kept::default();
+            kept.frame(&engine);
+            for &at in path {
+                holding_x(&mut engine, at);
+                kept.frame(&engine);
+            }
+            // And while it is held there, this person draws.
+            engine.set_tool(DrawTool::Freedraw);
+            engine.begin_pointer(500.0, 300.0, false, false);
+            kept.frame(&engine);
+            engine.move_pointer(540.0, 340.0, false, false);
+            kept.frame(&engine);
+            engine.end_pointer();
+            kept.frame(&engine);
+            engine.set_peers(vec![]);
+            kept.frame(&engine);
+            assert_eq!(engine.paint_view().live.len(), 0);
+        }
+    }
+}
+
+/// As far as it takes, then the release that says where it went.
+#[test]
+fn what_a_peer_carried_out_of_sight_and_left_there_is_gone_from_the_board() {
+    let mut engine = x_and_z(true);
+    let mut kept = Kept::default();
+    kept.frame(&engine);
+    holding_x(&mut engine, OUT_OF_SIGHT);
+    kept.frame(&engine);
+    let mut theirs = get(&engine, "x");
+    theirs.x = OUT_OF_SIGHT;
+    theirs.version += 1;
+    let patch = serde_json::json!({ "type": "osidraw", "elements": [theirs] }).to_string();
+    assert!(engine.apply_remote_patch(&patch));
+    kept.frame(&engine);
+    engine.set_peers(vec![]);
+    kept.frame(&engine);
+    assert_eq!(
+        kept.drawn, 2,
+        "taken out of the picture once, and never put back"
+    );
+}
+
+/// What lies out of sight is in no picture of the board: carried about there, it costs none.
+#[test]
+fn what_a_peer_carries_about_out_of_sight_never_draws_the_board_again() {
+    for framed_too in [false, true] {
+        let mut far = named("far", OUT_OF_SIGHT, 0.0);
+        let mut scene = vec![far.clone(), named("z", 400.0, 100.0)];
+        if framed_too {
+            scene.extend(framed("f", 50.0, 250.0));
+        }
+        let mut engine = engine_with_scene(scene);
+        let mut kept = Kept::default();
+        kept.frame(&engine);
+        for _ in 0..3 {
+            far.x += 10.0;
+            engine.set_peers(vec![Peer {
+                id: "p".into(),
+                preview: vec![far.clone()],
+                ..Peer::default()
+            }]);
+            kept.frame(&engine);
+        }
+        engine.set_peers(vec![]);
+        kept.frame(&engine);
+        assert_eq!(kept.drawn, 1);
+    }
+}
+
+/// A line the eraser has cut all of, and an Escape: the line is still there.
+#[test]
+fn what_was_cut_whole_is_back_on_the_board_when_the_cut_is_called_off() {
+    for steps in [1, 20] {
+        let mut line = connector(100.0, 200.0, 140.0, 200.0, DrawElementType::Line);
+        line.id = "x".into();
+        let mut engine = engine_with_scene(vec![line, named("z", 400.0, 100.0)]);
+        engine.set_eraser_mode(EraserMode::Cut);
+        engine.set_tool(DrawTool::Eraser);
+        let mut kept = Kept::default();
+        kept.frame(&engine);
+        engine.begin_pointer(80.0, 200.0, false, false);
+        kept.frame(&engine);
+        for step in 1..=steps {
+            engine.move_pointer(
+                80.0 + 80.0 * f64::from(step) / f64::from(steps),
+                200.0,
+                false,
+                false,
+            );
+            kept.frame(&engine);
+        }
+        assert_eq!(engine.paint_view().elements.len(), 1, "all of it is cut");
+        engine.cancel_pointer();
+        kept.frame(&engine);
+        assert_eq!(engine.paint_view().elements.len(), 2, "and none of it is");
+    }
+}
+
+/// A text open to be typed in is the editor's to show, and the board's again when it is closed.
+#[test]
+fn a_text_opened_and_closed_as_it_was_is_on_the_board_once() {
+    let mut text = text_at(100.0, 100.0, 60.0, 25.0);
+    text.id = "x".into();
+    let mut engine = engine_with_scene(vec![text, named("z", 400.0, 100.0)]);
+    let mut kept = Kept::default();
+    kept.frame(&engine);
+    engine.select(vec!["x".into()]);
+    assert!(engine.edit_selected_text());
+    kept.frame(&engine);
+    assert_eq!(engine.paint_view().elements.len(), 1, "the editor shows it");
+    let typed = get(&engine, "x").text.expect("it is a text");
+    engine.commit_text_edit(&typed, true);
+    kept.frame(&engine);
+}
+
+/// Let go under something that lies over it, it goes back under that.
+#[test]
+fn what_a_peer_let_go_of_is_back_under_what_lies_over_it() {
+    let mut engine = engine_with_scene(vec![named("x", 100.0, 100.0), named("z", 120.0, 110.0)]);
+    let mut kept = Kept::default();
+    kept.frame(&engine);
+    for at in [300.0, OUT_OF_SIGHT] {
+        holding_x(&mut engine, at);
+        kept.frame(&engine);
+    }
+    engine.set_peers(vec![]);
+    kept.frame(&engine);
+}
+
+/// A picture painted as something else than the whole board is not taken for it on the word of
+/// what it says it lacks.
+#[test]
+fn a_picture_of_part_of_the_board_that_says_it_is_whole_is_painted_again() {
+    let engine = x_and_z(false);
+    let view = engine.paint_view();
+    let part = Some((kept_key(&view, KeptPart::Below, 1), view.camera));
+    let base = (PictureBase::whole(&view), chrome_digest(&view));
+    assert!(plan_on_top(part, Some(&base), &view).is_none());
 }
