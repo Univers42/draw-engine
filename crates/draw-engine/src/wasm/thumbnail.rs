@@ -18,36 +18,21 @@ use wasm_bindgen::prelude::*;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 use super::WasmEngine;
-use crate::export::{ExportFrame, ThumbnailOf};
+use crate::engine::PaintView;
+use crate::export::{thumbnail_step, ThumbnailJob, ThumbnailStep};
 
-/// How many elements are painted between two looks at the clock.
-const ELEMENTS_A_RUN: usize = 8;
+/// A picture part painted. The engine's own: two boards on one page are two pictures,
+/// whatever they have in common.
+pub(crate) type Job = ThumbnailJob<Canvases>;
 
-/// A picture part painted: of what, and how far. The engine's own: two boards on one page
-/// are two pictures, whatever they have in common.
-pub(crate) struct Job {
-    /// What it was begun from: an edit, a font or a theme since starts the picture again.
-    of: ThumbnailOf,
-    /// The box and the scale of the picture, worked out when it was begun, which measures
-    /// every element of the board: good for as long as `of` is.
-    frame: ExportFrame,
+/// What the picture is painted on.
+pub(crate) struct Canvases {
     /// The picture so far.
     canvas: HtmlCanvasElement,
     ctx: CanvasRenderingContext2d,
     /// One run of the stack, on nothing, before it is laid over the picture.
     run: HtmlCanvasElement,
     run_ctx: CanvasRenderingContext2d,
-    /// How many elements of the scope are on the picture.
-    painted: usize,
-}
-
-/// `frame` for a piece of the picture that shows no frame's name. Said here rather than taken
-/// off the view: the names are then not looked for, which is a walk of the board a run.
-fn without_names(frame: ExportFrame) -> ExportFrame {
-    ExportFrame {
-        frame_labels: false,
-        ..frame
-    }
 }
 
 #[wasm_bindgen(js_class = DrawEngine)]
@@ -80,65 +65,49 @@ impl WasmEngine {
         };
         let cell = self.cell.borrow();
         let engine = &cell.engine;
-        // Before anything is worked out: what a picture part-way needs, it has.
-        let of = ThumbnailOf::now(engine, dark);
-
-        let mut job = cell.thumbnail.take().filter(|job| job.of == of);
-        if job.is_none() {
-            let frame = crate::export::fit_thumbnail(engine.export_scope(false, &options).frame);
-            let size = (frame.pixel_width(), frame.pixel_height());
-            let (canvas, ctx) = super::paint::make_layer(size.0, size.1)?;
-            let (run, run_ctx) = super::paint::make_layer(size.0, size.1)?;
-            // The paper, and nothing on it yet.
-            let view = engine.export_view_of(&without_names(frame), &[]);
+        let paint = |ctx: &CanvasRenderingContext2d, view: &PaintView, sheet| {
             super::paint::dark_export(dark && !view.theme.dark_ink);
             super::paint::with_paths_of(&cell.paths, || {
-                super::paint::paint_static(&ctx, &view, None, sheet);
+                super::paint::paint_static(ctx, view, None, sheet);
             });
             super::paint::dark_export(false);
-            job = Some(Job {
-                of,
-                frame,
-                canvas,
-                ctx,
-                run,
-                run_ctx,
-                painted: 0,
-            });
-        }
-        let mut job = job?;
+        };
 
-        // Once a step, and not kept between two: it borrows the scene, which an edit changes.
-        let elements = engine.exported_elements();
-        while job.painted < elements.len() {
-            let end = (job.painted + ELEMENTS_A_RUN).min(elements.len());
-            let last = end == elements.len();
-            // A frame's name goes on once, over everything: with the last run.
-            let frame = if last {
-                job.frame
-            } else {
-                without_names(job.frame)
-            };
-            let view = engine.export_view_of(&frame, &elements[job.painted..end]);
-            super::paint::dark_export(dark && !view.theme.dark_ink);
-            super::paint::with_paths_of(&cell.paths, || {
-                super::paint::paint_static(&job.run_ctx, &view, None, beneath);
-            });
-            super::paint::dark_export(false);
-            let _ = job.ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
-            job.ctx.set_global_alpha(1.0);
-            let _ = job
-                .ctx
-                .draw_image_with_html_canvas_element(&job.run, 0.0, 0.0);
-            job.painted = end;
-            if !last && js_sys::Date::now() - started >= budget_ms {
-                cell.thumbnail.replace(Some(job));
+        let step = thumbnail_step(
+            cell.thumbnail.take(),
+            engine,
+            dark,
+            |(width, height), paper| {
+                let (canvas, ctx) = super::paint::make_layer(width, height)?;
+                let (run, run_ctx) = super::paint::make_layer(width, height)?;
+                paint(&ctx, paper, sheet);
+                Some(Canvases {
+                    canvas,
+                    ctx,
+                    run,
+                    run_ctx,
+                })
+            },
+            |on, view| {
+                paint(&on.run_ctx, view, beneath);
+                let _ = on.ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+                on.ctx.set_global_alpha(1.0);
+                let _ = on
+                    .ctx
+                    .draw_image_with_html_canvas_element(&on.run, 0.0, 0.0);
+            },
+            || js_sys::Date::now() - started >= budget_ms,
+        );
+        let canvas = match step? {
+            ThumbnailStep::PartWay(job) => {
+                cell.thumbnail.replace(Some(*job));
                 return None;
             }
-        }
+            ThumbnailStep::Whole(on) => on.canvas,
+        };
         // Whole: the pictures kept for it are the cache's to drop again.
         super::pictures::release_board();
-        Some(super::export::png_blob(job.canvas, None))
+        Some(super::export::png_blob(canvas, None))
     }
 }
 

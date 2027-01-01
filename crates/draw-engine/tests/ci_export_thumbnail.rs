@@ -155,7 +155,13 @@ fn an_export_while_a_scene_is_played_is_on_the_films_paper() {
     let mut engine = engine_with_scene(vec![film]);
     engine.set_film(None, Some(Some("#fffce8")));
     let frame = engine.export_scope(false, &thumbnail_options(false)).frame;
-    let paper = |engine: &DrawEngine| engine.export_view_of(&frame, &[]).theme.background;
+    let paper = |engine: &DrawEngine| {
+        let before = draw_engine::render::bounds::boxes_worked_out();
+        let paper = engine.export_view_of(&frame, &[]).theme.background;
+        let boxes = draw_engine::render::bounds::boxes_worked_out() - before;
+        assert!(boxes <= 1, "the frame's, for its name: {boxes}");
+        paper
+    };
     assert_eq!(paper(&engine), engine.theme().background, "at rest");
     engine.set_playback("film", 0.0);
     assert_eq!(paper(&engine).to_lowercase(), "#fffce8");
@@ -246,19 +252,100 @@ fn a_picture_part_way_is_begun_again_by_whatever_changes_it_and_by_nothing_else(
     }
 }
 
-/// The step asks for the elements alone once it has its frame: the same ones, in the same
-/// order, as the scope it took the frame from, and with no tracing picture among them.
+/// A picture as far as it was painted: how many times it was begun, and of each run since,
+/// the elements and how many frames' names.
+#[derive(Default)]
+struct Painted {
+    begun: usize,
+    runs: Vec<(Vec<String>, usize)>,
+}
+
+/// One step with the time up after every run, painted into `painted`.
+fn step(
+    kept: Option<ThumbnailJob<()>>,
+    engine: &DrawEngine,
+    painted: &std::cell::RefCell<Painted>,
+) -> Option<ThumbnailJob<()>> {
+    let begin = |_: (u32, u32), paper: &PaintView| {
+        assert!(paper.elements.is_empty() && paper.frame_names.is_empty());
+        let mut painted = painted.borrow_mut();
+        painted.begun += 1;
+        painted.runs.clear();
+        Some(())
+    };
+    let lay = |(): &(), view: &PaintView| {
+        let ids = view.elements.iter().map(|el| el.id.clone()).collect();
+        let names = view.frame_names.len();
+        painted.borrow_mut().runs.push((ids, names));
+    };
+    match thumbnail_step(kept, engine, false, begin, lay, || true) {
+        Some(ThumbnailStep::PartWay(job)) => Some(*job),
+        Some(ThumbnailStep::Whole(())) => None,
+        None => panic!("begin never fails here"),
+    }
+}
+
+/// Lines, whose boxes are counted as they are measured, and a frame with a name.
+fn lines_and_a_frame(count: usize) -> Vec<DrawElement> {
+    let line = |i: usize| {
+        let x = 1_000.0 + i as f64 * 20.0;
+        connector(x, 0.0, x + 10.0, 50.0, DrawElementType::Line)
+    };
+    let mut all = vec![frame_at_origin(300.0)];
+    all.extend((0..count).map(line));
+    all
+}
+
 #[test]
-fn the_elements_of_the_picture_are_the_scopes() {
-    let mut shapes = grid_of(20);
+fn a_step_that_goes_on_with_the_picture_measures_nothing_of_the_board_again() {
+    use draw_engine::scene::{geometry::point_boxes_worked_out, store::scene_walks};
+    let engine = engine_with_scene(lines_and_a_frame(2_000));
+    let painted = std::cell::RefCell::default();
+    let job = step(None, &engine, &painted);
+
+    let (boxes, walks) = (point_boxes_worked_out(), scene_walks());
+    let job = step(job, &engine, &painted);
+    let (boxes, walks) = (point_boxes_worked_out() - boxes, scene_walks() - walks);
+    assert!(job.is_some(), "setup: part-way");
+    assert_eq!(painted.borrow().begun, 1);
+    // Its elements are listed, and that is the one walk: no frame's name is looked for.
+    assert_eq!((boxes, walks), (0, 1), "boxes and walks of a second step");
+}
+
+#[test]
+fn a_picture_in_steps_is_everything_once_in_order_with_the_names_on_the_last() {
+    let mut shapes = lines_and_a_frame(22);
     shapes[3].is_deleted = true;
     shapes[7].kind = DrawElementType::Image;
     shapes[7].underlay = Some(true);
     let engine = engine_with_scene(shapes);
-    let ids = |elements: &[&DrawElement]| -> Vec<String> {
-        elements.iter().map(|element| element.id.clone()).collect()
-    };
+    let painted = std::cell::RefCell::default();
+    let mut job = step(None, &engine, &painted);
+    while job.is_some() {
+        job = step(job, &engine, &painted);
+    }
+    let Painted { begun, runs } = painted.into_inner();
+    assert_eq!(begun, 1);
+    let names: Vec<usize> = runs.iter().map(|(_, names)| *names).collect();
+    assert_eq!(names, [0, 0, 1]);
+    let order: Vec<String> = runs.into_iter().flat_map(|(ids, _)| ids).collect();
     let scope = engine.export_scope(false, &thumbnail_options(false));
-    assert_eq!(scope.elements.len(), 18, "setup: one deleted, one underlay");
-    assert_eq!(ids(&engine.exported_elements()), ids(&scope.elements));
+    let whole: Vec<String> = scope.elements.iter().map(|el| el.id.clone()).collect();
+    assert_eq!(whole.len(), 21, "setup: one deleted, one underlay");
+    assert_eq!(order, whole);
+}
+
+#[test]
+fn an_edit_part_way_begins_the_picture_again_from_its_first_element() {
+    let mut engine = engine_with_scene(lines_and_a_frame(20));
+    let painted = std::cell::RefCell::default();
+    let job = step(None, &engine, &painted);
+    let job = step(job, &engine, &painted);
+    assert_eq!(painted.borrow().runs.len(), 2, "setup");
+    let last = engine.get_scene().last().expect("there").id.clone();
+    engine.select(vec![last]);
+    engine.nudge_selection(500.0, 0.0);
+    step(job, &engine, &painted);
+    assert_eq!(painted.borrow().begun, 2);
+    assert_eq!(painted.borrow().runs.len(), 1);
 }

@@ -10,7 +10,7 @@
 //! vanishing, so such a thumbnail is a little taller or wider than the scene is.
 
 use super::png::{ExportFrame, ExportOptions};
-use crate::engine::DrawEngine;
+use crate::engine::{DrawEngine, PaintView};
 use crate::render::DrawTheme;
 
 /// The longest side a thumbnail may have, in pixels.
@@ -86,5 +86,94 @@ impl ThumbnailOf {
             theme: engine.theme().clone(),
             dark,
         }
+    }
+}
+
+/// How many elements are painted between two looks at the clock.
+const ELEMENTS_A_RUN: usize = 8;
+
+/// A picture part painted, on `S`: of what, and how far.
+pub struct ThumbnailJob<S> {
+    /// What it was begun from: an edit, a font or a theme since starts the picture again.
+    of: ThumbnailOf,
+    /// The box and the scale of the picture, worked out when it was begun, which measures
+    /// every element of the board: good for as long as `of` is.
+    frame: ExportFrame,
+    /// The picture so far.
+    on: S,
+    /// How many elements of the scope are on the picture.
+    painted: usize,
+}
+
+/// Where a call of [`thumbnail_step`] left the picture.
+pub enum ThumbnailStep<S> {
+    /// Out of time: to be handed to the next call.
+    PartWay(Box<ThumbnailJob<S>>),
+    Whole(S),
+}
+
+/// One call's worth of the small picture of `engine`'s board, gone on with from `kept`, or
+/// begun when there is none or it is of something else. Everything of it but the painting,
+/// which needs a browser (`wasm/thumbnail.rs`), so that what a step costs can be counted
+/// without one.
+///
+/// `begin` makes what the picture is painted on, of a size in pixels, with the paper it is
+/// given a view of; `None` from it is `None` here. `lay` lays a run of the stack over what is
+/// there. `spent` is asked after each run whether the time is up.
+pub fn thumbnail_step<S>(
+    kept: Option<ThumbnailJob<S>>,
+    engine: &DrawEngine,
+    dark: bool,
+    begin: impl FnOnce((u32, u32), &PaintView) -> Option<S>,
+    lay: impl Fn(&S, &PaintView),
+    spent: impl Fn() -> bool,
+) -> Option<ThumbnailStep<S>> {
+    // Before anything is worked out: what a picture part-way needs, it has.
+    let of = ThumbnailOf::now(engine, dark);
+    let mut job = match kept.filter(|job| job.of == of) {
+        Some(job) => job,
+        None => {
+            let scope = engine.export_scope(false, &thumbnail_options(dark));
+            let frame = fit_thumbnail(scope.frame);
+            let size = (frame.pixel_width(), frame.pixel_height());
+            // The paper, and nothing on it yet.
+            let on = begin(size, &engine.export_view_of(&without_names(frame), &[]))?;
+            ThumbnailJob {
+                of,
+                frame,
+                on,
+                painted: 0,
+            }
+        }
+    };
+    // Once a step, and not kept between two: it borrows the scene, which an edit changes.
+    let elements = engine.exported_elements();
+    while job.painted < elements.len() {
+        let end = (job.painted + ELEMENTS_A_RUN).min(elements.len());
+        let last = end == elements.len();
+        // A frame's name goes on once, over everything: with the last run.
+        let frame = if last {
+            job.frame
+        } else {
+            without_names(job.frame)
+        };
+        lay(
+            &job.on,
+            &engine.export_view_of(&frame, &elements[job.painted..end]),
+        );
+        job.painted = end;
+        if !last && spent() {
+            return Some(ThumbnailStep::PartWay(Box::new(job)));
+        }
+    }
+    Some(ThumbnailStep::Whole(job.on))
+}
+
+/// `frame` for a piece of the picture that shows no frame's name. Said here rather than taken
+/// off the view: the names are then not looked for, which is a walk of the board a run.
+fn without_names(frame: ExportFrame) -> ExportFrame {
+    ExportFrame {
+        frame_labels: false,
+        ..frame
     }
 }
