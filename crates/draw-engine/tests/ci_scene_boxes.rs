@@ -8,7 +8,7 @@
 mod common;
 use common::*;
 use draw_engine::render::ink::PaintedFor;
-use draw_engine::scene::geometry::paths_walked;
+use draw_engine::scene::geometry::{paths_walked, point_boxes_worked_out};
 use draw_engine::*;
 
 fn scene_at(id: &str, x: f64, y: f64, width: f64, height: f64) -> DrawElement {
@@ -541,4 +541,33 @@ fn what_a_scene_cuts_off_far_from_a_button_is_not_traced_for_it() {
     let before = paths_walked();
     assert!(drawn_beside(&engine).is_empty());
     assert_eq!(paths_walked() - before, 0);
+}
+
+#[test]
+fn what_is_in_sight_of_a_button_but_nowhere_near_it_is_not_traced() {
+    let uprights = (0..20).map(|i| {
+        let x = 20.0 + f64::from(i) * 10.0;
+        of_scene(upright(&format!("line {i}"), x), "big")
+    });
+    let scenes = [
+        scene_at("big", 0.0, 100.0, 900.0, 600.0),
+        scene_at("two", 600.0, 300.0, 200.0, 200.0),
+    ];
+    let engine = board(scenes.into_iter().chain(uprights).collect());
+    let before = paths_walked();
+    assert!(drawn_beside(&engine).is_empty());
+    assert_eq!(paths_walked() - before, 0);
+}
+
+#[test]
+fn a_drawing_on_the_board_is_measured_once_for_all_the_buttons() {
+    let scenes = (0..10).map(|i| {
+        let x = f64::from(i) * 90.0;
+        scene_at(&format!("scene {i}"), x, 400.0, 80.0, 80.0)
+    });
+    let uprights = (0..5).map(|i| upright(&format!("line {i}"), 20.0 + f64::from(i) * 10.0));
+    let engine = board(scenes.chain(uprights).collect());
+    let before = point_boxes_worked_out();
+    assert!(drawn_beside(&engine).is_empty());
+    assert_eq!(point_boxes_worked_out() - before, 5);
 }

@@ -11,9 +11,11 @@ use crate::export::{thumbnail_options, ExportFrame, ExportScope, ExportScopeKind
 use crate::render::bounds::intersects_viewport;
 use crate::render::ink::PaintedFor;
 use crate::scene::geometry::{
-    element_outline_bounds, hit_test_element, segment_hits_clipped, segment_hits_element,
+    element_outline_bounds, element_rotated_bounds, hit_test_element, segment_hits_clipped,
+    segment_hits_measured,
 };
 use crate::scene::{frame_clip_bounds, frame_display_name, is_frame, scene_order, DrawElement};
+use std::cell::OnceCell;
 use std::collections::HashMap;
 
 /// The part of a scene's box its words are written in. From the box's own corner.
@@ -208,15 +210,20 @@ impl DrawEngine {
             }
             let shown = Self::as_shown(element, &previews);
             let owner = element.frame_id.as_deref();
-            let bounds = std::cell::OnceCell::new();
+            let clip = owner.and_then(|id| frames.get(id));
+            // Each measured once, and only for a place that asks.
+            let (bounds, turned) = (OnceCell::new(), OnceCell::new());
             for place in places.iter_mut().filter(|place| !place.drawn) {
                 if owner == Some(place.id) {
                     continue;
                 }
                 let at = place.at;
-                place.drawn = match owner.and_then(|id| frames.get(id)) {
+                place.drawn = match clip {
                     Some(clip) => segment_hits_clipped(shown, at, at, half, clip),
-                    None => segment_hits_element(shown, at, at, half),
+                    None => {
+                        let turned = turned.get_or_init(|| element_rotated_bounds(shown));
+                        segment_hits_measured(shown, turned, at, at, half)
+                    }
                 } && !(layer < place.layer
                     && holds(
                         *bounds.get_or_init(|| element_outline_bounds(shown)),

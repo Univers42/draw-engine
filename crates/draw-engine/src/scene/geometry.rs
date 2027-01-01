@@ -248,9 +248,12 @@ pub fn element_rotated_bounds(element: &DrawElement) -> WorldBounds {
     if element.angle == 0.0 {
         return plain;
     }
-    let c = rotation_center(element);
-    let (cx, cy) = (c.x, c.y);
-    let (sin, cos) = element.angle.sin_cos();
+    turned_box(&plain, rotation_center(element), element.angle)
+}
+
+/// The axis-aligned box around `plain` turned by `angle` about its middle, `centre`.
+fn turned_box(plain: &WorldBounds, centre: Point, angle: f64) -> WorldBounds {
+    let (sin, cos) = angle.sin_cos();
     let hw = (plain.max_x - plain.min_x) / 2.0;
     let hh = (plain.max_y - plain.min_y) / 2.0;
     // For an axis-aligned box turned by `angle`, the half-extent of the result has this
@@ -258,11 +261,35 @@ pub fn element_rotated_bounds(element: &DrawElement) -> WorldBounds {
     let ex = hw * cos.abs() + hh * sin.abs();
     let ey = hw * sin.abs() + hh * cos.abs();
     WorldBounds {
-        min_x: cx - ex,
-        min_y: cy - ey,
-        max_x: cx + ex,
-        max_y: cy + ey,
+        min_x: centre.x - ex,
+        min_y: centre.y - ey,
+        max_x: centre.x + ex,
+        max_y: centre.y + ey,
     }
+}
+
+/// A box nothing of [`painted_outline`] leaves, before the element is turned about its
+/// middle, for one walk of its points. None for a path with no points to measure.
+///
+/// A rounded path leaves the box of its points: each control of a [`catmull_rom_cubics`]
+/// piece is a point and a sixth of the way between two others, so by a sixth of the box at
+/// most. A quarter is allowed it.
+fn painted_box(element: &DrawElement) -> Option<WorldBounds> {
+    let plain = element_bounds(element);
+    if !is_point_based(element) {
+        return Some(plain);
+    }
+    if element.points.as_ref().is_none_or(Vec::is_empty) {
+        return None;
+    }
+    let bow_x = (plain.max_x - plain.min_x) / 4.0;
+    let bow_y = (plain.max_y - plain.min_y) / 4.0;
+    Some(WorldBounds {
+        min_x: plain.min_x - bow_x,
+        min_y: plain.min_y - bow_y,
+        max_x: plain.max_x + bow_x,
+        max_y: plain.max_y + bow_y,
+    })
 }
 
 /// The axis-aligned box around what a turned element draws — Excalidraw's
@@ -942,11 +969,23 @@ pub fn segment_intersection_point(
 /// a scribble erased it from a hundred pixels away. Excalidraw's eraser tests the stroke
 /// itself, and only a filled loop by its inside (`eraserTest`, `shouldTestInside`).
 pub fn segment_hits_element(element: &DrawElement, a: Point, b: Point, tolerance: f64) -> bool {
+    segment_hits_measured(element, &element_rotated_bounds(element), a, b, tolerance)
+}
+
+/// [`segment_hits_element`] for an element whose [`element_rotated_bounds`] are known: for
+/// whoever asks of many places about one element.
+pub(crate) fn segment_hits_measured(
+    element: &DrawElement,
+    bounds: &WorldBounds,
+    a: Point,
+    b: Point,
+    tolerance: f64,
+) -> bool {
     let reach = sweep_reach(element, tolerance);
     // Boxes first. The tests below build an outline — a fresh allocation per element —
     // and a sweep asks this of every element on the board on every frame, so almost all
     // of that work is for elements the segment comes nowhere near.
-    if !segment_box_overlaps(a, b, element, reach) {
+    if !segment_overlaps(a, b, bounds, reach) {
         return false;
     }
     if element.kind == DrawElementType::Freedraw {
@@ -1028,9 +1067,20 @@ pub(crate) fn segment_hits_clipped(
     clip: &WorldBounds,
 ) -> bool {
     // What is in sight is inside the clip, whatever the element is: a sweep that misses the
-    // one has missed the other, and its outline need not be traced to say so.
-    !certainly_outside((a, b), clip, tolerance)
-        && sweep_hits_in_sight(element, a, b, tolerance, clip)
+    // one has missed the other, and its outline need not be traced to say so. Nor need it
+    // for a sweep that misses all of the ink, in sight or not.
+    if certainly_outside((a, b), clip, tolerance) {
+        return false;
+    }
+    let missed = painted_box(element).is_some_and(|plain| {
+        let middle = Point {
+            x: (plain.min_x + plain.max_x) / 2.0,
+            y: (plain.min_y + plain.max_y) / 2.0,
+        };
+        let drawn = turned_box(&plain, middle, element.angle);
+        certainly_outside((a, b), &drawn, tolerance + half_ink(element))
+    });
+    !missed && sweep_hits_in_sight(element, a, b, tolerance, clip)
 }
 
 /// [`segment_hits_clipped`] without the boxes that spare it: what they must never change.
@@ -1208,7 +1258,11 @@ pub(crate) fn segment_box_overlaps(
     element: &DrawElement,
     tolerance: f64,
 ) -> bool {
-    let bounds = element_rotated_bounds(element);
+    segment_overlaps(a, b, &element_rotated_bounds(element), tolerance)
+}
+
+/// [`segment_box_overlaps`] for a box worked out already.
+fn segment_overlaps(a: Point, b: Point, bounds: &WorldBounds, tolerance: f64) -> bool {
     a.x.min(b.x) <= bounds.max_x + tolerance
         && a.x.max(b.x) >= bounds.min_x - tolerance
         && a.y.min(b.y) <= bounds.max_y + tolerance
@@ -1302,23 +1356,22 @@ mod tests {
 
     #[test]
     fn a_box_never_spares_a_look_at_what_a_sweep_touches_in_sight() {
-        let clip = WorldBounds {
-            min_x: 60.0,
+        let clip = |min_x, max_x| WorldBounds {
+            min_x,
             min_y: 90.0,
-            max_x: 190.0,
+            max_x,
             max_y: 300.0,
         };
         let mut touched = 0;
-        for (i, element) in zoo().iter().enumerate() {
-            for a in everywhere() {
-                for tolerance in [0.0, 4.0, 60.0] {
-                    for b in [
-                        a,
-                        Point {
-                            x: a.x + 30.0,
-                            y: a.y - 20.0,
-                        },
-                    ] {
+        // One that cuts them, and one that leaves in sight what bows out of their points.
+        for clip in [clip(60.0, 190.0), clip(-500.0, 500.0)] {
+            for (i, element) in zoo().iter().enumerate() {
+                for (a, tolerance) in everywhere().flat_map(|a| [(a, 0.0), (a, 4.0), (a, 60.0)]) {
+                    let past = Point {
+                        x: a.x + 30.0,
+                        y: a.y - 20.0,
+                    };
+                    for b in [a, past] {
                         let want = sweep_hits_in_sight(element, a, b, tolerance, &clip);
                         let got = segment_hits_clipped(element, a, b, tolerance, &clip);
                         assert_eq!(got, want, "{i}: {element:?} from {a:?} within {tolerance}");

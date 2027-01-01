@@ -347,6 +347,36 @@ mod tests {
         }
     }
 
+    /// What lets a figure be looked for by its box alone (`geometry::painted_box`).
+    #[test]
+    fn no_figure_leaves_the_unit_box() {
+        for kind in [
+            FigureKind::Polygon,
+            FigureKind::Star,
+            FigureKind::Parallelogram,
+            FigureKind::Trapezoid,
+            FigureKind::Cylinder,
+            FigureKind::Document,
+        ] {
+            for sides in [None, Some(0), Some(3), Some(4), Some(5), Some(7), Some(12)] {
+                for ratio in [
+                    None,
+                    Some(-1.0),
+                    Some(0.05),
+                    Some(0.3),
+                    Some(0.95),
+                    Some(9.0),
+                ] {
+                    let (min_x, min_y, max_x, max_y) = bbox(&outline(kind, sides, ratio).closed);
+                    assert!(
+                        min_x > -1e-9 && min_y > -1e-9 && max_x < 1.0 + 1e-9 && max_y < 1.0 + 1e-9,
+                        "{kind:?} {sides:?} {ratio:?}: {min_x} {min_y} {max_x} {max_y}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_star_has_twice_its_points_as_vertices() {
         let outline = outline(FigureKind::Star, Some(5), Some(0.5));
