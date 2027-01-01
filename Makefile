@@ -36,10 +36,10 @@ lock: build ## Regenerate pnpm-lock.yaml inside Docker
 		'pnpm install --lockfile-only --no-frozen-lockfile --store-dir /pnpm/store'
 	@echo -e "$(GREEN)✔ pnpm-lock.yaml updated$(RESET)"
 
-test: ## cargo test + host node:test suite in Docker
+test: ## cargo test + host node:test suite + the painter on a recording canvas, in Docker
 	$(DC) run --rm --no-deps draw-engine bash scripts/docker-run.sh test
 
-quality: ## rustfmt, clippy -D warnings, cargo test, host node:test
+quality: ## rustfmt, clippy -D warnings, cargo test, host node:test, the painter on a recording canvas
 	$(DC) run --rm --no-deps draw-engine bash scripts/docker-run.sh quality
 
 wasm: ## wasm-bindgen build into pkg/
