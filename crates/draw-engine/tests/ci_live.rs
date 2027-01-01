@@ -221,3 +221,14 @@ fn a_label_only_its_shape_names_is_live_with_the_shape() {
     engine.move_pointer(205.0, 150.0, false, false);
     assert_eq!(live(&engine), expected);
 }
+
+#[test]
+fn what_is_attached_to_nothing_is_not_looked_for_among_what_moves() {
+    let boxes = (0..50).map(|i| filled(box_at(f64::from(i) * 100.0, 100.0, 80.0, 60.0)));
+    let mut engine = engine_with_scene(boxes.collect());
+    engine.begin_pointer(5.0, 130.0, false, false);
+    let before = DrawEngine::debug_follow_looks();
+    engine.move_pointer(25.0, 150.0, false, false);
+    assert_eq!(live(&engine).len(), 1, "setup: one box is dragged");
+    assert_eq!(DrawEngine::debug_follow_looks() - before, 0);
+}

@@ -28,6 +28,21 @@ use std::collections::HashSet;
 use crate::engine::{DrawEngine, Interaction};
 use crate::scene::DrawElement;
 
+thread_local! {
+    static LOOKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// What a gesture changes, as the walk of the board for what follows it asks: every look is
+/// counted ([`DrawEngine::debug_follow_looks`]), since there can be one or more an element.
+struct Changed<'a>(&'a HashSet<String>);
+
+impl Changed<'_> {
+    fn contains(&self, id: &String) -> bool {
+        LOOKS.with(|looks| looks.set(looks.get() + 1));
+        self.0.contains(id)
+    }
+}
+
 impl DrawEngine {
     /// Recomputes the live set and hands it to the scene.
     ///
@@ -216,15 +231,19 @@ impl DrawEngine {
             .filter(|element| !element.is_deleted)
             .filter_map(|element| element.bound_text_id.clone())
             .collect();
-        for element in self.scene.iter_ordered() {
-            let attached =
-                |other: &Option<String>| other.as_ref().is_some_and(|id| ids.contains(id));
-            if attached(&element.container_id)
-                || attached(&element.start_binding)
-                || attached(&element.end_binding)
-                || attached(&element.frame_id)
-            {
-                follow.push(element.id.clone());
+        {
+            // Under the name of what it stands for, so that no look of the walk goes uncounted.
+            let ids = Changed(&ids);
+            for element in self.scene.iter_ordered() {
+                let attached =
+                    |other: &Option<String>| other.as_ref().is_some_and(|id| ids.contains(id));
+                if attached(&element.container_id)
+                    || attached(&element.start_binding)
+                    || attached(&element.end_binding)
+                    || attached(&element.frame_id)
+                {
+                    follow.push(element.id.clone());
+                }
             }
         }
         ids.extend(follow);
@@ -235,6 +254,12 @@ impl DrawEngine {
             .collect();
         ids.extend(labels);
         ids
+    }
+
+    /// How many ids the walks for what follows a gesture have looked for on this thread. A
+    /// running total, for tests: read it either side.
+    pub fn debug_follow_looks() -> u64 {
+        LOOKS.with(std::cell::Cell::get)
     }
 
     /// The live set, for tests and the debug snapshot.
