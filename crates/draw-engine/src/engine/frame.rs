@@ -1133,6 +1133,8 @@ impl DrawEngine {
                 )
             {
                 places.resize(elements.len(), None);
+                // None for what stands in for it: a previewed entrance goes on showing the copy it
+                // was asked of, arrived and no longer live, wherever the stored one has gone.
                 places.push(std::ptr::eq(element, stored).then_some(place));
                 elements.push(element);
             }

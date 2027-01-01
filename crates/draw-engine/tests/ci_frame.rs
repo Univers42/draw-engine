@@ -2946,22 +2946,27 @@ fn an_undo_in_the_middle_of_a_drag_brings_the_rest_of_the_group_with_it() {
     assert!(engine.paint_view().frame_clips.contains_key("far"));
 }
 
-/// A peer's new shape is live here from their preview, before it is on the board; and it takes
-/// a place the last frame had nothing in.
+/// A previewed entrance shows the picture it was asked of (`animate_preview.rs` › `as_previewed`),
+/// still and not live once it has arrived: whether that is cut says nothing of the stored one.
 #[test]
-fn a_shape_seen_before_it_is_on_the_board_is_cut_once_it_is() {
-    let mut engine = engine_with_scene(vec![straddler(), the_scene()]);
-    engine.paint_view();
-    let new = thing("new", [370.0, 200.0, 60.0, 40.0], Some("scene"));
-    engine.set_peers(ana(&["new"], vec![new.clone()]));
-    assert!(engine.debug_live().contains("new"), "setup");
-    engine.paint_view();
-    let patch = serde_json::json!({ "type": "osidraw", "elements": [new] });
-    assert!(engine.apply_remote_patch(&patch.to_string()));
-    assert!(is_cut_by(&engine, "new", "scene"));
-    engine.set_peers(Vec::new());
-    assert!(is_cut_by(&engine, "new", "scene"));
-    assert!(is_cut_by(&engine, "straddler", "scene"));
+fn a_picture_previewed_where_it_was_says_nothing_of_where_it_is() {
+    let mut picture = straddler();
+    picture.kind = DrawElementType::Image;
+    picture.draw_plan = Some(std::sync::Arc::new(
+        draw_engine::scene::draw_plan::DrawPlan::scribbled(),
+    ));
+    let mut engine = engine_with_scene(vec![picture, the_scene()]);
+    engine.select(vec!["straddler".into()]);
+    let draft = AnimationDraft {
+        enter: Some(EntrancePatch::default()),
+        ..AnimationDraft::default()
+    };
+    engine.preview_animation(Some(draft), Some(1e9));
+    assert!(engine.debug_live().is_empty(), "setup: arrived");
+    from_ana(&mut engine, "straddler", |el| el.x = 100.0);
+    assert!(is_cut_by(&engine, "straddler", "scene"), "as it was");
+    engine.preview_animation(None, None);
+    assert!(engine.paint_view().frame_clips.is_empty(), "as it is");
 }
 
 /// What an act moves is live and the rest of its group is not (`live.rs` › `live_ids`), so an

@@ -559,14 +559,25 @@ fn what_is_in_sight_of_a_button_but_nowhere_near_it_is_not_traced() {
     assert_eq!(paths_walked() - before, 0);
 }
 
+/// As a peer is drawing them: a preview is not the scene's, so it keeps no box of its own and
+/// each measuring of it counts.
 #[test]
 fn a_drawing_on_the_board_is_measured_once_for_all_the_buttons() {
     let scenes = (0..10).map(|i| {
         let x = f64::from(i) * 90.0;
         scene_at(&format!("scene {i}"), x, 400.0, 80.0, 80.0)
     });
-    let uprights = (0..5).map(|i| upright(&format!("line {i}"), 20.0 + f64::from(i) * 10.0));
-    let engine = board(scenes.chain(uprights).collect());
+    let uprights: Vec<_> = (0..5)
+        .map(|i| upright(&format!("line {i}"), 20.0 + f64::from(i) * 10.0))
+        .collect();
+    let mut engine = board(scenes.chain(uprights.clone()).collect());
+    engine.set_peers(vec![Peer {
+        id: "ana".into(),
+        name: "Ana".into(),
+        color: "#e03131".into(),
+        holds: Vec::new(),
+        preview: uprights,
+    }]);
     let before = point_boxes_worked_out();
     assert!(drawn_beside(&engine).is_empty());
     assert_eq!(point_boxes_worked_out() - before, 5);

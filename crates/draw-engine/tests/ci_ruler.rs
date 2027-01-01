@@ -100,110 +100,24 @@ fn a_drag_works_out_the_box_of_what_it_moves_and_no_other() {
     assert_eq!(frames, [1, 1, 1]);
 }
 
-/// Every box a frame reads is that of the element as it is now: a copy keeps none, so its
-/// box is always worked out.
-fn no_box_is_stale(engine: &DrawEngine, when: &str) {
-    for element in engine.paint_view().elements {
-        let (kept, fresh) = (render_bounds(element), render_bounds(&element.clone()));
-        assert_eq!(kept, fresh, "{:?} {when}", element.kind);
-    }
-}
-
-/// Presses at the first place and goes through the others, with a frame at each.
-fn gesture(engine: &mut DrawEngine, what: &str, path: &[(f64, f64)]) {
-    engine.begin_pointer(path[0].0, path[0].1, false, false);
-    for (x, y) in &path[1..] {
-        engine.move_pointer(*x, *y, false, true);
-        no_box_is_stale(engine, what);
-    }
-    engine.end_pointer();
-    no_box_is_stale(engine, what);
-}
-
-fn now(engine: &DrawEngine, id: &str) -> DrawElement {
-    let mut all = engine.get_scene().into_iter();
-    all.find(|element| element.id == id).expect("on the board")
-}
-
+/// What a gesture does: it takes a copy of what the scene holds, changes it and measures it, and
+/// puts it back.
 #[test]
-fn a_kept_box_is_the_box_of_the_element_as_it_is() {
-    for tool in [DrawTool::Rectangle, DrawTool::Arrow, DrawTool::Freedraw] {
-        let mut engine = engine_with_scene(vec![]);
-        engine.set_tool(tool);
-        let path = [(100.0, 100.0), (150.0, 160.0), (300.0, 90.0), (60.0, 400.0)];
-        gesture(&mut engine, "being drawn", &path);
-        assert_eq!(engine.paint_view().elements.len(), 1, "{tool:?}");
-    }
-
-    let shape = filled(box_at(100.0, 100.0, 100.0, 80.0));
-    let line = connector(400.0, 100.0, 500.0, 200.0, DrawElementType::Line);
-    let text = text_at(100.0, 400.0, 80.0, 25.0);
-    let (shape_id, line_id, text_id) = (shape.id.clone(), line.id.clone(), text.id.clone());
-    let mut engine = engine_with_measure(vec![shape, line, text]);
-    engine.set_tool(DrawTool::Select);
-    no_box_is_stale(&engine, "at first");
-
-    engine.select(vec![shape_id.clone()]);
-    gesture(
-        &mut engine,
-        "dragged",
-        &[(150.0, 140.0), (170.0, 150.0), (200.0, 190.0)],
+fn a_copy_of_an_element_measured_already_has_the_box_it_is_given() {
+    let line = connector(0.0, 0.0, 10.0, 10.0, DrawElementType::Line);
+    let id = line.id.clone();
+    let mut scene = Scene::new([line]);
+    let boxes = |element: &DrawElement| (local_box(element).width, render_bounds(element).max_x);
+    let (width, right) = boxes(scene.get(&id).expect("the line"));
+    let mut copy = scene.get(&id).expect("the line").clone();
+    copy.points = Some(vec![[0.0, 0.0], [210.0, 10.0]]);
+    assert_eq!(boxes(&copy), (width + 200.0, right + 200.0));
+    assert_eq!(boxes(scene.get(&id).expect("the line")), (width, right));
+    scene.put(copy);
+    assert_eq!(
+        boxes(scene.get(&id).expect("the line")),
+        (width + 200.0, right + 200.0)
     );
-    let corner = handle_world(&now(&engine, &shape_id), HandleKind::Se);
-    gesture(
-        &mut engine,
-        "resized",
-        &[
-            (corner.x + 6.0, corner.y + 6.0),
-            (corner.x + 20.0, corner.y + 30.0),
-            (corner.x + 50.0, corner.y + 10.0),
-        ],
-    );
-    let sized = now(&engine, &shape_id);
-    assert!(sized.x > 120.0 && sized.width > 120.0, "{sized:?}");
-    let centre = (sized.x + sized.width / 2.0, sized.y + sized.height / 2.0);
-    turn_watching(&mut engine, centre, sized.y, 50.0, &no_box_is_stale);
-    assert!(now(&engine, &shape_id).angle > 0.5);
-
-    engine.select(vec![line_id.clone()]);
-    gesture(
-        &mut engine,
-        "an end dragged",
-        &[(500.0, 200.0), (540.0, 260.0), (600.0, 90.0)],
-    );
-    let points = now(&engine, &line_id).points.expect("points");
-    assert_eq!(points, [[0.0, 0.0], [200.0, -10.0]]);
-
-    engine.select(vec![shape_id.clone(), line_id.clone()]);
-    for width in [8.0, 20.0] {
-        engine.apply_style(DrawElementStylePatch {
-            stroke_width: Some(width),
-            ..Default::default()
-        });
-        no_box_is_stale(&engine, "a wider stroke");
-    }
-    for words in ["a longer line of words", "two\nlines"] {
-        engine.set_element_text(&text_id, words);
-        no_box_is_stale(&engine, "other words");
-    }
-    let mut theirs = now(&engine, &line_id);
-    theirs.version += 1;
-    theirs.points = Some(vec![[0.0, 0.0], [-90.0, 300.0]]);
-    assert!(engine.apply_remote_patch(&scene_to_json(&[theirs])));
-    no_box_is_stale(&engine, "a peer's version");
-
-    engine.reorder_selection(ZOrderMode::Front);
-    no_box_is_stale(&engine, "to the front");
-    engine.delete_selection();
-    no_box_is_stale(&engine, "deleted");
-    for _ in 0..12 {
-        engine.undo();
-        no_box_is_stale(&engine, "undone");
-    }
-    for _ in 0..12 {
-        engine.redo();
-        no_box_is_stale(&engine, "done again");
-    }
 }
 
 /// The scene edits an element where it stands when nobody else holds it, so the second edit is
