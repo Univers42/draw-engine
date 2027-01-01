@@ -325,6 +325,11 @@ impl DrawEngine {
     /// un-marks them, as in Excalidraw. Set by the host before each move rather than
     /// passed to `move_pointer`, which a hundred call sites use without it.
     pub fn set_alt_held(&mut self, held: bool) {
+        // Alt also takes off the midpoint a binding would snap to.
+        let marked = self.binding_midpoint();
         self.alt_held = held;
+        if marked != self.binding_midpoint() {
+            self.request_draw();
+        }
     }
 }

@@ -787,6 +787,8 @@ impl DrawEngine {
                             id: single.id,
                             handle,
                         });
+                        // The point pressed is filled in.
+                        self.request_draw();
                         return;
                     }
                     // A press that reached the point branch and named no point, with no

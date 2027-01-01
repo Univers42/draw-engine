@@ -35,7 +35,14 @@ impl DrawEngine {
         // gesture over: a right-button press is never a scene gesture in the oracle, which
         // returns from the pointer down before creating one (`App.tsx:8698-8700`).
         self.finished_by_press = None;
-        self.interaction = Some(Interaction::SecondaryPan);
+        if self
+            .interaction
+            .replace(Interaction::SecondaryPan)
+            .is_some()
+        {
+            // A box or a lasso it was drawing goes with it.
+            self.request_draw();
+        }
         if self.is_editing_text() {
             SecondaryPanStart::StartedWhileEditingText
         } else {

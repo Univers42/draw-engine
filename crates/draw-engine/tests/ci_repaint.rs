@@ -162,3 +162,49 @@ fn panning_asks_for_a_frame() {
     engine.move_pointer(440.0, 330.0, false, false);
     assert!(engine.needs_frame());
 }
+
+/// The point a press takes is filled in ([`PaintView::active_handle`]), before any move.
+#[test]
+fn a_press_on_a_point_of_a_line_asks_for_a_frame() {
+    let line = connector(100.0, 300.0, 300.0, 300.0, DrawElementType::Line);
+    let id = line.id.clone();
+    let mut engine = engine_with_scene(vec![line]);
+    engine.set_tool(DrawTool::Select);
+    engine.select(vec![id]);
+    let at = engine.paint_view().linear_handles[0];
+    // Held already: a press that changes which point is held asks for that.
+    engine.begin_pointer(at.x, at.y, false, false);
+    engine.end_pointer();
+
+    let asked = asked_for_a_frame(&mut engine, |e| e.begin_pointer(at.x, at.y, false, false));
+    assert!(engine.paint_view().active_handle.is_some(), "setup");
+    assert!(asked, "the point would be filled in by the first move only");
+}
+
+/// Alt binds exactly where the end is, so the dot on the side it would snap to goes.
+#[test]
+fn alt_over_a_shape_asks_for_a_frame_to_take_the_midpoint_off() {
+    let (mut engine, _) = board();
+    engine.set_tool(DrawTool::Arrow);
+    engine.hover_pointer(225.0, 142.0);
+    assert!(engine.paint_view().binding_midpoint.is_some(), "setup");
+
+    let asked = asked_for_a_frame(&mut engine, |e| {
+        e.set_alt_held(true);
+        e.hover_pointer(225.0, 142.0);
+    });
+    assert!(engine.paint_view().binding_midpoint.is_none(), "setup");
+    assert!(asked, "the dot would stay with Alt held");
+}
+
+#[test]
+fn a_right_button_that_takes_over_a_marquee_asks_for_a_frame_to_clear_it() {
+    let (mut engine, _) = board();
+    engine.begin_pointer(400.0, 300.0, false, false);
+    engine.move_pointer(500.0, 380.0, false, false);
+
+    assert!(asked_for_a_frame(&mut engine, |e| {
+        e.begin_secondary_pan(500.0, 380.0, 1);
+    }));
+    assert!(engine.paint_view().marquee.is_none());
+}
