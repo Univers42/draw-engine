@@ -575,8 +575,24 @@ impl Reach {
         covered: 0.0,
     };
 
+    /// By what is on the screen: moving, a frame holds what is around it too
+    /// ([`motion_cull`]), and that is not what a repaint where the camera is would paint.
     pub fn of(view: &PaintView) -> Self {
-        if view.elements.len() >= HEAVY_VIEW {
+        let heavy = view.elements.len() >= HEAVY_VIEW
+            && (!view.in_motion || {
+                let screen = [Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: view.width * view.dpr,
+                    height: view.height * view.dpr,
+                }];
+                let on_screen = view
+                    .elements
+                    .iter()
+                    .filter(|element| intersects_any(device_bounds(view, element), &screen));
+                on_screen.take(HEAVY_VIEW).count() == HEAVY_VIEW
+            });
+        if heavy {
             Self::HEAVY
         } else {
             Self::LIGHT
@@ -584,14 +600,28 @@ impl Reach {
     }
 }
 
+/// Whether the board painted for `camera`, which is not the frame's, would be a heavy frame's
+/// worth: what a camera drawing back from a few things may have all around it.
+pub fn is_heavy_at(view: &PaintView, camera: Camera) -> bool {
+    let screen = crate::camera::visible_world_rect(camera, view.width, view.height);
+    let there = view.elements.iter().filter(|element| {
+        let moved = view.motion.get(element.id.as_str());
+        crate::render::bounds::intersects_viewport_shown(element, moved, &screen)
+    });
+    view.elements.len() >= HEAVY_VIEW && there.take(HEAVY_VIEW).count() == HEAVY_VIEW
+}
+
 /// Whether what `blit` leaves bare of the screen is little enough to paint at every frame.
 /// On a light frame [`plan_motion_within`] has said so already, by the area. On a heavy one
 /// it is what the strips hold that costs: none, when the whole board is in the picture and
 /// the camera draws back from it.
 pub fn strips_are_light(view: &PaintView, reach: Reach, blit: &MotionBlit) -> bool {
-    if reach == Reach::LIGHT {
-        return true;
-    }
+    reach == Reach::LIGHT || strips_hold_at_most(view, blit, STRIPS_AT_MOST)
+}
+
+/// Whether what `blit` leaves bare of the screen holds no more than `most` elements: none,
+/// when it is paper.
+pub fn strips_hold_at_most(view: &PaintView, blit: &MotionBlit, most: usize) -> bool {
     let device = |side: f64| (side * view.dpr).round().max(1.0);
     let exposed = blit.exposed(device(view.width), device(view.height));
     if exposed.is_empty() {
@@ -601,7 +631,7 @@ pub fn strips_are_light(view: &PaintView, reach: Reach, blit: &MotionBlit) -> bo
         .elements
         .iter()
         .filter(|element| intersects_any(device_bounds(view, element), &exposed));
-    meeting.take(STRIPS_AT_MOST + 1).count() <= STRIPS_AT_MOST
+    meeting.take(most + 1).count() <= most
 }
 
 /// [`plan_motion`] for a frame of this `reach`.
@@ -696,7 +726,22 @@ pub fn plan_carry<'a>(painted: (LayerKey, Camera), view: &PaintView<'a>) -> Opti
 
 /// How much further out than the camera a picture repainted while zooming out is drawn —
 /// under [`MOTION_MAX_DRIFT`], so [`plan_motion`] takes it at once.
-const MOTION_AHEAD: f64 = 1.2;
+pub const MOTION_AHEAD: f64 = 1.2;
+
+/// And on a heavy frame ([`Reach::HEAVY`]), whose picture is shown stretched further than
+/// that: twice as far out, so that a zoom out is served by it for twice as long.
+pub const HEAVY_AHEAD: f64 = 2.0;
+
+/// How much further out than the camera a frame in motion may be painted, on a board of
+/// `elements`: what [`motion_cull`] makes room for. A board too small to have a heavy frame
+/// is never painted further out than a light one is.
+pub fn ahead_of(elements: usize) -> f64 {
+    if elements >= HEAVY_VIEW {
+        HEAVY_AHEAD
+    } else {
+        MOTION_AHEAD
+    }
+}
 
 /// While zooming out, the camera to repaint the layer for — `None` means the camera the
 /// frame is at.
@@ -714,6 +759,7 @@ pub fn motion_repaint_camera(
     now: Camera,
     width: f64,
     height: f64,
+    ahead: f64,
 ) -> Option<Camera> {
     const ZOOMING_OUT: f64 = 0.99;
     let ratio = now.scale / painted.scale;
@@ -728,7 +774,7 @@ pub fn motion_repaint_camera(
         still(painted.x, now.x, width),
         still(painted.y, now.y, height),
     );
-    let k = 1.0 / MOTION_AHEAD;
+    let k = 1.0 / ahead;
     Some(Camera {
         x: fx - (fx - now.x) * k,
         y: fy - (fy - now.y) * k,
@@ -737,11 +783,11 @@ pub fn motion_repaint_camera(
 }
 
 /// What a frame in motion takes from the scene: `visible` and as much around it as a
-/// picture [`motion_repaint_camera`] draws can show, since that picture is painted from
-/// the same frame.
-pub fn motion_cull(visible: WorldBounds) -> WorldBounds {
-    let margin_x = (visible.max_x - visible.min_x) * (MOTION_AHEAD - 1.0);
-    let margin_y = (visible.max_y - visible.min_y) * (MOTION_AHEAD - 1.0);
+/// picture [`motion_repaint_camera`] draws `ahead` can show, since that picture is painted
+/// from the same frame.
+pub fn motion_cull(visible: WorldBounds, ahead: f64) -> WorldBounds {
+    let margin_x = (visible.max_x - visible.min_x) * (ahead - 1.0);
+    let margin_y = (visible.max_y - visible.min_y) * (ahead - 1.0);
     WorldBounds {
         min_x: visible.min_x - margin_x,
         min_y: visible.min_y - margin_y,

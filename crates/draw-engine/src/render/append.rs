@@ -23,8 +23,9 @@ use crate::render::bounds::{intersects_viewport, render_bounds};
 use crate::render::ink::PaintedFor;
 use crate::render::opts::is_coloured_loop;
 use crate::render::scroll::{
-    chrome_digest, kept_key, layer_key, live_span, motion_repaint_camera, plan_carry, plan_layer,
-    plan_motion_within, strips_are_light, Carry, KeptPart, LayerKey, LayerPlan, MotionBlit, Reach,
+    chrome_digest, is_heavy_at, kept_key, layer_key, live_span, motion_repaint_camera, plan_carry,
+    plan_layer, plan_motion_within, strips_are_light, strips_hold_at_most, Carry, KeptPart,
+    LayerKey, LayerPlan, MotionBlit, Reach, HEAVY_AHEAD, HEAVY_VIEW, MOTION_AHEAD,
 };
 use crate::scene::{Change, DrawElement, DrawElementType, Scene};
 use crate::PaintView;
@@ -199,6 +200,28 @@ pub enum Kept<'a> {
     Carried(Carry<'a>),
     /// The board is painted whole, for this camera, further out than the frame's.
     Ahead(Camera),
+    /// It is shown as it is, bare where it does not reach, while the board for this camera,
+    /// further out than the frame's, is painted a part a frame ([`Slices`]): on a heavy
+    /// board, painted there in one frame, a zoom out stood still at each notch of the wheel.
+    Later(Camera),
+}
+
+/// What is done about the strips a kept picture does not reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Strips {
+    /// Painted for real, at every frame.
+    Painted,
+    /// Left as paper: the picture on its way has them.
+    Bare,
+}
+
+/// Whether a picture of `view` can be made a part a frame: of the board as it stands, with
+/// no hand on anything, no show, no ghost of another cel, and not for a film.
+fn is_made_in_parts(view: &PaintView) -> bool {
+    view.live.is_empty()
+        && !view.showing
+        && view.onion.is_empty()
+        && view.painted_for == PaintedFor::Board
 }
 
 /// How a frame is made while the camera moves and nothing is live: what becomes of the kept
@@ -215,10 +238,16 @@ pub struct MovingPlan<'a> {
 /// A carried picture is for the motion alone. Its parts are joined on whole pixels, which is
 /// not to the last level what painting it whole gives, so it is recorded with no base: nothing
 /// is painted on top of it, and [`plan_still`] does not take it for the board.
+///
+/// `later` is the camera of a picture already on its way ([`Kept::Later`]): it is gone on
+/// with for as long as it would serve this frame, so that a zoom out is not begun again at
+/// every step of it. Nothing is recorded for a picture on its way: the painter records it
+/// when it is whole.
 pub fn plan_moving<'a>(
     painted: &mut Option<(LayerKey, Camera)>,
     base: &mut Option<(PictureBase, u64)>,
     view: &PaintView<'a>,
+    later: Option<Camera>,
 ) -> Option<MovingPlan<'a>> {
     let (old_key, from) = (*painted)?;
     let key = layer_key(view);
@@ -231,7 +260,20 @@ pub fn plan_moving<'a>(
     let (width, height) = (device(view.width), device(view.height));
     let shown =
         |from: Camera| plan_motion_within(reach, from, view.camera, view.dpr, width, height);
-    if let Some(blit) = shown(from).filter(|blit| strips_are_light(view, reach, blit)) {
+    let kept = |reach: Reach| {
+        plan_motion_within(reach, from, view.camera, view.dpr, width, height)
+            .filter(|blit| strips_are_light(view, reach, blit))
+    };
+    // A pan blurs nothing, and a picture that lacks nothing of what the window shows is the
+    // board wherever it has gone: what it does not reach is paper. On a heavy board it is
+    // kept so. Slid half off the screen the frame is a light one, and carried, the picture
+    // was cut down to the window: the rest of the board was painted again to pan back to.
+    let panned = from.scale == view.camera.scale && view.scene.total_len() >= HEAVY_VIEW;
+    let whole = || {
+        plan_motion_within(Reach::HEAVY, from, view.camera, view.dpr, width, height)
+            .filter(|blit| panned && strips_hold_at_most(view, blit, 0))
+    };
+    if let Some(blit) = kept(reach).or_else(whole) {
         let kept = Kept::AsItIs;
         return Some(MovingPlan { kept, blit });
     }
@@ -244,13 +286,30 @@ pub fn plan_moving<'a>(
     }
     // Zooming out, the repaint is drawn further out than the camera, so the steps after this
     // one are served by it too.
-    let Some(ahead) = motion_repaint_camera(from, view.camera, view.width, view.height) else {
+    let further = |by: f64| motion_repaint_camera(from, view.camera, view.width, view.height, by);
+    // Heavy by what the picture further out would hold, too: a camera drawing back from a
+    // few things may have the crowd all around it.
+    let heavy = reach == Reach::HEAVY
+        || further(MOTION_AHEAD).is_some_and(|ahead| is_heavy_at(view, ahead));
+    let reach = if heavy { Reach::HEAVY } else { reach };
+    let shown =
+        |from: Camera| plan_motion_within(reach, from, view.camera, view.dpr, width, height);
+    let Some(ahead) = further(if heavy { HEAVY_AHEAD } else { MOTION_AHEAD }) else {
         // Neither carried nor drawn further out: strips too full for a heavy frame are
         // still less to paint than the board, for as long as a light frame would keep them.
         let blit = plan_motion_within(Reach::LIGHT, from, view.camera, view.dpr, width, height)?;
         let kept = Kept::AsItIs;
         return Some(MovingPlan { kept, blit });
     };
+    // A heavy board is not painted there in this frame: the picture it has is shown, and
+    // the one further out is made a part a frame.
+    if let Some(blit) = shown(from).filter(|_| heavy && is_made_in_parts(view)) {
+        let serves = |camera: &Camera| {
+            shown(*camera).is_some_and(|blit| strips_are_light(view, reach, &blit))
+        };
+        let kept = Kept::Later(later.filter(serves).unwrap_or(ahead));
+        return Some(MovingPlan { kept, blit });
+    }
     let blit = shown(ahead)?;
     let scale = ahead.scale;
     *painted = Some((LayerKey { scale, ..key }, ahead));
@@ -288,29 +347,34 @@ pub const SLICE_MS: f64 = 6.0;
 /// Where the kept picture is shown while the exact one of `view` is painted in [`Slices`], or
 /// `None` when that one is painted at once, as it always was: a frame that is not at rest, one
 /// with something live, a show, a film's, one light enough to paint inside a frame, and one the
-/// kept picture is not of, or does not cover but for strips that hold little
-/// ([`strips_are_light`]).
-pub fn plan_slices(painted: Option<(LayerKey, Camera)>, view: &PaintView) -> Option<MotionBlit> {
+/// kept picture is not of.
+///
+/// Nor one it does not cover but for strips that hold little ([`strips_are_light`]), unless
+/// the strips are `bare` already: the frames before this one left them so, for a picture on
+/// its way ([`Kept::Later`]), and they are left so until this one is whole.
+pub fn plan_slices(
+    painted: Option<(LayerKey, Camera)>,
+    view: &PaintView,
+    bare: bool,
+) -> Option<(MotionBlit, Strips)> {
     let (old_key, from) = painted?;
     let scale = old_key.scale;
-    let at_rest = !view.in_motion && view.live.is_empty() && !view.showing && view.onion.is_empty();
-    let on_the_board = view.painted_for == PaintedFor::Board;
     let reach = Reach::of(view);
-    if !at_rest || !on_the_board || reach != Reach::HEAVY {
+    if view.in_motion || !is_made_in_parts(view) || reach != Reach::HEAVY {
         return None;
     }
-    if old_key
-        != (LayerKey {
-            scale,
-            ..layer_key(view)
-        })
-    {
+    let key = layer_key(view);
+    if old_key != (LayerKey { scale, ..key }) {
         return None;
     }
     let device = |side: f64| (side * view.dpr).round().max(1.0);
     let (width, height) = (device(view.width), device(view.height));
-    plan_motion_within(reach, from, view.camera, view.dpr, width, height)
-        .filter(|blit| strips_are_light(view, reach, blit))
+    let blit = plan_motion_within(reach, from, view.camera, view.dpr, width, height)?;
+    if strips_are_light(view, reach, &blit) {
+        Some((blit, Strips::Painted))
+    } else {
+        bare.then_some((blit, Strips::Bare))
+    }
 }
 
 /// What to do with the kept picture when `view` is to be shown exactly. One without a base is

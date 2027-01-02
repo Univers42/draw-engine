@@ -586,3 +586,41 @@ test("a picture left in parts by what happens next is not what the board is left
     isPaintedWhole(heavy, what);
   }
 });
+
+/** 20,000 boxes over 1500 by 1100: a window of 800 by 600 has 5,700 of them, and more around. */
+function wideBoard() {
+  return Array.from({ length: 20000 }, (_, i) => {
+    const row = { y: Math.floor(i / 200) * 11, width: 5, height: 6 };
+    return element(`w${i}`, (i % 200) * 7.5, i % 2 ? RED : BLUE, row);
+  });
+}
+
+test("a heavy board drawn back from is painted further out a part a frame, and is whole at rest", () => {
+  const draws = {
+    "one notch": (engine) => engine.zoomAt(400, 300, 0.8),
+    // Long enough for the picture further out to be whole while the camera still moves.
+    "a long zoom": (engine) => {
+      for (let step = 0; step < 16; step += 1) {
+        engine.zoomAt(400, 300, 0.98);
+        turn();
+      }
+    },
+    "a zoom that turns back": (engine) => {
+      for (const by of [0.8, 0.9, 1.3, 1.2]) {
+        engine.zoomAt(400, 300, by);
+        turn();
+        turn();
+      }
+    },
+  };
+  for (const [what, back] of Object.entries(draws)) {
+    const wide = board(wideBoard());
+    wide.engine.paintStatsJson();
+    back(wide.engine);
+    settle();
+    const { mostElementsPainted } = wide.work();
+    assert.equal(mostElementsPainted, 2000, `${what}: what a frame paints at most`);
+    assert.deepEqual(wide.seen(RED, BLUE), [true, true], what);
+    isPaintedWhole(wide, what);
+  }
+});
