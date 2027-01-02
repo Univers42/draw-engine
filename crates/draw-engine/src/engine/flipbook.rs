@@ -125,6 +125,7 @@ impl DrawEngine {
                 self.scene
                     .iter_ordered()
                     .filter(|el| !el.is_deleted && is_frame(el))
+                    .filter(|el| el.film == source.film)
                     .filter(|el| el.path_step.is_some_and(|other| other > step))
                     .map(|el| {
                         let mut later = el.clone();
@@ -135,7 +136,7 @@ impl DrawEngine {
         }
         // Nobody has timed it: it says nothing, or only what the whole film is made with.
         let untimed = source.scene.clone().is_none_or(|mut timing| {
-            (timing.rate, timing.paper) = (None, None);
+            (timing.rate, timing.paper, timing.pen) = (None, None, None);
             timing.is_default()
         });
         if untimed {
@@ -146,6 +147,7 @@ impl DrawEngine {
                     .scene
                     .as_ref()
                     .and_then(|timing| timing.paper.clone()),
+                pen: source.scene.as_ref().and_then(|timing| timing.pen),
                 ..cel(None)
             });
             patches.push(first);

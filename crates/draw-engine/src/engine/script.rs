@@ -69,7 +69,12 @@ impl DrawEngine {
     /// The scenes are laid as a sheet (`scene_places`) under whatever is on the board
     /// already, and played after whatever scenes it already has. A line with nothing in
     /// it makes no scene; at most [`MAX_SCRIPT_SCENES`] are made. Their ids, in order.
-    pub fn add_scenes(&mut self, shape: SceneShape, lines: &[ScriptLine]) -> Vec<String> {
+    pub fn add_scenes(
+        &mut self,
+        shape: SceneShape,
+        lines: &[ScriptLine],
+        film: Option<&str>,
+    ) -> Vec<String> {
         let lines: Vec<&ScriptLine> = lines
             .iter()
             .filter(|line| !line.note.trim().is_empty())
@@ -85,15 +90,17 @@ impl DrawEngine {
         // it. When it has placed none, or only some, the frames nobody placed are played
         // last and in array order (`scene/playback.rs` › `scene_order`): the new ones,
         // unplaced too, are then simply last, where a step would put them before those.
+        let film = film.and_then(crate::scene::film::clean_film_name);
         let steps: Option<Vec<u32>> = self
             .scene
             .iter_ordered()
-            .filter(|element| !element.is_deleted && is_frame(element))
+            .filter(|element| !element.is_deleted && is_frame(element) && element.film == film)
             .map(|frame| frame.path_step)
             .collect();
-        let mut step = steps
-            .and_then(|steps| steps.into_iter().max())
-            .and_then(|last| last.checked_add(1));
+        let mut step = steps.and_then(|steps| match steps.into_iter().max() {
+            Some(last) => last.checked_add(1),
+            None => film.as_ref().map(|_| 0),
+        });
 
         let mut made: Vec<String> = Vec::with_capacity(lines.len());
         let mut captions: Vec<String> = Vec::with_capacity(lines.len());
@@ -108,6 +115,7 @@ impl DrawEngine {
                     .and_then(kept_name)
                     .unwrap_or_else(|| default_frame_name(self.scene.iter_ordered())),
             );
+            frame.film = film.clone();
             frame.path_step = step;
             step = step.and_then(|at| at.checked_add(1));
             let timing = frame.scene.get_or_insert_with(Default::default);

@@ -176,3 +176,29 @@ fn pictures_are_started_a_few_at_a_time_in_order_and_never_twice() {
     assert!(pictures_to_start(&wanted, |_| PictureState::Ready, 0, 3).is_empty());
     assert_eq!(PICTURES_AT_ONCE, 3);
 }
+
+#[test]
+fn the_scene_after_is_the_next_of_its_own_video() {
+    let mut scenes = film();
+    scenes
+        .iter_mut()
+        .find(|frame| frame.id == "b")
+        .unwrap()
+        .film = Some("Deck".into());
+    assert_eq!(
+        ids(&engine_with_scene(scenes).next_scene_pictures("a")),
+        ["c-1"]
+    );
+}
+
+#[test]
+fn a_picture_in_another_video_s_scene_is_never_waited_for() {
+    let mut other = frame("other", 0, 0.0);
+    other.film = Some("Deck".into());
+    let engine = engine_with_scene(vec![
+        other,
+        frame("one", 1, 0.0),
+        picture("photo", Some("other"), 0.0),
+    ]);
+    assert!(engine.scene_pictures("one").is_empty());
+}

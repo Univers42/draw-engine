@@ -50,6 +50,27 @@ pub(super) fn paint_bars(ctx: &CanvasRenderingContext2d, paper: &str, bars: &[Re
 
 #[wasm_bindgen(js_class = DrawEngine)]
 impl WasmEngine {
+    #[wasm_bindgen(js_name = putScenesInFilms)]
+    pub fn put_scenes_in_films(&self, json: &str) -> u32 {
+        let Ok(parts) = serde_json::from_str::<Vec<crate::FilmPart>>(json) else {
+            return 0;
+        };
+        let count = self.cell.borrow_mut().engine.put_scenes_in_films(&parts);
+        self.flush();
+        count as u32
+    }
+
+    #[wasm_bindgen(js_name = renameFilm)]
+    pub fn rename_film(&self, from: Option<String>, to: Option<String>) -> u32 {
+        let count = self
+            .cell
+            .borrow_mut()
+            .engine
+            .rename_film(from.as_deref(), to.as_deref());
+        self.flush();
+        count as u32
+    }
+
     /// What a film of this board is made with: `{ rate, paper }`, as JSON.
     #[wasm_bindgen(js_name = filmFactsJson)]
     pub fn film_facts_json(&self) -> String {
@@ -82,13 +103,14 @@ impl WasmEngine {
         shape: &str,
         short_side: f64,
         widest: Option<f64>,
+        of: Option<String>,
     ) -> Option<String> {
         let shape: FilmShape = serde_json::from_str(&format!("\"{shape}\"")).ok()?;
         let size = self
             .cell
             .borrow()
             .engine
-            .film_size(shape, short_side, widest)?;
+            .film_size(shape, short_side, widest, of.as_deref())?;
         serde_json::to_string(&size).ok()
     }
 

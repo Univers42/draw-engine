@@ -32,7 +32,6 @@ pub use edit::{
     FlipAxis, ZOrderMode,
 };
 pub use engine::CaptionAfter;
-pub use engine::EditOutcome;
 pub use engine::SelectionItem;
 pub use engine::{
     sampled_colour, NoPiece, PieceBegun, PieceFacts, Sampled, TracingFacts, TracingPicture,
@@ -50,6 +49,7 @@ pub use engine::{
     PointerKind, SceneBox, SceneSheet, TextEditLayout, TextEditRequest, TextEditSession,
     TurnedScene, WidthUnit, ERASER_SIZE_DEFAULT, ERASER_SIZE_MAX, ERASER_SIZE_MIN,
 };
+pub use engine::{EditOutcome, FilmPart};
 pub use export::{
     dark_mode_filter, elements_from_json, fit_thumbnail, font_face_files, insert_text_chunk,
     restore, scene_payload, scene_to_json, scene_to_svg, thumbnail_options, thumbnail_scale,

@@ -436,6 +436,7 @@ export interface DrawElement extends DrawElementStyle {
    * else, and on a frame nobody has placed.
    */
   pathStep?: number;
+  film?: string;
   /**
    * How this element comes in when its scene is played; absent is after the one before,
    * as its scene says everything in it enters — traced, when the scene says nothing.
@@ -790,6 +791,7 @@ export interface TextEditRequest {
  * pixels: a host lays the back of the scene, and the button that turns it, over these.
  */
 export interface SceneBox {
+  film?: string;
   id: string;
   /** The name painted over it, the generic one when it has none. */
   name: string;
@@ -1792,6 +1794,11 @@ export interface FilmFacts {
   rate: FilmRate;
   /** `null`: whatever paper the board has on this screen. */
   paper: string | null;
+}
+
+export interface FilmPart {
+  ids: readonly string[];
+  film: string | null;
 }
 
 /** The picture a film is made of (`filmSize`), in pixels. */

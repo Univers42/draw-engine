@@ -268,3 +268,41 @@ fn a_step_taken_at_the_end_of_what_a_number_holds_still_moves_the_other_on() {
     assert_eq!(step(&engine, "new"), Some(0));
     assert_eq!(step(&engine, "there"), Some(1));
 }
+
+#[test]
+fn a_place_counts_within_the_scene_s_own_video() {
+    let mut frames = ["a1", "b1", "a2", "b2"].map(|id| frame(id, Some(0)));
+    for (i, f) in frames.iter_mut().enumerate() {
+        f.path_step = Some(i as u32);
+        f.film = Some(f.id[..1].into());
+    }
+    let mut engine = engine_with_scene(frames.to_vec());
+    engine
+        .edit_elements(r#"{"edits":[{"id":"b2","scene":{"place":1}}]}"#)
+        .unwrap();
+    assert_eq!(step(&engine, "b2"), Some(0));
+    assert_eq!(step(&engine, "b1"), Some(1));
+    for f in [frames[0].clone(), frames[2].clone()] {
+        assert_eq!(named(&engine.get_scene(), &f.id), &f);
+    }
+}
+
+#[test]
+fn a_step_kept_through_an_insert_moves_on_only_scenes_of_its_own_video() {
+    let plain: Vec<_> = (0..6).map(|i| frame(&i.to_string(), Some(i))).collect();
+    let mut engine = engine_with_scene(plain.clone());
+    let deck: Vec<_> = (0..6)
+        .map(|i| {
+            let mut f = frame(&format!("slide{i}"), Some(i));
+            f.film = Some("Deck".into());
+            f
+        })
+        .collect();
+    add(&mut engine, &deck);
+    for f in plain {
+        assert_eq!(named(&engine.get_scene(), &f.id), &f);
+    }
+    for f in deck {
+        assert_eq!(step(&engine, &f.id), f.path_step);
+    }
+}

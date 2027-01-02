@@ -128,7 +128,7 @@ fn stroke(id: &str, frame: &str, length: f64) -> DrawElement {
 #[test]
 fn a_seven_sentence_script_becomes_seven_vertical_scenes_each_holding_its_sentence() {
     let mut engine = engine_with_measure(Vec::new());
-    let made = engine.add_scenes(SceneShape::Vertical, &script());
+    let made = engine.add_scenes(SceneShape::Vertical, &script(), None);
     assert_eq!(made.len(), 7, "a scene a sentence");
 
     // In order: as they were said, as the board lists them, and as they are played.
@@ -220,7 +220,7 @@ fn the_three_shapes_are_frames_of_their_own_proportions_and_nothing_is_stored_of
     ] {
         assert_eq!(shape.size(), (width, height));
         let mut engine = engine_with_measure(Vec::new());
-        let made = engine.add_scenes(shape, &script()[..2]);
+        let made = engine.add_scenes(shape, &script()[..2], None);
         for id in &made {
             let frame = get(&engine, id);
             assert_close(frame.width, width);
@@ -237,7 +237,7 @@ fn the_three_shapes_are_frames_of_their_own_proportions_and_nothing_is_stored_of
 fn one_undo_takes_all_of_it_away_and_one_redo_puts_it_back() {
     let mut engine = engine_with_measure(vec![box_at(0.0, 0.0, 200.0, 100.0)]);
     let before = engine.export_json();
-    let made = engine.add_scenes(SceneShape::Vertical, &script());
+    let made = engine.add_scenes(SceneShape::Vertical, &script(), None);
     assert_eq!(made.len(), 7);
     assert_eq!(engine.get_scene().len(), 15, "seven frames, seven captions");
     let after = content(&engine);
@@ -300,7 +300,7 @@ fn the_length_rule_is_a_typed_hold_then_a_voice_then_the_words_then_the_default(
 #[test]
 fn a_scene_from_a_script_lasts_what_its_words_say_and_never_less_than_its_drawing() {
     let mut engine = engine_with_measure(Vec::new());
-    let made = engine.add_scenes(SceneShape::Landscape, &script());
+    let made = engine.add_scenes(SceneShape::Landscape, &script(), None);
     for ((note, words), id) in SCRIPT.iter().zip(&made) {
         let plan = plan_of(&engine, id);
         assert!(plan.draw_ms > 0.0, "{note}: its caption is written in");
@@ -404,7 +404,7 @@ fn a_board_made_before_plays_to_the_bit_as_it_did_and_is_written_as_it_was() {
 #[test]
 fn the_sentence_and_its_length_are_on_the_wire_as_the_contract_spells_them() {
     let mut engine = engine_with_measure(Vec::new());
-    let made = engine.add_scenes(SceneShape::Square, &script()[3..4]);
+    let made = engine.add_scenes(SceneShape::Square, &script()[3..4], None);
     let json = engine.export_json();
     assert_eq!(
         written_scene(&json, &made[0]),
@@ -427,7 +427,7 @@ fn the_sentence_and_its_length_are_on_the_wire_as_the_contract_spells_them() {
 #[test]
 fn a_typed_hold_comes_before_the_words_and_letting_it_go_gives_them_back() {
     let mut engine = engine_with_measure(Vec::new());
-    let made = engine.add_scenes(SceneShape::Landscape, &script());
+    let made = engine.add_scenes(SceneShape::Landscape, &script(), None);
     let scene = made[2].clone();
     engine.select(vec![scene.clone()]);
 
@@ -524,7 +524,7 @@ fn letting_a_hold_go_on_a_scene_with_no_words_is_the_default_again() {
 #[test]
 fn a_reworded_sentence_changes_the_note_and_the_length_in_one_step() {
     let mut engine = engine_with_measure(Vec::new());
-    let made = engine.add_scenes(SceneShape::Landscape, &script());
+    let made = engine.add_scenes(SceneShape::Landscape, &script(), None);
     let scene = &made[3];
     let caption = children(&engine, scene)[0].clone();
 
@@ -577,7 +577,7 @@ fn a_reworded_sentence_changes_the_note_and_the_length_in_one_step() {
 #[test]
 fn a_caption_she_has_made_her_own_is_not_reworded_with_its_sentence() {
     let mut engine = engine_with_measure(Vec::new());
-    let made = engine.add_scenes(SceneShape::Landscape, &script());
+    let made = engine.add_scenes(SceneShape::Landscape, &script(), None);
     let said = |engine: &DrawEngine, scene: &str| children(engine, scene)[0].original_text.clone();
     // Reworded on the board: it is another text now, whatever becomes of the sentence.
     let own = children(&engine, &made[0])[0].id.clone();
@@ -611,7 +611,7 @@ fn new_scenes_go_under_what_is_there_and_after_the_scenes_the_path_has_placed() 
     second.path_step = Some(0);
     let loose = box_at(-300.0, 900.0, 200.0, 100.0);
     let mut engine = engine_with_measure(vec![first, second, loose]);
-    let made = engine.add_scenes(SceneShape::Landscape, &script()[..3]);
+    let made = engine.add_scenes(SceneShape::Landscape, &script()[..3], None);
 
     let old: Vec<DrawElement> = engine
         .get_scene()
@@ -640,7 +640,7 @@ fn new_scenes_go_under_what_is_there_and_after_the_scenes_the_path_has_placed() 
 
     // With no path, none is made up: the order the frames were made in is the order.
     let mut engine = engine_with_measure(vec![frame("only", 0.0)]);
-    let made = engine.add_scenes(SceneShape::Landscape, &script()[..2]);
+    let made = engine.add_scenes(SceneShape::Landscape, &script()[..2], None);
     assert!(made.iter().all(|id| get(&engine, id).path_step.is_none()));
     let ordered = engine.get_scene();
     assert_eq!(
@@ -710,6 +710,7 @@ fn empty_lines_make_no_scene_a_name_is_kept_and_a_script_has_a_most() {
             named("", Some("Nothing")),
             named("Au revoir.", Some("   ")),
         ],
+        None,
     );
     assert_eq!(made.len(), 2);
     assert_eq!(
@@ -725,9 +726,9 @@ fn empty_lines_make_no_scene_a_name_is_kept_and_a_script_has_a_most() {
     // Nothing at all: nothing done, and no step taken.
     let before = engine.export_json();
     assert!(engine
-        .add_scenes(SceneShape::Square, &[named(" ", None)])
+        .add_scenes(SceneShape::Square, &[named(" ", None)], None)
         .is_empty());
-    assert!(engine.add_scenes(SceneShape::Square, &[]).is_empty());
+    assert!(engine.add_scenes(SceneShape::Square, &[], None).is_empty());
     assert_eq!(engine.export_json(), before);
 
     let many: Vec<ScriptLine> = (0..MAX_SCRIPT_SCENES + 25)
@@ -735,7 +736,7 @@ fn empty_lines_make_no_scene_a_name_is_kept_and_a_script_has_a_most() {
         .collect();
     let mut engine = engine_with_measure(Vec::new());
     assert_eq!(
-        engine.add_scenes(SceneShape::Landscape, &many).len(),
+        engine.add_scenes(SceneShape::Landscape, &many, None).len(),
         MAX_SCRIPT_SCENES
     );
 }
@@ -758,6 +759,7 @@ fn a_sentence_is_cut_to_what_a_text_may_hold_and_never_inside_a_character() {
             words: 1,
             name: None,
         }],
+        None,
     );
     let note = get(&engine, &made[0]).scene.and_then(|scene| scene.note);
     assert_eq!(
@@ -778,7 +780,7 @@ fn a_reworded_scene_takes_its_new_name_in_the_same_step_and_says_what_its_captio
             ..line
         })
         .collect();
-    let made = engine.add_scenes(SceneShape::Landscape, &script);
+    let made = engine.add_scenes(SceneShape::Landscape, &script, None);
     let name = |engine: &DrawEngine, scene: &str| get(engine, scene).name;
     let said = |engine: &DrawEngine, scene: &str| children(engine, scene)[0].original_text.clone();
 
@@ -857,6 +859,7 @@ fn a_sentence_cut_short_right_after_a_space_still_finds_its_caption() {
             words: 2,
             name: None,
         }],
+        None,
     );
     assert!(engine.set_scene_note(&made[0], "Plus court.", 2));
     let caption = children(&engine, &made[0]).remove(0);
@@ -876,6 +879,7 @@ fn a_caption_taller_than_its_scene_shrinks_onto_the_foot_it_stood_on() {
             words: 30,
             name: None,
         }],
+        None,
     );
     let frame = get(&engine, &made[0]);
     let before = children(&engine, &made[0]).remove(0);
@@ -887,4 +891,35 @@ fn a_caption_taller_than_its_scene_shrinks_onto_the_foot_it_stood_on() {
     let after = get(&engine, &before.id);
     assert_close(after.y + after.height, before.y + before.height);
     assert!(after.y > frame.y, "above the picture, at {}", after.y);
+}
+
+#[test]
+fn new_scenes_of_a_video_come_after_its_own_scenes_whatever_the_rest_of_the_board_has_placed() {
+    let mut own = frame("own", 0.0);
+    own.film = Some("Deck".into());
+    own.path_step = Some(3);
+    let mut engine = engine_with_measure(vec![own, frame("other", 500.0)]);
+    let made = engine.add_scenes(SceneShape::Square, &script()[..1], Some("Deck"));
+    assert_eq!(get(&engine, &made[0]).path_step, Some(4));
+}
+
+#[test]
+fn the_first_scenes_of_a_new_video_are_numbered_from_nought() {
+    let mut engine = engine_with_measure(vec![frame("other", 0.0)]);
+    let made = engine.add_scenes(SceneShape::Square, &script()[..2], Some(" Deck "));
+    for (i, id) in made.iter().enumerate() {
+        let frame = get(&engine, id);
+        assert_eq!(frame.path_step, Some(i as u32));
+        assert_eq!(frame.film.as_deref(), Some("Deck"));
+    }
+    assert_eq!(made.len(), 2);
+}
+
+#[test]
+fn one_undo_takes_back_the_scenes_and_the_video_they_made() {
+    let mut engine = engine_with_measure(vec![]);
+    let made = engine.add_scenes(SceneShape::Square, &script()[..2], Some("Deck"));
+    assert_eq!(made.len(), 2);
+    engine.undo();
+    assert!(engine.get_scene().iter().all(|el| el.is_deleted));
 }

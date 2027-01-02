@@ -9,7 +9,7 @@
 
 use crate::engine::DrawEngine;
 use crate::scene::element::bump_version;
-use crate::scene::playback::{scene_order, MAX_PATH_STEP};
+use crate::scene::playback::{film_order, MAX_PATH_STEP};
 use crate::scene::{is_frame, DrawElement};
 
 impl DrawEngine {
@@ -42,7 +42,8 @@ impl DrawEngine {
     /// Scenes list does with a stop that is dragged (`presentation.ts` › `moveStop`), and
     /// through its call. A scene that is there already is not written.
     pub(super) fn move_scene_to(&mut self, id: &str, place: usize) {
-        let mut order: Vec<String> = scene_order(self.scene.iter_ordered())
+        let film = self.scene.get(id).and_then(crate::scene::film::film_of);
+        let mut order: Vec<String> = film_order(self.scene.iter_ordered(), film)
             .into_iter()
             .map(str::to_owned)
             .collect();
@@ -65,19 +66,31 @@ impl DrawEngine {
     /// The steps are counted wider than they are kept: a step may be the largest its number
     /// can say, and the one after it has to be counted before all are numbered anew.
     pub(super) fn take_steps(&mut self, newcomers: &mut [DrawElement], steps: &[Option<u32>]) {
-        let mut coming: Vec<(u64, usize)> = steps
-            .iter()
-            .enumerate()
-            .filter_map(|(at, step)| Some((u64::from((*step)?), at)))
-            .collect();
-        if coming.is_empty() {
-            return;
+        let mut groups = std::collections::BTreeMap::<Option<String>, Vec<(u64, usize)>>::new();
+        for (at, step) in steps.iter().enumerate() {
+            if let Some(step) = step {
+                groups
+                    .entry(newcomers[at].film.clone())
+                    .or_default()
+                    .push((u64::from(*step), at));
+            }
         }
+        for (film, coming) in groups {
+            self.take_film_steps(newcomers, film.as_deref(), coming);
+        }
+    }
+
+    fn take_film_steps(
+        &mut self,
+        newcomers: &mut [DrawElement],
+        film: Option<&str>,
+        mut coming: Vec<(u64, usize)>,
+    ) {
         coming.sort_by_key(|(step, _)| *step);
         let mut there: Vec<(u64, String)> = self
             .scene
             .iter_ordered()
-            .filter(|el| !el.is_deleted && is_frame(el))
+            .filter(|el| !el.is_deleted && is_frame(el) && el.film.as_deref() == film)
             .filter_map(|el| Some((u64::from(el.path_step?), el.id.clone())))
             .collect();
         there.sort_by_key(|(step, _)| *step);

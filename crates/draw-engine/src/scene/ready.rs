@@ -11,9 +11,10 @@
 //! No oracle: Excalidraw plays nothing.
 
 use super::element::DrawElement;
+use super::film::film_of;
 use super::frame::is_frame;
 use super::image::is_image;
-use super::playback::scene_order;
+use super::playback::{film_order, frames_of_other_films};
 
 /// How many pictures may be decoding at one moment.
 ///
@@ -83,14 +84,16 @@ pub fn scene_pictures<'a>(
     ordered: impl Iterator<Item = &'a DrawElement> + Clone,
     frame_id: &str,
 ) -> Vec<&'a DrawElement> {
-    let order = scene_order(ordered.clone());
-    let Some(at) = order.iter().position(|id| *id == frame_id) else {
-        return Vec::new();
-    };
     let Some(frame) = ordered
         .clone()
         .find(|element| is_frame(element) && element.id == frame_id)
     else {
+        return Vec::new();
+    };
+    let film = film_of(frame);
+    let other_films = frames_of_other_films(ordered.clone(), film);
+    let order = film_order(ordered.clone(), film);
+    let Some(at) = order.iter().position(|id| *id == frame_id) else {
         return Vec::new();
     };
     let [left, top, right, bottom] = stored_box(frame);
@@ -108,6 +111,7 @@ pub fn scene_pictures<'a>(
             Some(own) if own == frame_id => true,
             // A scene still to come is blank; one already told, or a frame that is gone,
             // is as what is in no scene: there, if it is in the picture.
+            Some(other) if other_films.contains(other) => false,
             Some(other) => {
                 order
                     .iter()
@@ -126,7 +130,11 @@ pub fn next_scene_pictures<'a>(
     ordered: impl Iterator<Item = &'a DrawElement> + Clone,
     frame_id: &str,
 ) -> Vec<&'a DrawElement> {
-    let order = scene_order(ordered.clone());
+    let film = ordered
+        .clone()
+        .find(|el| el.id == frame_id)
+        .and_then(film_of);
+    let order = film_order(ordered.clone(), film);
     let next = order
         .iter()
         .position(|id| *id == frame_id)

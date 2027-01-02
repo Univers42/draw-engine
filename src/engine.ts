@@ -40,6 +40,7 @@ import type {
   EraserMode,
   FigureParams,
   FilmFacts,
+  FilmPart,
   FilmRate,
   FilmShape,
   FilmSize,
@@ -1733,14 +1734,26 @@ export class DrawEngine {
     return this.inner.setFilm(JSON.stringify(patch));
   }
 
+  putScenesInFilms(parts: readonly FilmPart[]): number {
+    return this.inner.putScenesInFilms(JSON.stringify(parts));
+  }
+
+  putScenesInFilm(ids: readonly string[], film: string | null): number {
+    return this.putScenesInFilms([{ ids, film }]);
+  }
+
+  renameFilm(from: string | null, to: string | null): number {
+    return this.inner.renameFilm(from ?? undefined, to ?? undefined);
+  }
+
   /**
    * The picture a film of this board is made of, for a shape and a short side in pixels:
    * its size, both sides even, and how many scenes are of another shape and lie in it with
    * paper either side. With `widest`, no wider than that, and as short as that makes it.
-   * `null` when the board has no scene.
+   * With `ofScene`, measures only its video. An absent scene gives `null`.
    */
-  filmSize(shape: FilmShape, shortSide: number, widest?: number): FilmSize | null {
-    const json = this.inner.filmSizeJson(shape, shortSide, widest);
+  filmSize(shape: FilmShape, shortSide: number, widest?: number, ofScene?: string): FilmSize | null {
+    const json = this.inner.filmSizeJson(shape, shortSide, widest, ofScene);
     return json === undefined ? null : (JSON.parse(json) as FilmSize);
   }
 
@@ -1819,9 +1832,9 @@ export class DrawEngine {
    * away. A sentence with nothing in it makes no scene, and at most `MAX_SCRIPT_SCENES`
    * are made. The new frames' ids, in order.
    */
-  addScenes(shape: SceneShape, script: readonly ScriptLine[]): string[] {
+  addScenes(shape: SceneShape, script: readonly ScriptLine[], film?: string): string[] {
     return parseJson<string[]>(
-      this.inner.addScenesJson(JSON.stringify({ shape, scenes: script })),
+      this.inner.addScenesJson(JSON.stringify({ shape, scenes: script, film })),
       [],
     );
   }

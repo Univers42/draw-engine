@@ -27,9 +27,9 @@ use crate::scene::draw_plan::DrawOrder;
 use crate::scene::length::{length_says, LengthFrom, LengthSays};
 use crate::scene::motion::{Motion, MotionAmount, MotionKind, Moved};
 use crate::scene::playback::{
-    cues_end, on_step, resolved_transition, reveal_at, scene_cues, scene_order, scene_step_ms,
-    EnterKind, EnterSpeed, Entrance, Leave, Reveal, SceneTiming, SceneTransition, WipeFrom,
-    MAX_HOLD_MS, MAX_SCENE_STEP,
+    cues_end, film_order, frames_of_other_films, on_step, resolved_transition, reveal_at,
+    scene_cues, scene_step_ms, EnterKind, EnterSpeed, Entrance, Leave, Reveal, SceneTiming,
+    SceneTransition, WipeFrom, MAX_HOLD_MS, MAX_SCENE_STEP,
 };
 use crate::scene::rig::{acts_done_ms, ACTED_HOLD_MS};
 use crate::scene::{frame_children, is_frame, DrawElement};
@@ -245,7 +245,12 @@ impl DrawEngine {
         // The scenes after this one are still blank paper. A story that opens on an
         // overview would otherwise show every scene before it is told, and a scene nested
         // in this one would be there before the camera ever went to it.
-        let order = scene_order(self.scene.iter_ordered());
+        let film = self
+            .scene
+            .get(frame_id)
+            .and_then(crate::scene::film::film_of);
+        let order = film_order(self.scene.iter_ordered(), film);
+        let other = frames_of_other_films(self.scene.iter_ordered(), film);
         if let Some(at) = order.iter().position(|id| *id == frame_id) {
             let later: std::collections::HashSet<&str> = order[at + 1..].iter().copied().collect();
             // And what was told to leave a scene before this one has left it: a scene
@@ -263,7 +268,9 @@ impl DrawEngine {
             for element in self.scene.iter_ordered().filter(|element| {
                 !element.is_deleted
                     && element.frame_id.as_deref().is_some_and(|frame| {
-                        later.contains(frame) || (earlier.contains(frame) && left(element))
+                        other.contains(frame)
+                            || later.contains(frame)
+                            || (earlier.contains(frame) && left(element))
                     })
             }) {
                 reveal.insert(element.id.clone(), blank);
@@ -271,7 +278,7 @@ impl DrawEngine {
         }
         // A frame is a camera, not a drawing: while a scene is played none of them has a
         // border, and none has a name (`frame.rs` › `frame_chrome`).
-        for frame in order {
+        for frame in order.into_iter().chain(other) {
             reveal.insert(frame.to_owned(), blank);
         }
         self.scene_clock = t_ms;

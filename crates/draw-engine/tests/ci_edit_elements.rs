@@ -702,3 +702,20 @@ fn a_thing_sized_or_turned_by_number_changes_no_frame() {
     engine.edit_elements(&edits(serde_json::json!([{ "id": "loose", "angle": 90 }])));
     assert_eq!(get(&engine, "loose").frame_id, None);
 }
+
+#[test]
+fn says_which_video_a_scene_is_in_and_an_empty_name_takes_it_out() {
+    let mut engine = engine_with_scene(vec![named(frame_at_origin(100.0), "one")]);
+    for (value, expected) in [
+        (serde_json::json!(" A "), Some("A")),
+        (serde_json::Value::Null, Some("A")),
+        (serde_json::json!(""), None),
+    ] {
+        engine
+            .edit_elements(&edits(
+                serde_json::json!([{"id":"one","scene":{"film":value}}]),
+            ))
+            .unwrap();
+        assert_eq!(get(&engine, "one").film.as_deref(), expected);
+    }
+}

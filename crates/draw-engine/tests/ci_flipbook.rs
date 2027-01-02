@@ -317,3 +317,40 @@ fn duplicate_as_next_keeps_a_thing_that_sticks_out() {
     assert_eq!(copy.frame_id, Some(made));
     assert_eq!(get(&engine, "a").frame_id.as_deref(), Some("one"));
 }
+
+#[test]
+fn a_cel_is_of_the_video_of_the_frame_it_follows() {
+    let mut one = frame("one", 0.0);
+    one.film = Some("Deck".into());
+    let mut engine = engine_with_scene(vec![one]);
+    engine.select(vec!["one".into()]);
+    let made = engine.add_next_frame(false).unwrap();
+    assert_eq!(get(&engine, &made).film.as_deref(), Some("Deck"));
+}
+
+#[test]
+fn a_cel_moves_down_only_the_scenes_of_its_own_video() {
+    let mut frames = ["a", "b", "c"].map(|id| frame(id, 0.0));
+    for (i, f) in frames.iter_mut().enumerate() {
+        f.path_step = Some(i as u32);
+    }
+    frames[1].film = Some("Other".into());
+    let mut engine = engine_with_scene(frames.to_vec());
+    engine.select(vec!["a".into()]);
+    let made = engine.add_next_frame(false).unwrap();
+    assert_eq!(get(&engine, &made).path_step, Some(1));
+    assert_eq!(get(&engine, "b"), frames[1]);
+    assert_eq!(get(&engine, "c").path_step, Some(3));
+}
+
+#[test]
+fn the_first_drawing_becomes_a_cel_on_a_board_with_a_hand_chosen() {
+    let mut engine = engine_with_scene(vec![frame("one", 0.0)]);
+    engine.set_draws_with(Some(DrawsWith::Right));
+    engine.select(vec!["one".into()]);
+    engine.add_next_frame(false).unwrap();
+    let first = get(&engine, "one").scene.unwrap();
+    assert_eq!(first.instant, Some(true));
+    assert_eq!(first.hold, Some(CEL_HOLD_MS));
+    assert_eq!(first.pen, Some(DrawsWith::Right));
+}

@@ -739,6 +739,13 @@ pub struct DrawElement {
     /// after the placed ones, in the order they were made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_step: Option<u32>,
+    /// The video this frame plays in. An absent name is the unnamed video.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::scene::film::read_film_name"
+    )]
+    pub film: Option<String>,
     /// How this element comes in when its scene is played (`scene/playback.rs`). `None`
     /// on everything nobody has animated — which is traced as it was drawn, after the
     /// element before it — and on every element saved before playback existed.
@@ -1055,6 +1062,7 @@ pub fn create_element(
         frame_id: None,
         name: None,
         path_step: None,
+        film: None,
         enter: None,
         leave: None,
         scene: None,
