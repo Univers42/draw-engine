@@ -61,21 +61,24 @@ impl DrawEngine {
     /// order among themselves. One that is taken is the newcomer's, as a stop moved onto
     /// another's place has it in the path editor; the frame that had it moves on by one, and
     /// so does each one that is then in the way, and no other. Commits nothing.
+    ///
+    /// The steps are counted wider than they are kept: a step may be the largest its number
+    /// can say, and the one after it has to be counted before all are numbered anew.
     pub(super) fn take_steps(&mut self, newcomers: &mut [DrawElement], steps: &[Option<u32>]) {
-        let mut coming: Vec<(u32, usize)> = steps
+        let mut coming: Vec<(u64, usize)> = steps
             .iter()
             .enumerate()
-            .filter_map(|(at, step)| Some(((*step)?, at)))
+            .filter_map(|(at, step)| Some((u64::from((*step)?), at)))
             .collect();
         if coming.is_empty() {
             return;
         }
         coming.sort_by_key(|(step, _)| *step);
-        let mut there: Vec<(u32, String)> = self
+        let mut there: Vec<(u64, String)> = self
             .scene
             .iter_ordered()
             .filter(|el| !el.is_deleted && is_frame(el))
-            .filter_map(|el| Some((el.path_step?, el.id.clone())))
+            .filter_map(|el| Some((u64::from(el.path_step?), el.id.clone())))
             .collect();
         there.sort_by_key(|(step, _)| *step);
 
@@ -92,9 +95,9 @@ impl DrawEngine {
             }
         }
         // Past the last step a document can hold, every one is numbered anew, in order.
-        let last = |list: Option<u32>| list.is_some_and(|step| step > MAX_PATH_STEP);
+        let last = |list: Option<u64>| list.is_some_and(|step| step > u64::from(MAX_PATH_STEP));
         if last(coming.last().map(|(step, _)| *step)) || last(there.last().map(|(step, _)| *step)) {
-            let mut all: Vec<&mut u32> = coming.iter_mut().map(|(step, _)| step).collect();
+            let mut all: Vec<&mut u64> = coming.iter_mut().map(|(step, _)| step).collect();
             all.extend(there.iter_mut().map(|(step, _)| step));
             all.sort();
             for (step, held) in (0..).zip(all) {
@@ -102,10 +105,13 @@ impl DrawEngine {
             }
         }
 
+        // None is past the most a document holds now, so each fits the number it is kept in.
+        let kept = |step: u64| u32::try_from(step).unwrap_or(MAX_PATH_STEP);
         for (step, at) in coming {
-            newcomers[at].path_step = Some(step);
+            newcomers[at].path_step = Some(kept(step));
         }
         for (step, id) in there {
+            let step = kept(step);
             let moved = self.scene.get(&id).filter(|el| el.path_step != Some(step));
             if let Some(mut moved) = moved.cloned() {
                 moved.path_step = Some(step);

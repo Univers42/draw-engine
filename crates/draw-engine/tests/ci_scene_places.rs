@@ -241,3 +241,30 @@ fn a_place_past_either_end_is_that_end() {
         .expect("nothing is in hand");
     assert_eq!(order(&engine), ["c", "b", "a"], "before the first is first");
 }
+
+#[test]
+fn steps_at_the_end_of_what_a_number_holds_keep_their_order() {
+    // One before the largest a step's number can say: the third of them would need a step
+    // that number cannot hold.
+    let far = u32::MAX - 1;
+    let mut engine = DrawEngine::new();
+    add(
+        &mut engine,
+        &["a", "b", "c"].map(|name| frame(name, Some(far))),
+    );
+    assert_eq!(order(&engine), ["a", "b", "c"]);
+    assert_eq!(
+        ["a", "b", "c"].map(|name| step(&engine, name)),
+        [Some(0), Some(1), Some(2)],
+        "numbered anew, in the order they came"
+    );
+}
+
+#[test]
+fn a_step_taken_at_the_end_of_what_a_number_holds_still_moves_the_other_on() {
+    let mut engine = engine_with_scene(vec![frame("there", Some(u32::MAX))]);
+    add(&mut engine, &[frame("new", Some(u32::MAX))]);
+    assert_eq!(order(&engine), ["new", "there"]);
+    assert_eq!(step(&engine, "new"), Some(0));
+    assert_eq!(step(&engine, "there"), Some(1));
+}
