@@ -7,7 +7,7 @@ use crate::engine::DrawEngine;
 use crate::export::scene_to_json;
 use crate::interaction::DrawTool;
 use crate::scene::geometry::scene_outline_bounds;
-use crate::scene::{DrawElement, DrawElementType};
+use crate::scene::{is_frame, DrawElement, DrawElementType};
 use crate::text::layout::{self, Laid};
 
 /// The smallest an imported label is set to fit its shape: the converter's own floor
@@ -465,6 +465,15 @@ impl DrawEngine {
         self.place_json(json, at, true)
     }
 
+    /// [`Self::insert_json`] for scenes written by a program — an AI, through the host's link
+    /// or its dialog — which says where each plays: a frame with a `pathStep` keeps it, where
+    /// a paste's copy starts off the path. A step that is taken is the newcomer's, and what
+    /// was there moves on ([`Self::take_steps`]), in the same step of undo.
+    pub fn insert_scenes(&mut self, json: &str, at: Option<(f64, f64)>) -> bool {
+        crate::elements_from_json(json)
+            .is_some_and(|source| self.place_on_path(source, at, true, true))
+    }
+
     /// `text` laid out, a point smaller at a time while at its size it would grow the shape it
     /// labels, down to [`MIN_IMPORTED_LABEL_SIZE`] — past that the shape grows, as the oracle's
     /// always does. Each size is wrapped anew, so the largest that fits is the one found.
@@ -602,6 +611,23 @@ impl DrawEngine {
         at: Option<(f64, f64)>,
         lay_out: bool,
     ) -> bool {
+        self.place_on_path(source, at, lay_out, false)
+    }
+
+    /// [`Self::place_elements`], the frames at the steps they came with when `keep_steps`.
+    fn place_on_path(
+        &mut self,
+        source: Vec<DrawElement>,
+        at: Option<(f64, f64)>,
+        lay_out: bool,
+        keep_steps: bool,
+    ) -> bool {
+        // In the order of the copies, which are of what is not deleted.
+        let steps: Vec<Option<u32>> = source
+            .iter()
+            .filter(|el| !el.is_deleted)
+            .map(|el| el.path_step.filter(|_| keep_steps && is_frame(el)))
+            .collect();
         let mut offset_x = super::PASTE_OFFSET * self.unit();
         let mut offset_y = super::PASTE_OFFSET * self.unit();
         if let (Some((x, y)), Some(bounds)) = (at, scene_outline_bounds(&source)) {
@@ -627,6 +653,7 @@ impl DrawEngine {
             return false;
         }
         self.settle_pins(&mut pasted);
+        self.take_steps(&mut pasted, &steps);
         let ids: Vec<String> = pasted.iter().map(|el| el.id.clone()).collect();
         let texts: Vec<DrawElement> = pasted
             .iter()

@@ -1270,6 +1270,10 @@ fn leaving<'a>(
     }
 }
 
+/// The furthest along the path a frame can say it is: what a saved document may hold, the
+/// contract's own bound on `pathStep` (`packages/contract/src/element.ts`).
+pub const MAX_PATH_STEP: u32 = 20_000;
+
 /// The scenes in the order they are played: by the step the path gave each, then, for the
 /// frames nobody placed, in the order they were made. The host's `slidesFromScene`
 /// (`apps/web/src/lib/draw-chrome/presentation.ts`), which orders the slides; here for

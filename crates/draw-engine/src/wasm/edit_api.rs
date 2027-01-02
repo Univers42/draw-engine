@@ -97,6 +97,14 @@ impl WasmEngine {
         ok
     }
 
+    /// [`DrawEngine::insert_scenes`]: `insertJson`, each frame at the step it came with.
+    #[wasm_bindgen(js_name = insertScenes)]
+    pub fn insert_scenes(&self, json: &str, x: Option<f64>, y: Option<f64>) -> bool {
+        let ok = self.cell.borrow_mut().engine.insert_scenes(json, x.zip(y));
+        self.flush();
+        ok
+    }
+
     /// Track B: the command palette's "Add rectangle / diamond / ellipse" — a default-sized
     /// shape centred at the **screen** point `(sx, sy)`, selected, one step of history
     /// (`DrawEngine::insert_default_shape`). `undefined` for any kind the palette does not
