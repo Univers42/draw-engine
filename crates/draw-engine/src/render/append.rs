@@ -27,6 +27,7 @@ use crate::render::scroll::{
     plan_layer, plan_motion_within, strips_are_light, strips_hold_at_most, Carry, KeptPart,
     LayerKey, LayerPlan, MotionBlit, Reach, HEAVY_AHEAD, HEAVY_VIEW, MOTION_AHEAD,
 };
+use crate::scene::geometry::Rect;
 use crate::scene::{Change, DrawElement, DrawElementType, Scene};
 use crate::PaintView;
 
@@ -218,10 +219,12 @@ pub enum Strips {
 /// Whether a picture of `view` can be made a part a frame: of the board as it stands, with
 /// no hand on anything, no show, no ghost of another cel, and not for a film.
 fn is_made_in_parts(view: &PaintView) -> bool {
-    view.live.is_empty()
-        && !view.showing
-        && view.onion.is_empty()
-        && view.painted_for == PaintedFor::Board
+    view.live.is_empty() && is_made_in_parts_of(view)
+}
+
+/// [`is_made_in_parts`], whether or not a hand is on something.
+fn is_made_in_parts_of(view: &PaintView) -> bool {
+    !view.showing && view.onion.is_empty() && view.painted_for == PaintedFor::Board
 }
 
 /// How a frame is made while the camera moves and nothing is live: what becomes of the kept
@@ -392,6 +395,167 @@ pub fn plan_slices(
     }
 }
 
+/// How many separate parts a picture is repaired in. More are repaired as one: the box
+/// round them all.
+const REPAIRS_AT_MOST: usize = 32;
+
+/// The content of a picture that holds what is live as it was shown
+/// ([`Repair::live`]), which is no revision of a scene: the board at rest is never that
+/// picture as it is, and it is the layer below nothing.
+pub const HOLDS_LIVE: u64 = u64::MAX;
+
+/// Where a kept picture is painted again ([`plan_repair`]), in whole device pixels.
+pub struct Repair {
+    pub parts: Vec<Rect>,
+    /// Those of them something live is shown in, or was before it was live. The next repair
+    /// paints them again whatever the journal says: nothing in it speaks of a peer's
+    /// preview, of the pieces an eraser leaves before the release, of what stands still and
+    /// is cut off by what moves.
+    pub live: Vec<Rect>,
+}
+
+/// `world` in the window of `view`, in whole device pixels and those an edge is smoothed
+/// over: a part that ends inside a pixel leaves it a blend of what was there and what is.
+/// `None` for what is outside the window.
+fn device_part(view: &PaintView, world: WorldBounds) -> Option<Rect> {
+    let device = |side: f64| (side * view.dpr).round().max(1.0);
+    let (width, height) = (device(view.width), device(view.height));
+    let from = crate::world_to_screen(view.camera, world.min_x, world.min_y);
+    let to = crate::world_to_screen(view.camera, world.max_x, world.max_y);
+    let x = ((from.x * view.dpr).floor() - 2.0).max(0.0);
+    let y = ((from.y * view.dpr).floor() - 2.0).max(0.0);
+    let right = ((to.x * view.dpr).ceil() + 2.0).min(width);
+    let bottom = ((to.y * view.dpr).ceil() + 2.0).min(height);
+    let part = Rect {
+        x,
+        y,
+        width: right - x,
+        height: bottom - y,
+    };
+    // A box that is not a number is the whole window.
+    let part = if part.width.is_nan() || part.height.is_nan() {
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width,
+            height,
+        }
+    } else {
+        part
+    };
+    (part.width > 0.0 && part.height > 0.0).then_some(part)
+}
+
+/// The parts of the kept picture that are no longer the board, when it can be repaired there
+/// instead of painted again; `None` when it is painted again.
+///
+/// A board too heavy to paint inside a frame was painted whole for every change to something
+/// in its picture: a shape picked up, and put down, a colour, a peer's edit. The scene's
+/// journal says what changed since the picture and where each thing was
+/// ([`Scene::was_since`]); where it was and where it is are cleared and painted again, with
+/// everything that has ink there, in the order of the stack ([`is_inked_in`]). The rest of the
+/// picture is the board already.
+///
+/// What is live is another picture at every frame, and not all of it by the journal: it is
+/// painted again where it is shown, where the scene has it, and where the repair before this
+/// one showed it — `lifted`, of a picture that [`HOLDS_LIVE`].
+///
+/// Not a light board, which is painted inside a frame. Not a camera that moves, a show, a
+/// ghost of another cel, a film: those have their own pictures. Not a picture that is not
+/// the whole board where the camera is, nor one the journal no longer reaches, nor after a
+/// change of order that is not said of its elements. And not when the parts hold more than
+/// a frame paints of a board ([`SLICE_AT_MOST`]).
+pub fn plan_repair(
+    painted: Option<(LayerKey, Camera)>,
+    base: Option<&(PictureBase, u64)>,
+    view: &PaintView,
+    lifted: &[Rect],
+) -> Option<Repair> {
+    let (old_key, camera) = painted?;
+    let (base, digest) = base?;
+    let content = old_key.content;
+    let same = old_key
+        == (LayerKey {
+            content,
+            ..layer_key(view)
+        })
+        && camera == view.camera;
+    let heavy = view.scene.total_len() >= HEAVY_VIEW;
+    if !heavy || view.in_motion || !is_made_in_parts_of(view) || !same {
+        return None;
+    }
+    if !base.left_out.is_empty() || *digest != chrome_digest(view) {
+        return None;
+    }
+    if view.live.len() > SLICE_AT_MOST {
+        return None;
+    }
+    let changes = view.scene.changes_since(base.revision)?;
+    let was = view.scene.was_since(base.revision)?;
+    let add = |parts: &mut Vec<Rect>, part: Option<Rect>| {
+        parts.extend(part.filter(|part| !parts.contains(part)));
+    };
+    let mut parts: Vec<Rect> = Vec::new();
+    if content == HOLDS_LIVE {
+        lifted.iter().for_each(|part| add(&mut parts, Some(*part)));
+    }
+    for ((_, change), was) in changes.iter().zip(was) {
+        add(&mut parts, was.and_then(|was| device_part(view, was)));
+        let now = match change {
+            Change::Appended(id) | Change::Touched(id) => std::slice::from_ref(id),
+            Change::Placed(ids) => ids.as_slice(),
+            Change::Removed(_) => &[],
+            Change::Rearranged => return None,
+        };
+        for element in now.iter().filter_map(|id| view.scene.get(id)) {
+            if !element.is_deleted {
+                add(&mut parts, device_part(view, ink_bounds(element)));
+            }
+        }
+    }
+    let mut live: Vec<Rect> = Vec::new();
+    let shown = view.elements.iter().copied();
+    let shown = shown.filter(|element| view.live.contains(&element.id));
+    let stored = view.live.iter().filter_map(|id| view.scene.get(id));
+    for element in shown.chain(stored.filter(|stored| !stored.is_deleted)) {
+        add(&mut live, device_part(view, ink_bounds(element)));
+    }
+    live.iter().for_each(|part| add(&mut parts, Some(*part)));
+    if parts.len() > REPAIRS_AT_MOST {
+        let right = parts.iter().map(|p| p.x + p.width).fold(0.0, f64::max);
+        let bottom = parts.iter().map(|p| p.y + p.height).fold(0.0, f64::max);
+        let x = parts.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+        let y = parts.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+        parts = vec![Rect {
+            x,
+            y,
+            width: right - x,
+            height: bottom - y,
+        }];
+    }
+    let inked = view
+        .elements
+        .iter()
+        .filter(|element| is_inked_in(view, element, &parts));
+    (inked.take(SLICE_AT_MOST + 1).count() <= SLICE_AT_MOST).then_some(Repair { parts, live })
+}
+
+/// Whether any of `element` may be painted in one of `parts`, which are in device pixels: by
+/// the box nothing of it is painted outside of ([`ink_bounds`]), where a strip that has come
+/// into sight under a moving camera asks the one it is culled by.
+pub fn is_inked_in(view: &PaintView, element: &DrawElement, parts: &[Rect]) -> bool {
+    let ink = ink_bounds(element);
+    let from = crate::world_to_screen(view.camera, ink.min_x, ink.min_y);
+    let to = crate::world_to_screen(view.camera, ink.max_x, ink.max_y);
+    let (x, y) = (from.x * view.dpr, from.y * view.dpr);
+    let (right, bottom) = (to.x * view.dpr, to.y * view.dpr);
+    // A box that is not a number is in every part.
+    !(x.is_finite() && y.is_finite() && right.is_finite() && bottom.is_finite())
+        || parts.iter().any(|part| {
+            x < part.x + part.width && right > part.x && y < part.y + part.height && bottom > part.y
+        })
+}
+
 /// What to do with the kept picture when `view` is to be shown exactly. One without a base is
 /// not the board to the pixel, whatever its key says ([`plan_moving`]).
 pub fn plan_still(
@@ -536,7 +700,7 @@ pub fn plan_append<'a>(
 /// length, a rounded one swings past its points, a pen is several strokes wide, a note has a
 /// shadow and a letter may lean out of its line. There a pixel too few is a thing that goes a
 /// pixel early; here it would be one painted over what hides it.
-fn ink_bounds(element: &DrawElement) -> WorldBounds {
+pub(crate) fn ink_bounds(element: &DrawElement) -> WorldBounds {
     let b = render_bounds(element);
     let span = (b.max_x - b.min_x).hypot(b.max_y - b.min_y);
     let mut reach =

@@ -1114,3 +1114,129 @@ fn a_heavy_board_at_rest_is_painted_at_once_where_much_came_into_sight() {
         Some(((1.0, 20.0, 0.0), false))
     );
 }
+
+/// The parts of the picture of `across` by `across` boxes at rest, in a window of 1000 by
+/// 600 that shows 100 by 60 of them, that are repaired after `change`; `None` when the board
+/// is painted again.
+fn repaired(
+    across: usize,
+    change: fn(&mut draw_engine::DrawEngine, &str),
+) -> Option<Vec<draw_engine::scene::geometry::Rect>> {
+    repaired_with(across, change, &[]).map(|repair| repair.parts)
+}
+
+/// [`repaired`] of a picture that holds what was live where `lifted` says, when it says so.
+fn repaired_with(
+    across: usize,
+    change: fn(&mut draw_engine::DrawEngine, &str),
+    lifted: &[draw_engine::scene::geometry::Rect],
+) -> Option<draw_engine::render::append::Repair> {
+    use draw_engine::render::append::{plan_repair, PictureBase, HOLDS_LIVE};
+    let boxes = (0..across * across).map(|i| {
+        let (column, row) = ((i % across) as f64, (i / across) as f64);
+        create_element_default(
+            DrawElementType::Rectangle,
+            Geometry {
+                x: column * 10.0,
+                y: row * 10.0,
+                width: 8.0,
+                height: 6.0,
+            },
+        )
+    });
+    let mut engine = common::engine_with_scene(boxes.collect());
+    engine.set_viewport(1000.0, 600.0, 1.0);
+    // The box at 200 by 200 in the window, in the middle of the stack.
+    let id = engine.get_scene()[20 * across + 20].id.clone();
+    let (painted, base) = {
+        let view = engine.paint_view();
+        let mut key = layer_key(&view);
+        if !lifted.is_empty() {
+            key.content = HOLDS_LIVE;
+        }
+        let digest = draw_engine::render::scroll::chrome_digest(&view);
+        ((key, view.camera), (PictureBase::whole(&view), digest))
+    };
+    change(&mut engine, &id);
+    plan_repair(Some(painted), Some(&base), &engine.paint_view(), lifted)
+}
+
+#[test]
+fn a_heavy_board_is_repaired_where_something_live_is_shown_and_was() {
+    // A peer carries the box at 200 by 200 to 500 by 300: it is in no journal, and it is
+    // another picture all the same — where the scene has it, and where the peer shows it.
+    let carried = |engine: &mut draw_engine::DrawEngine, id: &str| {
+        let stored = engine.get_scene().into_iter().find(|it| it.id == id);
+        let mut shown = stored.expect("in the scene");
+        (shown.x, shown.y) = (shown.x + 300.0, shown.y + 100.0);
+        engine.set_peers(vec![draw_engine::engine::Peer {
+            id: "ana".to_string(),
+            preview: vec![shown],
+            ..Default::default()
+        }]);
+    };
+    let holds = |parts: &[Rect], x: f64, y: f64| {
+        parts.iter().any(|part| {
+            part.x <= x && x <= part.x + part.width && part.y <= y && y <= part.y + part.height
+        })
+    };
+    let repair = repaired_with(50, carried, &[]).expect("repaired");
+    assert_eq!(repair.parts.len(), 2);
+    assert_eq!(repair.parts.len(), repair.live.len());
+    for parts in [&repair.parts, &repair.live] {
+        assert!(holds(parts, 204.0, 203.0), "where the scene has it");
+        assert!(holds(parts, 504.0, 303.0), "where it is shown");
+    }
+    // And where it was shown at the repair before this one, which nothing else remembers:
+    // the peer has let go, and nothing is live.
+    let lifted = [Rect {
+        x: 700.0,
+        y: 400.0,
+        width: 90.0,
+        height: 70.0,
+    }];
+    let repair = repaired_with(50, |_, _| {}, &lifted).expect("repaired");
+    assert_eq!(repair.parts, lifted);
+    assert!(repair.live.is_empty());
+}
+
+#[test]
+fn a_heavy_board_is_repaired_where_it_changed() {
+    let moved = |engine: &mut draw_engine::DrawEngine, id: &str| {
+        engine.select(vec![id.to_string()]);
+        engine.nudge_selection(300.0, 100.0);
+    };
+    // 2,500 boxes. One of them moved: where it was and where it is, with room for its ink,
+    // in whole pixels — two parts, and a handful of boxes in them.
+    let parts = repaired(50, moved).expect("repaired");
+    assert_eq!(parts.len(), 2);
+    let holds = |x: f64, y: f64| {
+        parts.iter().any(|part| {
+            part.x <= x && x <= part.x + part.width && part.y <= y && y <= part.y + part.height
+        })
+    };
+    assert!(holds(200.0, 200.0) && holds(208.0, 206.0), "where it was");
+    assert!(holds(500.0, 300.0) && holds(508.0, 306.0), "where it is");
+    assert!(!holds(350.0, 250.0), "and nothing between");
+    for part in &parts {
+        let whole = [part.x, part.y, part.width, part.height];
+        assert!(whole.iter().all(|side| side.fract() == 0.0), "{part:?}");
+        assert!(part.width < 60.0 && part.height < 60.0, "{part:?}");
+    }
+    // Nothing changed: nothing to repair, and nothing to paint.
+    assert_eq!(repaired(50, |_, _| {}), Some(Vec::new()));
+    // A light board is painted inside a frame, as it always was.
+    assert_eq!(repaired(40, moved), None);
+    // A change of order that is not said of its elements is the board painted again.
+    let sent_back = |engine: &mut draw_engine::DrawEngine, id: &str| {
+        engine.select(vec![id.to_string()]);
+        engine.reorder_selection(draw_engine::edit::zorder::ZOrderMode::Back);
+    };
+    assert_eq!(repaired(50, sent_back), None);
+    // And so is a change to more than a frame paints of a board: all of it, moved.
+    let all_moved = |engine: &mut draw_engine::DrawEngine, _: &str| {
+        engine.select_all();
+        engine.nudge_selection(3.0, 0.0);
+    };
+    assert_eq!(repaired(50, all_moved), None);
+}

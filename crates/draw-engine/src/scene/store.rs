@@ -169,6 +169,11 @@ pub struct Scene {
     /// 9,000 shapes, redrawing the picture after each Ctrl+D was ten milliseconds of
     /// rasterising for one new shape.
     journal: Vec<(u64, Change)>,
+    /// Where each change of the journal found its element, entry for entry: the box nothing
+    /// of it was painted outside of (`render/append.rs` › `ink_bounds`), or `None` for one
+    /// that was not on the board, and for a change that is not to one element. A picture
+    /// repaired where the board changed needs where a thing was as well as where it is.
+    journal_was: Vec<Option<WorldBounds>>,
     /// The revision the journal starts from. A picture older than this, or of another
     /// scene, cannot be brought up to date from it. `None` until the journal is started:
     /// a scene that never was has no revision a picture could share with it.
@@ -211,20 +216,29 @@ impl Scene {
         self.revision = next_revision();
         self.static_revision = self.revision;
         self.journal.clear();
+        self.journal_was.clear();
         self.journal_from = Some(self.revision);
     }
 
     /// Moves the revision and notes what the change was.
     fn record(&mut self, change: Change) {
+        let was = match &change {
+            Change::Touched(id) | Change::Removed(id) => (self.get(id))
+                .filter(|element| !element.is_deleted)
+                .map(crate::render::append::ink_bounds),
+            _ => None,
+        };
         self.revision = next_revision();
         if self.journal.len() >= JOURNAL_CAP {
             // The oldest go: a picture that old is redrawn. Not all of them, or the one
             // brought up to date at every frame would be too old as well, once per stroke
             // of a thousand points.
             let dropped = self.journal.drain(..JOURNAL_CAP / 4).next_back();
+            self.journal_was.drain(..JOURNAL_CAP / 4);
             self.journal_from = dropped.map(|(revision, _)| revision);
         }
         self.journal.push((self.revision, change));
+        self.journal_was.push(was);
     }
 
     /// Every change since `revision`, in order — or `None` when the journal does not
@@ -235,6 +249,13 @@ impl Scene {
         }
         let start = self.journal.partition_point(|(rev, _)| *rev <= revision);
         Some(&self.journal[start..])
+    }
+
+    /// Where each of [`Self::changes_since`] found its element, in the same order: the box
+    /// it was painted in, or `None` for one that was not on the board.
+    pub fn was_since(&self, revision: u64) -> Option<&[Option<WorldBounds>]> {
+        let changes = self.changes_since(revision)?;
+        Some(&self.journal_was[self.journal.len() - changes.len()..])
     }
 
     /// Rebuilds the id-to-position map. Only needed after an operation that moves

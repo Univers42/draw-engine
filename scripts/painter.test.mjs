@@ -85,9 +85,12 @@ class CanvasRenderingContext2D {
   fillRect(...box) {
     if (this.isWhole(placed(this.state.matrix, box))) this.marks = [];
   }
-  drawImage({ context, width, height }, x = 0, y = 0) {
+  drawImage({ context, width, height }, ...where) {
+    // All of it at a place, or a part of it: from a box of it, into one as large.
+    const part = where.length > 4;
+    const [x = 0, y = 0] = part ? [where[4] - where[0], where[5] - where[1]] : where;
     const at = through(this.state.matrix, [1, 0, 0, 1, x, y]);
-    const edge = placed(at, [0, 0, width, height]);
+    const edge = part ? placed(this.state.matrix, where.slice(4)) : placed(at, [0, 0, width, height]);
     for (const mark of context.marks) {
       // The edge of the canvas first, in one box with that of any it was drawn from before.
       const cuts = mark[CUT].map((boxes) => boxes.map((box) => placed(at, box)));
@@ -650,3 +653,88 @@ test("a heavy board drawn nearer is painted there a part a frame, and is whole a
   }
 });
 
+
+const GREEN = "#2f9e44";
+
+test("a heavy board is repaired where a shape is picked up, moved and put down", () => {
+  const press = (engine) => {
+    engine.setTool("select");
+    engine.beginPointer(302, 223, false, false);
+    turn();
+    return JSON.parse(engine.debugSnapshotJson()).scene.selectedIds;
+  };
+  // Whatever a press there takes hold of: in the middle of the stack, and of the window.
+  const [held] = press(board(wideBoard()).engine);
+  const shapes = wideBoard();
+  const under = shapes.findIndex(({ id }) => id === held);
+  assert.ok(under > 1000 && under < 19000, `setup: ${held} is in the middle of the stack`);
+  shapes[under] = { ...shapes[under], strokeColor: GREEN, backgroundColor: GREEN };
+  const wide = board(shapes);
+  const { engine, canvas } = wide;
+  const green = () => canvas.context.marks.filter(({ colour }) => colour === GREEN);
+  const [{ matrix: was }] = green();
+  engine.paintStatsJson();
+  assert.deepEqual(press(engine), [held]);
+  for (let step = 1; step <= 10; step += 1) {
+    engine.movePointer(302 + step * 5, 223 + step * 4, false, false);
+    turn();
+  }
+  const moved = ({ matrix }) => [matrix[4] - was[4], matrix[5] - was[5]];
+  assert.deepEqual(moved(green().at(-1)), [50, 40], "it follows the hand");
+  engine.endPointer();
+  settle();
+  const { mostElementsPainted, wholeRepaints } = wide.work();
+  assert.equal(wholeRepaints, 0, "the board is not painted whole for it");
+  assert.ok(mostElementsPainted < 200, `a frame paints what is there: ${mostElementsPainted}`);
+  assert.deepEqual(moved(green().at(-1)), [50, 40], "and it is where it was put");
+  // Where it was is cleared after it was last painted there, and painted without it.
+  const marks = canvas.context.marks;
+  const last = marks.findLastIndex(({ colour, matrix }) => colour === GREEN && matrix[4] === was[4]);
+  const cleared = marks.slice(last + 1).some(
+    (mark) => mark.colour === null && mark[CUT].every((boxes) => boxes.some((box) => holds(box, [was[4] + 2, was[5] + 2]))),
+  );
+  assert.ok(cleared, "where it was is cleared");
+});
+
+/** Whether what was painted where `matrix` has it is cleared since `colour` was last painted there. */
+function isClearedAt(marks, colour, [, , , , x, y]) {
+  const last = marks.findLastIndex((mark) => mark.colour === colour && mark.matrix[4] === x && mark.matrix[5] === y);
+  return marks.slice(last + 1).some(
+    (mark) => mark.colour === null && mark[CUT].every((boxes) => boxes.some((box) => holds(box, [x + 2, y + 2]))),
+  );
+}
+
+test("a heavy board is repaired where a peer carries a shape, and where they let it go", () => {
+  const shapes = wideBoard();
+  // At 300 by 220: in the middle of the stack, and of the window.
+  const under = 20 * 200 + 40;
+  shapes[under] = { ...shapes[under], strokeColor: GREEN, backgroundColor: GREEN };
+  const wide = board(shapes);
+  const { engine, canvas } = wide;
+  const green = () => canvas.context.marks.filter(({ colour }) => colour === GREEN);
+  const [{ matrix: was }] = green();
+  const from = ({ matrix }) => [matrix[4] - was[4], matrix[5] - was[5]];
+  const carried = (by) => {
+    const shown = { ...shapes[under], x: shapes[under].x + by, y: shapes[under].y + by };
+    const peer = { id: "p", name: "p", color: "#000000", preview: by === null ? [] : [shown] };
+    engine.setPeers(JSON.stringify(by === null ? [] : [peer]));
+    turn();
+    return green().at(-1);
+  };
+  engine.paintStatsJson();
+  // It is in no scene where the peer shows it, and nothing in the journal says it moved.
+  const first = carried(50);
+  assert.deepEqual(from(first), [50, 50], "it is where the peer has it");
+  assert.ok(isClearedAt(canvas.context.marks, GREEN, was), "and not where the scene has it");
+  const then = carried(90);
+  assert.deepEqual(from(then), [90, 90], "and follows them");
+  assert.ok(isClearedAt(canvas.context.marks, GREEN, first.matrix), "leaving nothing behind");
+  // Let go, with nothing committed: it is back, and nothing in the journal says that either.
+  assert.deepEqual(from(carried(null)), [0, 0], "let go, it is where the scene has it");
+  settle();
+  assert.ok(isClearedAt(canvas.context.marks, GREEN, then.matrix), "and not where the peer had it");
+  assert.ok(!isClearedAt(canvas.context.marks, GREEN, was), "and is there to stay");
+  const { mostElementsPainted, wholeRepaints } = wide.work();
+  assert.equal(wholeRepaints, 0, "the board is not painted whole for it");
+  assert.ok(mostElementsPainted < 200, `a frame paints what is there: ${mostElementsPainted}`);
+});

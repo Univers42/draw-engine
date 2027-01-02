@@ -1341,6 +1341,9 @@ struct Layers {
     /// something that cannot be: what is below a live element with more above it, or a
     /// picture carried along with a pan, which is not the board to the pixel.
     base: Option<(crate::render::append::PictureBase, u64)>,
+    /// Where `front` holds what was live as it was shown, when its content is that
+    /// (`render/append.rs` › `HOLDS_LIVE`): painted again at the next repair.
+    lifted: Vec<crate::scene::geometry::Rect>,
     /// The exact picture of the board at rest, as far as it is painted into `above`, while
     /// `front` is shown where the camera is. Taken out at the start of every frame, and put
     /// back only by the frame that paints the next part of the same picture: anything else
@@ -1602,6 +1605,15 @@ fn paint_live(
     if layers.above.is_none() {
         layers.above_painted = None;
     }
+    let kept = (layers.painted, layers.base.clone());
+    // A picture that holds what was live as it was shown is the layer below nothing, whatever
+    // is live now: repaired, or painted again.
+    if kept
+        .0
+        .is_some_and(|(key, _)| key.content == crate::render::append::HOLDS_LIVE)
+    {
+        layers.base = None;
+    }
     let crate::render::append::LivePlan {
         first,
         paint_below: drew_below,
@@ -1614,6 +1626,38 @@ fn paint_live(
         &mut layers.above_painted,
         view,
     );
+    // A heavy board whose picture would be painted again for what is under the hand: the
+    // picture it has is the board but for what the hand has moved, and is repaired there,
+    // at this frame and at each one after. It holds what is live as well, in its place in
+    // the stack and as it is shown, and is the frame.
+    let repair = (drew_below.then_some(kept)).and_then(|(painted, base)| {
+        crate::render::append::plan_repair(painted, base.as_ref(), view, &layers.lifted)
+    });
+    // Painted as it was, below, where the browser refuses the second canvas.
+    let repaired = repair.filter(|repair| repair_picture(layers, view, &repair.parts).is_some());
+    if let Some(repair) = repaired {
+        let content = crate::render::append::HOLDS_LIVE;
+        let key = crate::render::scroll::LayerKey {
+            content,
+            ..layer_key(view)
+        };
+        layers.painted = Some((key, view.camera));
+        layers.lifted = repair.live;
+        let whole = crate::render::append::PictureBase::whole(view);
+        layers.base = Some((whole, crate::render::scroll::chrome_digest(view)));
+        layers.above_painted = None;
+        count_plan(0, 0, 1);
+        STATE.with(|s| s.borrow_mut().reset());
+        FONT.with(|f| *f.borrow_mut() = None);
+        ctx.set_global_alpha(1.0);
+        let _ = ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+        ctx.clear_rect(0.0, 0.0, f64::from(device.0), f64::from(device.1));
+        let _ = ctx.draw_image_with_html_canvas_element(&layers.front, 0.0, 0.0);
+        let _ = ctx.set_transform(view.dpr, 0.0, 0.0, view.dpr, 0.0, 0.0);
+        paint_frame_names(ctx, view);
+        layers.over = None;
+        return false;
+    }
     if drew_below {
         paint_layer(&layers.front_ctx, view, &view.elements[..first], true);
     }
@@ -2207,6 +2251,64 @@ fn paint_board(
     PICTURE.with(|picture| picture.set(around));
 }
 
+/// Paints `parts` of the kept picture again, where the board changed
+/// (`render/append.rs` › `plan_repair`): everything that has ink in them, on paper, in the
+/// second canvas, and from there the parts alone into the picture.
+///
+/// Not in place, cut to the parts. A canvas cut to a box smooths what crosses its edge
+/// another way — along the edge, and all along a line that crosses it — so a part painted
+/// under a cut is a shade off the board painted whole, and stays so. Nothing is cut here:
+/// each thing is painted as the whole board has it, past the parts, into a canvas that is
+/// never shown, and whole pixels are copied.
+fn repair_picture(
+    layers: &mut Layers,
+    view: &PaintView,
+    parts: &[crate::scene::geometry::Rect],
+) -> Option<()> {
+    if parts.is_empty() {
+        return Some(());
+    }
+    if layers.above.is_none() {
+        layers.above = make_layer(layers.device.0, layers.device.1);
+    }
+    let (scratch, ctx) = layers.above.as_ref()?;
+    follow_ink(&view.theme, true);
+    let around = PICTURE.with(|picture| picture.replace(view.painted_for));
+    STATE.with(|s| s.borrow_mut().reset());
+    FONT.with(|f| *f.borrow_mut() = None);
+    ctx.save();
+    ctx.set_global_alpha(1.0);
+    let _ = ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+    set_fill(ctx, &view.theme.background);
+    for part in parts {
+        ctx.clear_rect(part.x, part.y, part.width, part.height);
+        ctx.fill_rect(part.x, part.y, part.width, part.height);
+    }
+    let _ = ctx.set_transform(view.dpr, 0.0, 0.0, view.dpr, 0.0, 0.0);
+    paint_grid(ctx, view);
+    let inked: Vec<&DrawElement> = (view.elements.iter())
+        .filter(|element| crate::render::append::is_inked_in(view, element, parts))
+        .copied()
+        .collect();
+    paint_elements(ctx, view, &inked);
+    ctx.restore();
+    PICTURE.with(|picture| picture.set(around));
+
+    let front = &layers.front_ctx;
+    STATE.with(|s| s.borrow_mut().reset());
+    front.set_global_alpha(1.0);
+    let _ = front.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+    for part in parts {
+        let (x, y, w, h) = (part.x, part.y, part.width, part.height);
+        front.clear_rect(x, y, w, h);
+        let _ = front
+            .draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
+                scratch, x, y, w, h, x, y, w, h,
+            );
+    }
+    Some(())
+}
+
 impl Painter for CanvasPainter<'_> {
     fn paint(&mut self, view: &PaintView) {
         use crate::render::append::{plan_moving, plan_slices, plan_still, Kept, Strips};
@@ -2240,6 +2342,7 @@ impl Painter for CanvasPainter<'_> {
                     above: None,
                     above_painted: None,
                     base: None,
+                    lifted: Vec::new(),
                     slices: None,
                     later: None,
                 });
@@ -2369,6 +2472,22 @@ impl Painter for CanvasPainter<'_> {
                 // further (`plan_moving`). Patched through a clip and kept, it left a seam
                 // along the clip edge that travelled and accumulated: `e2e/layer.spec.ts`
                 // compares a panned frame against a freshly drawn one, exactly.
+                // A heavy board that changed where it stands is repaired there, and is
+                // whole: an edit, a peer's, what a hand put down.
+                LayerPlan::Redraw | LayerPlan::Scroll { .. }
+                    if crate::render::append::plan_repair(
+                        layers.painted,
+                        layers.base.as_ref(),
+                        view,
+                        &layers.lifted,
+                    )
+                    .and_then(|repair| repair_picture(layers, view, &repair.parts))
+                    .is_some() =>
+                {
+                    count_plan(0, 0, 1);
+                    layers.base = Some((crate::render::append::PictureBase::whole(view), digest));
+                    false
+                }
                 LayerPlan::Redraw | LayerPlan::Scroll { .. } => {
                     // A board too heavy to paint inside a frame is painted a part a frame
                     // into the second canvas, with the picture it had shown where the camera
