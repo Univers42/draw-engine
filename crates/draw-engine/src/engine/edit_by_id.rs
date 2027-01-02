@@ -77,6 +77,7 @@ struct EditEnter {
 /// What a frame says as a scene, each part one thing to set.
 #[derive(Deserialize)]
 struct EditScene {
+    film: Option<String>,
     #[serde(default)]
     hold: Option<u32>,
     #[serde(default)]
@@ -327,7 +328,7 @@ impl DrawEngine {
             }
         }
         if let Some(scene) = &edit.scene {
-            self.edit_scene(scene);
+            self.edit_scene(&edit.id, scene);
             if let Some(place) = scene.place {
                 self.move_scene_to(&edit.id, place);
             }
@@ -336,7 +337,13 @@ impl DrawEngine {
     }
 
     /// The Scene rows of the selected frame, those that were given.
-    fn edit_scene(&mut self, scene: &EditScene) {
+    fn edit_scene(&mut self, id: &str, scene: &EditScene) {
+        if let Some(film) = &scene.film {
+            self.put_scenes_in_films(&[super::FilmPart {
+                ids: vec![id.to_owned()],
+                film: Some(film.clone()),
+            }]);
+        }
         self.set_scene_timing(scene.hold, scene.transition);
         if let Some(step) = scene.step {
             self.set_scene_step(step);

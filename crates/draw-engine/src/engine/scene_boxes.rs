@@ -33,6 +33,8 @@ pub struct SceneSheet {
 pub struct SceneBox {
     pub id: String,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub film: Option<String>,
     /// Which scene of the film it is, from 1.
     pub step: usize,
     /// Where it lies in the stack: the higher of two is over the other.
@@ -129,11 +131,13 @@ impl DrawEngine {
             .iter()
             .map(|&(layer, frame)| (frame.id.as_str(), (layer, frame)))
             .collect();
+        let mut places = HashMap::new();
         scene_order(frames.iter().map(|&(_, frame)| frame))
             .into_iter()
             .filter_map(|id| by_id.get(id))
-            .enumerate()
-            .map(|(place, &(layer, element))| {
+            .map(|&(layer, element)| {
+                let step = places.entry(element.film.as_deref()).or_insert(0);
+                *step += 1;
                 let frame = Self::as_shown(element, &previews);
                 let bounds = frame_clip_bounds(frame);
                 let at = crate::world_to_screen(self.camera, bounds.min_x, bounds.min_y);
@@ -145,7 +149,8 @@ impl DrawEngine {
                 SceneBox {
                     id: frame.id.clone(),
                     name: frame_display_name(frame),
-                    step: place + 1,
+                    step: *step,
+                    film: element.film.clone(),
                     layer,
                     x: at.x,
                     y: at.y,

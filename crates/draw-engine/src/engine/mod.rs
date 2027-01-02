@@ -23,6 +23,8 @@ mod edit_by_id;
 mod elbow;
 mod eraser;
 mod film;
+mod films;
+pub use films::FilmPart;
 mod flipbook;
 mod flowchart;
 mod frame;

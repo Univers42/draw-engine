@@ -214,3 +214,41 @@ pub fn film_paper(paper: &str) -> Option<String> {
     (digits.len() == 6 && digits.bytes().all(|digit| digit.is_ascii_hexdigit()))
         .then(|| paper.to_ascii_lowercase())
 }
+
+pub const MAX_FILM_NAME_UNITS: usize = 64;
+
+pub fn clean_film_name(raw: &str) -> Option<String> {
+    let mut name = String::new();
+    let mut space = false;
+    let mut units = 0;
+    for ch in raw.chars() {
+        if ch.is_whitespace() {
+            space = !name.is_empty();
+        } else if !ch.is_control() {
+            units += usize::from(space) + ch.len_utf16();
+            if units > MAX_FILM_NAME_UNITS {
+                break;
+            }
+            if space {
+                name.push(' ');
+                space = false;
+            }
+            name.push(ch);
+        }
+    }
+    (!name.is_empty()).then_some(name)
+}
+
+pub fn read_film_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?
+        .as_str()
+        .and_then(clean_film_name))
+}
+
+pub fn film_of(frame: &super::DrawElement) -> Option<&str> {
+    if super::is_frame(frame) {
+        frame.film.as_deref()
+    } else {
+        None
+    }
+}

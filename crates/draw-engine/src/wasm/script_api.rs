@@ -13,6 +13,7 @@ use crate::scene::script::{SceneShape, ScriptLine};
 struct Script {
     shape: SceneShape,
     scenes: Vec<ScriptLine>,
+    film: Option<String>,
 }
 
 #[wasm_bindgen(js_class = DrawEngine)]
@@ -26,11 +27,11 @@ impl WasmEngine {
         let Ok(script) = serde_json::from_str::<Script>(json) else {
             return "[]".into();
         };
-        let made = self
-            .cell
-            .borrow_mut()
-            .engine
-            .add_scenes(script.shape, &script.scenes);
+        let made = self.cell.borrow_mut().engine.add_scenes(
+            script.shape,
+            &script.scenes,
+            script.film.as_deref(),
+        );
         self.flush();
         serde_json::to_string(&made).unwrap_or_else(|_| "[]".into())
     }

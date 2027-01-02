@@ -143,10 +143,21 @@ impl DrawEngine {
     /// The picture a film of this board is made of: its size for a short side of `short`
     /// pixels and no wider than `widest`, and how many scenes are of another shape. `None`
     /// with no scene.
-    pub fn film_size(&self, shape: FilmShape, short: f64, widest: Option<f64>) -> Option<FilmSize> {
+    pub fn film_size(
+        &self,
+        shape: FilmShape,
+        short: f64,
+        widest: Option<f64>,
+        of: Option<&str>,
+    ) -> Option<FilmSize> {
+        let film = match of {
+            Some(id) => Some(self.live_frame(id)?.film.as_deref()),
+            None => None,
+        };
         let scenes: Vec<(f64, f64)> = self
             .film_scenes()
             .into_iter()
+            .filter(|frame| film.is_none_or(|name| frame.film.as_deref() == name))
             .map(|frame| {
                 let bounds = element_bounds(frame);
                 (bounds.max_x - bounds.min_x, bounds.max_y - bounds.min_y)
@@ -236,13 +247,14 @@ impl DrawEngine {
         let Some(size) = self.film.as_ref().map(|film| film.size) else {
             return false;
         };
-        let window = |id: &str| {
-            self.live_frame(id)
-                .map(|frame| film_window(&element_bounds(frame), size))
-        };
-        let (Some(before), Some(after)) = (window(from), window(to)) else {
+        let (Some(first), Some(last)) = (self.live_frame(from), self.live_frame(to)) else {
             return false;
         };
+        if first.film != last.film {
+            return false;
+        }
+        let before = film_window(&element_bounds(first), size);
+        let after = film_window(&element_bounds(last), size);
         if let Some(film) = self.film.as_mut() {
             film.shown = window_between(&before, &after, at);
         }

@@ -1343,3 +1343,20 @@ pub fn reveal_at(cues: &[Cue], t: f64) -> HashMap<String, Reveal> {
         })
         .collect()
 }
+
+pub fn film_order<'a>(
+    ordered: impl Iterator<Item = &'a DrawElement>,
+    film: Option<&str>,
+) -> Vec<&'a str> {
+    scene_order(ordered.filter(|frame| super::film::film_of(frame) == film))
+}
+
+pub fn frames_of_other_films<'a>(
+    ordered: impl Iterator<Item = &'a DrawElement>,
+    film: Option<&str>,
+) -> std::collections::HashSet<&'a str> {
+    ordered
+        .filter(|el| !el.is_deleted && super::is_frame(el) && super::film::film_of(el) != film)
+        .map(|frame| frame.id.as_str())
+        .collect()
+}

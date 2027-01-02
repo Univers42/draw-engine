@@ -201,6 +201,7 @@ fn scenes_of_a_script_come_after_a_scene_the_path_has_not_placed() {
     let made = engine.add_scenes(
         SceneShape::Landscape,
         &[line("First.", 1), line("Then.", 1)],
+        None,
     );
     let ordered = engine.get_scene();
     assert_eq!(
@@ -214,7 +215,7 @@ fn scenes_of_a_script_come_after_a_scene_the_path_has_not_placed() {
 fn a_caption_taller_than_its_scene_is_still_its_scene_s() {
     let note = vec!["Encore."; 16].join("\n");
     let mut engine = engine_with_measure(Vec::new());
-    let made = engine.add_scenes(SceneShape::Landscape, &[line(&note, 16)]);
+    let made = engine.add_scenes(SceneShape::Landscape, &[line(&note, 16)], None);
     let scene = get(&engine, &made[0]);
     let caption = engine
         .get_scene()

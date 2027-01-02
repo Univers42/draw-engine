@@ -128,3 +128,15 @@ fn a_duplicated_frame_starts_off_the_path() {
     );
     assert_eq!(step(&engine, &id), Some(0), "the original keeps its own");
 }
+
+#[test]
+fn one_video_s_scenes_are_numbered_from_nought_and_no_other_is_written() {
+    let mut frames = [0.0, 200.0, 400.0].map(frame_at);
+    frames[1].film = Some("Other".into());
+    frames[1].path_step = Some(5);
+    let mut engine = engine_with_scene(frames.to_vec());
+    engine.set_presentation_path(&[frames[2].id.clone(), frames[0].id.clone()]);
+    assert_eq!(step(&engine, &frames[2].id), Some(0));
+    assert_eq!(step(&engine, &frames[0].id), Some(1));
+    assert_eq!(engine.get_scene()[1], frames[1]);
+}

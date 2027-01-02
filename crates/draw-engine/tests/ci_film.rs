@@ -302,6 +302,7 @@ fn a_new_scene_is_made_with_what_the_film_is_made_with() {
             words: 1,
             name: None,
         }],
+        None,
     );
     let timing = timing_of(&engine, &made[0]).expect("timing");
     assert_eq!(timing.rate, Some(25));
@@ -325,6 +326,7 @@ fn a_new_scene_is_made_with_what_the_film_is_made_with() {
             words: 1,
             name: None,
         }],
+        None,
     );
     let timing = timing_of(&plain, &made[0]).expect("timing");
     assert_eq!((timing.rate, timing.paper), (None, None));
@@ -535,4 +537,33 @@ fn a_film_of_a_still_scene_keeps_its_first_picture() {
         kept = kept_for(&engine);
     }
     assert!(painted <= 1, "{painted} of ten painted whole");
+}
+
+#[test]
+fn a_film_takes_the_shape_of_the_scenes_of_its_own_video() {
+    let frames = (0..19)
+        .map(|i| {
+            let mut f = if i < 7 {
+                frame(&i.to_string(), 0.0, 0.0, 900.0, 1600.0)
+            } else {
+                frame(&i.to_string(), 0.0, 0.0, 1600.0, 900.0)
+            };
+            f.film = Some(if i < 7 { "Tall" } else { "Wide" }.into());
+            f
+        })
+        .collect();
+    let size = engine_with_scene(frames)
+        .film_size(FilmShape::Scenes, 1080.0, None, Some("0"))
+        .unwrap();
+    assert_eq!((size.width, size.height, size.barred), (1080, 1920, 0));
+}
+
+#[test]
+fn a_flight_stays_within_its_video() {
+    let mut frames = two_scenes();
+    frames[1].film = Some("Deck".into());
+    let mut engine = engine_with_scene(frames);
+    engine.begin_film(FILM.0, FILM.1);
+    let camera = engine.film_fit("two", FILM).unwrap();
+    assert!(!engine.film_flight("one", "two", 0.5, camera, 100.0));
 }

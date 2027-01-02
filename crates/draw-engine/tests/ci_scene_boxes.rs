@@ -582,3 +582,18 @@ fn a_drawing_on_the_board_is_measured_once_for_all_the_buttons() {
     assert!(drawn_beside(&engine).is_empty());
     assert_eq!(point_boxes_worked_out() - before, 5);
 }
+
+#[test]
+fn a_scene_is_numbered_within_its_video_and_says_which() {
+    let mut frames = ["a", "b", "c"].map(|id| scene_at(id, 0.0, 0.0, 100.0, 100.0));
+    frames[2].film = Some("Deck".into());
+    let scene = box_of(&board(frames.to_vec()), "c");
+    assert_eq!(scene.step, 1);
+    assert_eq!(scene.film.as_deref(), Some("Deck"));
+}
+
+#[test]
+fn a_scene_in_no_video_says_nothing_of_one() {
+    let scene = box_of(&board(vec![scene_at("a", 0.0, 0.0, 100.0, 100.0)]), "a");
+    assert!(serde_json::json!(scene).get("film").is_none());
+}
