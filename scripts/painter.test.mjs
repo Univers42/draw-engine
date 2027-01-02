@@ -624,3 +624,29 @@ test("a heavy board drawn back from is painted further out a part a frame, and i
     isPaintedWhole(wide, what);
   }
 });
+
+test("a heavy board drawn nearer is painted there a part a frame, and is whole at rest", () => {
+  const draws = {
+    // Past three times, where the picture is softer than a heavy frame keeps it.
+    "one step": (engine) => engine.zoomAt(400, 300, 3.2),
+    "a long zoom": (engine) => {
+      for (let step = 0; step < 16; step += 1) {
+        engine.zoomAt(400, 300, 1.08);
+        turn();
+      }
+    },
+  };
+  for (const [what, nearer] of Object.entries(draws)) {
+    const wide = board(wideBoard());
+    // All of it in sight first: 20,000 boxes, and 2,000 and more still in sight where it ends.
+    wide.engine.zoomAt(400, 300, 0.5);
+    settle();
+    wide.engine.paintStatsJson();
+    nearer(wide.engine);
+    settle();
+    const { mostElementsPainted } = wide.work();
+    assert.equal(mostElementsPainted, 2000, `${what}: what a frame paints at most`);
+    isPaintedWhole(wide, what);
+  }
+});
+

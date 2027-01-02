@@ -575,6 +575,13 @@ impl Reach {
         covered: 0.0,
     };
 
+    /// A heavy frame whose next picture is on its way, a part a frame: the one it has is
+    /// shown however far it is stretched, softer rather than still.
+    pub const MEANWHILE: Self = Self {
+        stretched: f64::INFINITY,
+        ..Self::HEAVY
+    };
+
     /// By what is on the screen: moving, a frame holds what is around it too
     /// ([`motion_cull`]), and that is not what a repaint where the camera is would paint.
     pub fn of(view: &PaintView) -> Self {

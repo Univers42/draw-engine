@@ -887,7 +887,6 @@ fn a_heavy_board_keeps_its_picture_through_a_zoom() {
     // Nearer: stretched, and soft until the hand rests, up to three times.
     assert_eq!(moving(200, from, nearer(from, 2.0)), Some("kept"));
     assert_eq!(moving(200, from, nearer(from, 2.9)), Some("kept"));
-    assert_eq!(moving(200, from, nearer(from, 3.1)), None);
     // Further: the whole board is in the picture, and what it leaves bare is paper.
     assert_eq!(moving(200, from, nearer(from, 0.5)), Some("kept"));
     assert_eq!(moving(200, from, nearer(from, 0.2)), Some("kept"));
@@ -1057,8 +1056,35 @@ fn a_heavy_board_at_rest_is_painted_in_parts_under_the_picture_it_had() {
     );
     // Not with a hand on something: what is under it is wanted now.
     assert_eq!(resting(50, from, nearer(from, 2.0), true), None);
-    // Nor past what the picture is stretched to, where nothing of it is shown.
-    assert_eq!(resting(50, from, nearer(from, 3.1), false), None);
+    // Past what a frame in motion keeps it stretched to as well: softer, rather than still.
+    let (scale, _, _) = resting(50, from, nearer(from, 3.1), false).expect("in parts");
+    assert_eq!(scale, 3.1);
+}
+
+#[test]
+fn a_heavy_board_drawn_nearer_is_painted_there_a_part_a_frame() {
+    // 40,000 boxes over 2000 by 2000, all of them in the window. More than three times
+    // nearer there are 9,000 and more in sight, and the picture is softer than a heavy frame
+    // keeps it: the board was painted there in that one frame. It is shown stretched all the
+    // same, and the board where the camera is is made a part a frame.
+    let from = cam(250.0, 50.0, 0.25);
+    let there = nearer(from, 3.1);
+    assert_eq!(
+        moving_with(200, from, there, None),
+        Some(("later", Some(there)))
+    );
+    // The steps after go on with that picture, which they stretch less than three times.
+    let on = nearer(from, 4.0);
+    assert_eq!(
+        moving_with(200, from, on, Some(there)),
+        Some(("later", Some(there)))
+    );
+    // At rest before it is whole, the exact picture is made under the one the board has,
+    // however soft: four times here.
+    let (scale, _, _) = resting(200, from, on, false).expect("in parts");
+    assert_eq!(scale, 4.0);
+    // Where what is left in sight is painted inside a frame, it is: 1,450 boxes, sharp.
+    assert_eq!(moving(200, from, nearer(from, 8.0)), None);
 }
 
 #[test]
